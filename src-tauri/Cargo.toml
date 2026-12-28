@@ -1,6 +1,6 @@
 [package]
 name = "intense-media-downloader"
-version = "2.1.0"
+version = "2.1.1"
 description = "Intense Media Downloader by Intense Softwares — unified Spotify and YouTube audio and video downloader"
 authors = ["Intense Softwares"]
 license = "MIT"
