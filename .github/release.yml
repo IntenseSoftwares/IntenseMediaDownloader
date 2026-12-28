@@ -1,0 +1,38 @@
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+      - automated-release
+      - duplicate
+      - invalid
+    authors:
+      - github-actions[bot]
+      - dependabot[bot]
+  categories:
+    - title: New Features
+      labels:
+        - feature
+        - feat
+        - enhancement
+    - title: Improvements
+      labels:
+        - improvement
+        - perf
+        - refactor
+        - ux
+        - ui
+    - title: Bug Fixes
+      labels:
+        - bug
+        - fix
+        - bugfix
+    - title: Documentation & Maintenance
+      labels:
+        - documentation
+        - docs
+        - chore
+        - ci
+        - maintenance
+    - title: Other Changes
+      labels:
+        - "*"

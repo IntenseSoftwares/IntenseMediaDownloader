@@ -2,88 +2,253 @@ name: Release Windows
 
 on:
   push:
-    tags:
-      - 'v*.*.*'
+    branches:
+      - main
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Semantic version tag (e.g. v2.0.1)'
-        required: true
-        type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
 
 jobs:
-  build-and-release:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
+  validate:
+    name: Validate
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'push' ||
+       (!contains(github.event.head_commit.message, '[skip ci]') &&
+        !contains(github.event.head_commit.message, '[ci skip]') &&
+        !contains(github.event.head_commit.message, '[no ci]') &&
+        !(github.actor == 'github-actions[bot]' &&
+          startsWith(github.event.head_commit.message, 'chore(release): bump version to '))))
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
 
-      - name: Resolve release version
-        id: ver
+  release:
+    name: Build & Publish Windows Release
+    needs: validate
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: refs/heads/main
+
+      - name: Checkout exact triggering commit
         shell: pwsh
         run: |
-          $tag = if ("${{ inputs.tag }}") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
-          $clean = $tag.TrimStart('v', 'V')
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-          "version=$clean" >> $env:GITHUB_OUTPUT
+          $sha = "${{ github.sha }}"
+          git cat-file -e "$sha^{commit}" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            git fetch origin $sha
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          git checkout --detach $sha
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
 
+      - name: Determine release plan
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node scripts/release/cli.mjs plan --source-sha "${{ github.sha }}"
+
+      - name: Skip already-completed release
+        if: steps.plan.outputs.action == 'skip'
+        shell: pwsh
+        run: |
+          $msg = "Release $($env:REL_TAG) is already published and verified complete for commit $($env:SRC_SHA). Skipping duplicate release."
+          Write-Host $msg
+          "### Release Skipped (Already Complete)`n`n$msg" >> $env:GITHUB_STEP_SUMMARY
+        env:
+          REL_TAG: ${{ steps.plan.outputs.tag }}
+          SRC_SHA: ${{ github.sha }}
+
+      - name: Verify updater signing configuration
+        if: steps.plan.outputs.action != 'skip'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/release/cli.mjs preflight
+
+      - name: Checkout existing tagged commit for recovery
+        if: steps.plan.outputs.action != 'skip' && steps.plan.outputs.checkout_ref != ''
+        shell: pwsh
+        run: |
+          $ref = "${{ steps.plan.outputs.checkout_ref }}"
+          git checkout --detach $ref
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Setup Rust
+        if: steps.plan.outputs.action != 'skip'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo dependencies
+        if: steps.plan.outputs.action != 'skip'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
 
       - name: Install frontend dependencies
+        if: steps.plan.outputs.action != 'skip'
         run: npm ci
 
-      - name: Verify frontend check
-        run: npm run check
+      - name: Synchronize version metadata
+        if: steps.plan.outputs.action != 'skip' && steps.plan.outputs.checkout_ref == ''
+        run: node scripts/release/cli.mjs sync-version --version "${{ steps.plan.outputs.version }}"
 
-      - name: Build Tauri Windows NSIS installer & signed updater artifacts
-        uses: tauri-apps/tauri-action@v0
+      - name: Verify version metadata consistency
+        if: steps.plan.outputs.action != 'skip'
+        run: node scripts/release/cli.mjs verify-version --version "${{ steps.plan.outputs.version }}"
+
+      - name: Build and sign Tauri Windows x64 application
+        id: tauri_build
+        if: steps.plan.outputs.action != 'skip'
+        uses: tauri-apps/tauri-action@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ steps.ver.outputs.tag }}
-          releaseName: 'Intense Media Downloader ${{ steps.ver.outputs.tag }}'
-          releaseBody: 'See CHANGELOG.md for release notes. Verify checksums before running downloaded binaries.'
-          releaseDraft: true
-          prerelease: false
-          args: '--config "{\"bundle\":{\"createUpdaterArtifacts\":true}}"'
+          args: --config src-tauri/tauri.release.conf.json
 
-      - name: Package portable Windows ZIP
+      - name: Verify built Tauri version matches release version
+        if: steps.plan.outputs.action != 'skip'
         shell: pwsh
         run: |
-          $ver = "${{ steps.ver.outputs.version }}"
-          $exe = "src-tauri/target/release/intense-media-downloader.exe"
-          $zip = "src-tauri/target/release/Intense-Media-Downloader-$ver-win-x64-portable.zip"
-          if (Test-Path $exe) {
-            Compress-Archive -Path $exe, "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md" -DestinationPath $zip -Force
-            "portable_zip=$zip" >> $env:GITHUB_OUTPUT
+          $expected = "${{ steps.plan.outputs.version }}"
+          $actual = "${{ steps.tauri_build.outputs.appVersion }}"
+          if ($actual -ne $expected) {
+            throw "Compiled Tauri version ($actual) does not match target release version ($expected)."
+          }
+          Write-Host "Verified compiled Tauri appVersion=$actual"
+
+      - name: Package and verify portable Windows ZIP
+        id: portable
+        if: steps.plan.outputs.action != 'skip'
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.plan.outputs.version }}"
+          $releaseDir = "src-tauri/target/release"
+          $exe = Join-Path $releaseDir "intense-media-downloader.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Expected compiled executable missing: $exe"
           }
 
-      - name: Attach portable ZIP to GitHub Release
+          $stage = Join-Path $env:RUNNER_TEMP "imd-portable-stage"
+          $zipDir = Join-Path $env:RUNNER_TEMP "imd-portable"
+          Remove-Item -Recurse -Force $stage, $zipDir -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $stage, $zipDir | Out-Null
+
+          Copy-Item -Path $exe -Destination $stage -Force
+          # Include any runtime DLLs emitted alongside the main executable (if present).
+          Get-ChildItem -Path $releaseDir -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination $stage -Force
+          }
+          foreach ($doc in @("README.md", "INSTALLATION.md", "LICENSE", "THIRD_PARTY_NOTICES.md")) {
+            if (Test-Path $doc) {
+              Copy-Item -Path $doc -Destination $stage -Force
+            }
+          }
+
+          $zipName = "Intense-Media-Downloader-$ver-Windows-x64-Portable.zip"
+          $zipPath = Join-Path $zipDir $zipName
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $entries = $archive.Entries | ForEach-Object { $_.FullName }
+            if ($entries -notcontains "intense-media-downloader.exe") {
+              throw "Portable ZIP is missing intense-media-downloader.exe"
+            }
+            foreach ($required in @("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md")) {
+              if ($entries -notcontains $required) {
+                throw "Portable ZIP is missing $required"
+              }
+            }
+            Write-Host "Verified portable ZIP entries: $($entries -join ', ')"
+          } finally {
+            $archive.Dispose()
+          }
+
+          "zip_path=$zipPath" >> $env:GITHUB_OUTPUT
+
+      - name: Prepare and validate release assets & updater manifest
+        if: steps.plan.outputs.action != 'skip'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: >-
+          node scripts/release/cli.mjs prepare-assets
+          --version "${{ steps.plan.outputs.version }}"
+          --source-sha "${{ github.sha }}"
+          --prev-tag "${{ steps.plan.outputs.previous_tag }}"
+          --installer-dir "src-tauri/target/release/bundle/nsis"
+          --portable-zip "${{ steps.portable.outputs.zip_path }}"
+          --out-dir "${{ runner.temp }}\imd-release-assets"
+
+      - name: Commit synchronized version and push release tag
+        id: git_tag
+        if: steps.plan.outputs.action != 'skip'
+        run: >-
+          node scripts/release/cli.mjs commit-and-tag
+          --version "${{ steps.plan.outputs.version }}"
+          --source-sha "${{ github.sha }}"
+          --action "${{ steps.plan.outputs.action }}"
+
+      # Assets are staged in a draft release, verified end-to-end (including latest.json readback),
+      # and published immediately with draft: false, prerelease: false so incomplete releases never go live.
+      - name: Upload, verify, and publish GitHub Release
+        id: publish
+        if: steps.plan.outputs.action != 'skip'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: >-
+          node scripts/release/cli.mjs publish
+          --version "${{ steps.plan.outputs.version }}"
+          --source-sha "${{ github.sha }}"
+          --versioned-sha "${{ steps.git_tag.outputs.versioned_sha }}"
+          --assets-dir "${{ runner.temp }}\imd-release-assets"
+          --release-id "${{ steps.plan.outputs.release_id }}"
+          --is-latest-stable "${{ steps.plan.outputs.is_latest_stable }}"
+
+      - name: Write release summary
+        if: steps.plan.outputs.action != 'skip'
         shell: pwsh
+        env:
+          REL_VERSION: ${{ steps.plan.outputs.version }}
+          REL_TAG: ${{ steps.plan.outputs.tag }}
+          REL_URL: ${{ steps.publish.outputs.release_url }}
+          SRC_SHA: ${{ github.sha }}
+          VER_SHA: ${{ steps.git_tag.outputs.versioned_sha }}
+          ASSETS_DIR: ${{ runner.temp }}\imd-release-assets
         run: |
-          $ver = "${{ steps.ver.outputs.version }}"
-          $tag = "${{ steps.ver.outputs.tag }}"
-          $zip = "src-tauri/target/release/Intense-Media-Downloader-$ver-win-x64-portable.zip"
-          if (Test-Path $zip) {
-            gh release upload $tag $zip --clobber
+          $lines = @(
+            "### Published Intense Media Downloader $($env:REL_TAG)",
+            "",
+            "- **Release:** $($env:REL_URL)",
+            "- **Version:** ``$($env:REL_VERSION)``",
+            "- **Triggering commit:** ``$($env:SRC_SHA)``",
+            "- **Versioned tag commit:** ``$($env:VER_SHA)``",
+            "",
+            "#### Uploaded Assets"
+          )
+          Get-ChildItem -Path $env:ASSETS_DIR -File | Sort-Object Name | ForEach-Object {
+            $lines += "- ``$($_.Name)`` ($($_.Length) bytes)"
           }
+          ($lines -join "`n") >> $env:GITHUB_STEP_SUMMARY

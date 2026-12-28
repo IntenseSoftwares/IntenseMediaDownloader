@@ -2,6 +2,17 @@
 
 All notable changes to **Intense Media Downloader** are documented here.
 
+## [Unreleased]
+
+### Added
+- **Fully automated GitHub Releases on `main`:** Pushes and merged pull requests to `main` (including documentation-only updates) now automatically run CI validation, increment the semantic version, synchronize version metadata across `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, `constants.rs`, and UI fallbacks, commit the version update with `[skip ci]` loop protection, compile and sign the Windows x64 Tauri application on GitHub-hosted runners, stage and verify all release assets and `latest.json`, and publish the GitHub Release immediately (`draft: false`, `prerelease: false`).
+- **Release automation toolkit (`scripts/release/`):** Added modular Node.js helpers and unit tests covering automatic semver incrementing, major/minor override preservation, tag/release collision prevention, rerun idempotency, incomplete release/tag recovery, signing preflight checks, categorized release notes, `latest.json` validation (using rate-limit-free public `releases/download/` URLs), and `SHA256SUMS.txt` generation.
+- **Release configuration files:** Added `src-tauri/tauri.release.conf.json` (enabling `createUpdaterArtifacts: true` in CI without breaking local unsigned builds) and `.github/release.yml` (categorized GitHub-generated release notes excluding automated bump commits).
+
+### Changed
+- **Consolidated CI & Release workflows:** Updated `.github/workflows/ci.yml` to run read-only validation on pull requests and feature branches (plus reusable `workflow_call` execution for releases), added frontend/release unit tests and CI-safe integration tests, upgraded actions to Node 24 majors (`checkout@v7`, `setup-node@v7`, `tauri-action@v1`), removed conflicting tag triggers from `.github/workflows/release.yml`, and updated versioned asset filenames (`Intense-Media-Downloader-<ver>-Windows-x64-setup.exe`, `Intense-Media-Downloader-<ver>-Windows-x64-Portable.zip`).
+- **Documentation:** Updated `README.md`, `docs/RELEASING.md`, `BUILDING.md`, `docs/PACKAGING.md`, `docs/INSTALLATION_WINDOWS.md`, and `INSTALLATION.md` to document automated `main`-branch releases and one-time signing secret configuration.
+
 ## [2.0.0] — Final Stabilization & Source-Only Cleanup
 
 ### Fixed

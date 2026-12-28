@@ -1,19 +1,48 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
-    branches: [main]
+    branches:
+      - main
+  push:
+    branches-ignore:
+      - main
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow == 'CI' && format('ci-{0}', github.ref) || format('release-validate-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.workflow == 'CI' }}
 
 jobs:
   verify:
+    name: Validate Frontend & Rust
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.ref }}
+
+      - name: Checkout exact triggering commit
+        if: github.event_name != 'pull_request' && github.sha != ''
+        shell: pwsh
+        run: |
+          $sha = "${{ github.sha }}"
+          git cat-file -e "$sha^{commit}" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            git fetch origin $sha
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          git checkout --detach $sha
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
@@ -30,6 +59,12 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci
+
+      - name: Run frontend unit tests
+        run: node --test src/lib/windowTitle.test.mjs
+
+      - name: Run release automation unit tests
+        run: node --test scripts/release/release.test.mjs
 
       - name: Type-check frontend
         run: npm run check
@@ -48,3 +83,11 @@ jobs:
       - name: Run Rust unit tests
         working-directory: src-tauri
         run: cargo test --lib
+
+      - name: Run scheduler lifecycle integration tests
+        working-directory: src-tauri
+        run: cargo test --test scheduler_lifecycle
+
+      - name: Run CI-safe media and storage integration tests
+        working-directory: src-tauri
+        run: cargo test --test integration_media -- --skip validates_dependency_binary_detection_on_windows

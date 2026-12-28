@@ -4,13 +4,13 @@
 
 ## Installer (Recommended)
 
-1. Download `Intense Media Downloader_<version>_x64-setup.exe` from the [GitHub Releases page](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest).
+1. Download `Intense-Media-Downloader-<version>-Windows-x64-setup.exe` from the [GitHub Releases page](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest).
 2. Run the installer. It installs per-user under `%LOCALAPPDATA%\Intense Media Downloader` without requiring administrator privileges.
 3. Launch **Intense Media Downloader** from the Start Menu or Desktop shortcut.
 
 ## Portable Bundle
 
-1. Download `Intense-Media-Downloader-<version>-win-x64-portable.zip`.
+1. Download `Intense-Media-Downloader-<version>-Windows-x64-Portable.zip`.
 2. Extract it to any writable folder and run `intense-media-downloader.exe`.
 
 ## Data Directory

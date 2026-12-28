@@ -26,8 +26,9 @@ npm ci
 ## Non-Packaging Validation
 
 ```powershell
-# Frontend unit tests, type-check, and build verification
+# Frontend unit tests, release script tests, type-check, and build verification
 node --test src/lib/windowTitle.test.mjs
+node --test scripts/release/release.test.mjs
 npm run check
 npm run build
 
@@ -48,12 +49,21 @@ If you only want to keep a clean source tree after validating, remove `dist/` an
 npm run tauri dev
 ```
 
-## Packaging (Manual / CI Only)
+## Automated Release Builds (GitHub Actions)
 
-Packaging produces executables/installers and is **not** stored in the source repository:
+You do **not** need to compile or package releases locally. Every push or merged pull request to `main` triggers `.github/workflows/release.yml`, which:
+
+1. Reuses `.github/workflows/ci.yml` to run all validation checks.
+2. Automatically computes and synchronizes the next semantic version across repository metadata.
+3. Compiles and signs the Windows x64 Tauri application on a GitHub-hosted runner using `tauri-apps/tauri-action` and `src-tauri/tauri.release.conf.json`.
+4. Uploads the NSIS installer, portable ZIP, `.sig` signature, `latest.json`, release notes, and `SHA256SUMS.txt` directly to a published GitHub Release.
+
+Check **GitHub → Actions → Release Windows** to inspect build logs and **GitHub → Releases** for published downloads. See [docs/RELEASING.md](docs/RELEASING.md) for the one-time updater signing setup.
+
+## Packaging Locally (Optional / Development Only)
+
+Local packaging is optional because releases are built exclusively on GitHub runners. If you want to test a local unsigned build, remove `dist/` and `src-tauri/target/` afterward and never commit build outputs, `.exe` files, release archives, or private signing keys:
 
 ```powershell
 npm run tauri build
 ```
-
-See [docs/RELEASING.md](docs/RELEASING.md) and `.github/workflows/release.yml` for GitHub Releases signing and distribution. Never commit private signing keys, certificates, `.exe` files, or release archives.

@@ -16,4 +16,14 @@ Artifacts are written under `src-tauri/target/release/`:
 
 ## Automated Release Packaging
 
-See [RELEASING.md](RELEASING.md) and `.github/workflows/release.yml` for tag/manual GitHub Releases packaging, signed Tauri updater bundles (`.sig`), `latest.json`, and portable ZIP upload.
+Releases are built and published automatically on GitHub-hosted Windows runners whenever changes reach `main`. No local packaging or manual tag creation is required.
+
+Published release assets:
+- `Intense-Media-Downloader-<version>-Windows-x64-setup.exe` (Windows x64 NSIS installer & updater bundle)
+- `Intense-Media-Downloader-<version>-Windows-x64-setup.exe.sig` (Ed25519 signature)
+- `Intense-Media-Downloader-<version>-Windows-x64-Portable.zip` (portable Windows x64 bundle)
+- `latest.json` (Tauri updater manifest)
+- `Intense-Media-Downloader-<version>-Release-Notes.md` (release notes)
+- `SHA256SUMS.txt` (SHA-256 checksums)
+
+See [RELEASING.md](RELEASING.md) and `.github/workflows/release.yml` for full details and one-time signing setup.

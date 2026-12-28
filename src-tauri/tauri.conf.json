@@ -28,7 +28,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBFNTZGQThCQjA4NjZBODkKUldTSmFvYXdpL3BXRHRMNzU2ajg4bkNMYTVwU2VxY2NLWXVQem9Zc1J3MFVjU0xabCtoaGFNdW4K",
       "endpoints": [
         "https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/latest.json"
       ],

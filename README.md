@@ -30,9 +30,20 @@
 - Removing entries from **Downloads**, **History**, or **Failed** only removes database records. Your downloaded files on disk are **never deleted** unless you explicitly choose **Delete File from Disk…** inside a job's **Info** dialog.
 - Active downloads cannot be silently removed while still running.
 
+## Automated Releases & Updates
+
+Every push or merged pull request to `main` automatically triggers GitHub Actions to validate the code, increment the semantic version, compile the Windows x64 Tauri application on GitHub-hosted runners, sign the installer, and publish a new GitHub Release with:
+
+- Windows x64 NSIS installer (`Intense-Media-Downloader-<version>-Windows-x64-setup.exe`)
+- Portable Windows x64 ZIP (`Intense-Media-Downloader-<version>-Windows-x64-Portable.zip`)
+- Signed Tauri updater manifest (`latest.json`) and signature (`.sig`)
+- Release notes and `SHA256SUMS.txt`
+
+Download the latest release from [GitHub Releases](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest), or inspect workflow runs under **Actions → Release Windows**. For the one-time signing key setup required before the first automated release, see [docs/RELEASING.md](docs/RELEASING.md).
+
 ## Building from source
 
-See [BUILDING.md](BUILDING.md) for prerequisites and commands. This repository contains clean source code only — no prebuilt executables or release packages are stored in the project tree.
+See [BUILDING.md](BUILDING.md) for prerequisites and commands. This repository contains clean source code only — all official binaries and release packages are compiled on GitHub Actions runners and published to GitHub Releases rather than committed to the repository.
 
 ## Documentation
 
@@ -40,6 +51,7 @@ See [BUILDING.md](BUILDING.md) for prerequisites and commands. This repository c
 - [Settings Reference](SETTINGS.md)
 - [Architecture](ARCHITECTURE.md)
 - [Building from Source](BUILDING.md)
+- [Automated Releases & Signing](docs/RELEASING.md)
 - [Troubleshooting](TROUBLESHOOTING.md)
 - [Testing Guide](docs/TESTING.md)
 - [Changelog](CHANGELOG.md)

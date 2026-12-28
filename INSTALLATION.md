@@ -4,14 +4,14 @@
 
 ## Option 1: Windows Installer (Recommended)
 
-1. Run `Intense Media Downloader_2.0.0_x64-setup.exe`.
+1. Download and run `Intense-Media-Downloader-<version>-Windows-x64-setup.exe` from [GitHub Releases](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest).
 2. The installer uses **per-user** installation (`%LOCALAPPDATA%\Intense Media Downloader`), so administrator rights are not required and managed tools are never placed inside protected Program Files directories.
 3. Launch **Intense Media Downloader** from the Start Menu or Desktop shortcut.
 
-## Option 2: Portable Executable
+## Option 2: Portable Bundle
 
-1. Copy `intense-media-downloader.exe` into any user-writable folder.
-2. Launch it directly. All settings, SQLite history, cache, logs, and managed tools are stored under `%APPDATA%\Intense Media Downloader`.
+1. Download `Intense-Media-Downloader-<version>-Windows-x64-Portable.zip` from [GitHub Releases](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest).
+2. Extract it into any user-writable folder and launch `intense-media-downloader.exe`. All settings, SQLite history, cache, logs, and managed tools are stored under `%APPDATA%\Intense Media Downloader`.
 
 ## Automatic Tool Detection & Setup
 
