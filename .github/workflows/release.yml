@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  validate:
-    name: Validate
+  release:
+    name: Build & Publish Windows Release
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name != 'push' ||
@@ -24,13 +24,6 @@ jobs:
         !contains(github.event.head_commit.message, '[no ci]') &&
         !(github.actor == 'github-actions[bot]' &&
           startsWith(github.event.head_commit.message, 'chore(release): bump version to '))))
-    uses: ./.github/workflows/ci.yml
-    permissions:
-      contents: read
-
-  release:
-    name: Build & Publish Windows Release
-    needs: validate
     runs-on: windows-latest
     timeout-minutes: 45
     permissions:
@@ -111,8 +104,8 @@ jobs:
         if: steps.plan.outputs.action != 'skip' && steps.plan.outputs.checkout_ref == ''
         run: node scripts/release/cli.mjs sync-version --version "${{ steps.plan.outputs.version }}"
 
-      - name: Verify version metadata consistency
-        if: steps.plan.outputs.action != 'skip'
+      - name: Verify version metadata consistency (recovery checkout)
+        if: steps.plan.outputs.action != 'skip' && steps.plan.outputs.checkout_ref != ''
         run: node scripts/release/cli.mjs verify-version --version "${{ steps.plan.outputs.version }}"
 
       - name: Build and sign Tauri Windows x64 application

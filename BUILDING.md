@@ -51,12 +51,11 @@ npm run tauri dev
 
 ## Automated Release Builds (GitHub Actions)
 
-You do **not** need to compile or package releases locally. Every push or merged pull request to `main` triggers `.github/workflows/release.yml`, which:
+You do **not** need to compile or package releases locally. All testing, linting, and quality assurance are performed locally before pushing. Every push or merged pull request to `main` triggers `.github/workflows/release.yml`, which:
 
-1. Reuses `.github/workflows/ci.yml` to run all validation checks.
-2. Automatically computes and synchronizes the next semantic version across repository metadata.
-3. Compiles and signs the Windows x64 Tauri application on a GitHub-hosted runner using `tauri-apps/tauri-action` and `src-tauri/tauri.release.conf.json`.
-4. Uploads the NSIS installer, portable ZIP, `.sig` signature, `latest.json`, release notes, and `SHA256SUMS.txt` directly to a published GitHub Release.
+1. Automatically computes and synchronizes the next semantic version across repository metadata.
+2. Compiles and signs the Windows x64 Tauri application (frontend and Rust in a single production build) on a GitHub-hosted runner using `tauri-apps/tauri-action` and `src-tauri/tauri.release.conf.json`.
+3. Packages the portable ZIP, generates `latest.json`, and uploads the NSIS installer, portable ZIP, `.sig` signature, `latest.json`, release notes, and `SHA256SUMS.txt` directly to a published GitHub Release.
 
 Check **GitHub → Actions → Release Windows** to inspect build logs and **GitHub → Releases** for published downloads. See [docs/RELEASING.md](docs/RELEASING.md) for the one-time updater signing setup.
 

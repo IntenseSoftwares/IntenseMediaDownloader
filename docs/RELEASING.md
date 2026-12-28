@@ -6,7 +6,7 @@ Updater endpoint:
 
 `https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/latest.json`
 
-After the one-time signing setup below, every push or merged pull request to `main` automatically validates, bumps the semantic version, compiles the Windows x64 application on GitHub-hosted runners, signs the installer, attaches all release assets, and publishes a new GitHub Release immediately.
+After the one-time signing setup below, every push or merged pull request to `main` automatically bumps the semantic version, compiles the Windows x64 application on GitHub-hosted runners, signs the installer, attaches all release assets, and publishes a new GitHub Release immediately. All testing, linting, and quality assurance are performed locally prior to pushing.
 
 You do **not** need to create version tags, compile locally, package installers, upload files, or publish drafts manually.
 
@@ -64,7 +64,7 @@ Never paste private keys or passwords into source files, pull requests, issues, 
 
 ### 4. Commit and Push to `main`
 
-Once the secrets are saved and `src-tauri/tauri.conf.json` contains your real public key, commit and push `src-tauri/tauri.conf.json` to `main`. GitHub Actions will immediately validate, build, sign, and publish your first automated release (`v2.0.0`).
+Once the secrets are saved and `src-tauri/tauri.conf.json` contains your real public key, commit and push `src-tauri/tauri.conf.json` to `main`. GitHub Actions will immediately build, sign, and publish your first automated release (`v2.0.0`).
 
 ---
 
@@ -72,17 +72,13 @@ Once the secrets are saved and `src-tauri/tauri.conf.json` contains your real pu
 
 ### Workflow Architecture
 
-- **`.github/workflows/ci.yml`** (`CI`)
-  - Runs on pull requests targeting `main` and pushes to non-`main` feature branches.
-  - Has **read-only** permissions (`contents: read`) and never publishes releases.
-  - Reused directly by the release workflow via `workflow_call` so validation logic lives in one place.
-  - Checks: frontend unit tests, release script unit tests, `svelte-check`, `vite build`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --lib`, `cargo test --test scheduler_lifecycle`, and CI-safe `cargo test --test integration_media`.
-- **`.github/workflows/release.yml`** (`Release Windows`)
-  - Runs automatically on every push to `main` (including merged PRs and documentation-only changes).
+- **`.github/workflows/release.yml`** (`Release Windows`) — the sole GitHub Actions workflow (build and release only; no CI/testing workflows or PR checks run on GitHub).
+  - Runs automatically on every push to `main` (including merged PRs).
   - Serializes runs with `concurrency: release-main` (`cancel-in-progress: false`) so simultaneous pushes never race or cancel an active release.
-  - Never triggers on tag pushes (no duplicate tag-triggered rebuilds).
-  - Uses `GITHUB_TOKEN` with `contents: write` only in the `release` job after validation succeeds.
+  - Never triggers on pull requests, feature branches, or tag pushes (no duplicate builds or test runs).
+  - Uses `GITHUB_TOKEN` with `contents: write` scoped to the `release` job (top-level workflow permissions remain `contents: read`).
   - Supports safe manual reruns via **Actions → Release Windows → Run workflow** (only runs on `main` and skips already-completed commits).
+  - Uses Tauri's standard production build (`tauri-apps/tauri-action` with `src-tauri/tauri.release.conf.json`), which compiles the frontend and Rust application once.
 
 ### Automatic Semantic Versioning
 
@@ -120,11 +116,11 @@ Application updates remain completely separate from `yt-dlp`, `FFmpeg`, and `Den
 
 ## Inspecting Builds and Releases
 
-1. **Build & validation logs:** Open **GitHub → Actions**, select **Release Windows** (for `main` updates) or **CI** (for pull requests and feature branches), and click any run to inspect logs and the job summary.
+1. **Build & release logs:** Open **GitHub → Actions**, select **Release Windows**, and click any run to inspect logs and the job summary.
 2. **Published releases:** Open **GitHub → Releases** to view the latest release title, generated release notes (configured via `.github/release.yml`), and downloadable assets.
 3. **If a release fails:**
    - **Signing preflight error:** verify `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`.
-   - **Validation error:** fix the failing check reported in the `Validate` job and push to `main`.
+   - **Build error:** reproduce and fix the issue locally, run local checks/tests, and push to `main`.
    - **Transient network or upload error:** click **Re-run failed jobs** on the failed run; incomplete releases are recovered automatically without duplicating versions.
 
 ## Release Automation Scripts
