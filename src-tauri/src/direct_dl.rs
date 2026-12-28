@@ -711,6 +711,17 @@ impl DirectDownloadService {
         }
     }
 
+    pub async fn pause_all(&self) {
+        let ctrls = self.controls.read().await;
+        for tx in ctrls.values() {
+            let _ = tx.send(ControlSignal::Paused);
+        }
+    }
+
+    pub fn reconcile_on_startup(&self) -> Result<usize, String> {
+        self.db.reconcile_interrupted_direct_downloads()
+    }
+
     pub async fn retry(
         &self,
         id: &str,
@@ -723,10 +734,15 @@ impl DirectDownloadService {
             .db
             .get_direct_download(id)
             .ok_or_else(|| "Download record not found.".to_string())?;
-        job.status = DirectDownloadStatus::Pending;
+        let was_paused = job.status == DirectDownloadStatus::Paused;
+        job.status = if was_paused {
+            DirectDownloadStatus::Paused
+        } else {
+            DirectDownloadStatus::Pending
+        };
         job.error_message = None;
         job.updated_at = utc_now_iso();
-        self.emit("direct-job-updated", &job);
+        let _ = self.db.save_direct_download(&job);
         let svc = self.clone();
         let j_bg = job.clone();
         tokio::spawn(async move {
@@ -760,7 +776,13 @@ impl DirectDownloadService {
         let dest_dir = PathBuf::from(&job.destination_dir);
         let _ = std::fs::create_dir_all(&dest_dir);
         let mut target_path = dest_dir.join(&job.filename);
-        if target_path.exists() && job.status != DirectDownloadStatus::Paused {
+        let resuming_existing_part = job.temp_path.as_deref().is_some_and(|tp| {
+            Path::new(tp).is_file() && tp == format!("{}.part", target_path.to_string_lossy())
+        });
+        if target_path.exists()
+            && job.status != DirectDownloadStatus::Paused
+            && !resuming_existing_part
+        {
             target_path = make_unique_path(&target_path);
             job.filename = target_path
                 .file_name()
@@ -1009,6 +1031,7 @@ impl DirectDownloadService {
             .ok_or_else(|| "FFmpeg not found. Install it in Settings → Dependencies to download M3U8/HLS streams.".to_string())?;
 
         let mut cmd = Command::new(ffmpeg);
+        cmd.kill_on_drop(true);
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
         cmd.args([
@@ -1065,6 +1088,7 @@ impl DirectDownloadService {
                 let mut cur_bytes = 0u64;
                 let mut cur_time_us = 0u64;
                 let mut cur_speed = String::new();
+                let mut last_emit = Instant::now() - Duration::from_secs(1);
                 while let Ok(Some(line)) = lines.next_line().await {
                     if let Some(v) = line.strip_prefix("total_size=") {
                         cur_bytes = v.trim().parse::<u64>().unwrap_or(cur_bytes);
@@ -1076,6 +1100,11 @@ impl DirectDownloadService {
                             cur_speed = s.to_string();
                         }
                     } else if line.starts_with("progress=") {
+                        let is_end = line.trim() == "progress=end";
+                        if !is_end && last_emit.elapsed() < Duration::from_millis(200) {
+                            continue;
+                        }
+                        last_emit = Instant::now();
                         let mut g = snap_cb.lock().await;
                         g.downloaded_bytes = cur_bytes;
                         g.speed_text = cur_speed.clone();
@@ -1106,12 +1135,14 @@ impl DirectDownloadService {
                         match sig {
                             ControlSignal::Paused => {
                                 let _ = child.kill().await;
+                                let _ = child.wait().await;
                                 let _ = err_task.await;
                                 let _ = prog_task.await;
                                 return Err("__PAUSED__".into());
                             }
                             ControlSignal::Cancelled => {
                                 let _ = child.kill().await;
+                                let _ = child.wait().await;
                                 let _ = err_task.await;
                                 let _ = prog_task.await;
                                 return Err("__CANCELLED__".into());

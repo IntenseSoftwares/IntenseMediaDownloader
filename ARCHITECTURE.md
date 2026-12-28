@@ -1,49 +1,84 @@
 # Architecture Overview — Intense Media Downloader
 
-Intense Media Downloader follows a strict Rust-backend / thin-UI split under Tauri 2:
+Intense Media Downloader uses a Rust backend under Tauri 2 with a thin Svelte 5 + TypeScript frontend:
 
 ```text
 Svelte 5 + TypeScript (src/)
    │  Typed invoke() commands & event listeners
    │  (job-updated, session-updated, direct-job-updated, deps-updated, updater-status, notify-event, log-event)
+   ├── lib/windowTitle.ts Pure activity counting & authoritative window-title formatter
+   └── components/        CandidateReviewModal, ClipboardConsentModal, ConfirmDialog, TrackEditorModal, UpdaterPanel
    ▼
 Tauri 2 Core & AppState (src-tauri/src/lib.rs)
-   ├── url_parser.rs      Unified Spotify / YouTube / Music / Channel / Tab classification & host rewriting
-   ├── spotify.rs         Zero-credential oEmbed + embed __NEXT_DATA__ + OG + local JSON/CSV/M3U recovery
-   ├── ytm_scraper.rs     Public InnerTube WEB_REMIX (search Songs/ATV, next track info, browse playlist) + HTML fallback
+   ├── scheduler.rs       Single centralized Tokio job scheduler (Notify wakeup, bounded global & per-session limits, dedup, RAII cleanup)
+   ├── pipeline.rs        Staged collection preparation + job execution + approval/retry/pause/cancel orchestration
+   ├── db.rs              SQLite WAL, schema v1/v2/v3, transactional sync_job_transition, authoritative queue recovery
+   ├── clipboard.rs       Native OS clipboard read/write (Win32 CF_UNICODETEXT) with backend-enforced consent gate
+   ├── url_parser.rs      Spotify / YouTube / Music / Channel / Tab classification & host rewriting
+   ├── spotify.rs         Zero-credential oEmbed + embed JSON + OG + local JSON/CSV/M3U recovery
+   ├── ytm_scraper.rs     Public InnerTube WEB_REMIX (Songs/ATV search, next track info, browse playlist) + HTML fallback
    ├── enrichers.rs       Rate-limited MusicBrainz WS/2 (1 req/s), Cover Art Archive, iTunes Search API
-   ├── matcher.rs         Multi-signal scoring prioritizing official MUSIC_VIDEO_TYPE_ATV Art Tracks over OMV/UGC videos
-   ├── ytdlp.rs           MediaExtractor trait + standalone yt-dlp.exe process engine (no shell interpolation)
+   ├── matcher.rs         Multi-signal scoring prioritizing official MUSIC_VIDEO_TYPE_ATV Art Tracks
+   ├── ytdlp.rs           MediaExtractor trait + standalone yt-dlp.exe engine (OS argv, kill_on_drop)
    ├── ffmpeg.rs          FFmpeg/FFprobe stream probe, 6-format conversion, honest quality report, first-frame decode
-   ├── artwork.rs         Image validation, mandatory 1:1 square center-crop (never stretches/upscales), SHA-256 atomic cache
-   ├── folder_icon.rs     Multi-size ICO (16–256), atomic writes, SHA-256 reuse, desktop.ini key preservation, SHChangeNotify
-   ├── tagger.rs          lofty 6-format tag & square front-cover writer + dimension read-back verification
+   ├── artwork.rs         Image validation, mandatory 1:1 square center-crop, SHA-256 atomic cache
+   ├── folder_icon.rs     Multi-size ICO (16–256), atomic writes, SHA-256 reuse, desktop.ini preservation, SHChangeNotify
+   ├── tagger.rs          lofty 6-format tag & square front-cover writer + read-back verification
    ├── naming.rs          Windows-safe templates, Topic/Release cleanup, Artist/Release & Artist/Album hierarchy
    ├── direct_dl.rs       Streamed HTTP direct downloader (redirects, Range resume) + FFmpeg HLS .m3u8 engine
-   ├── notifications.rs   Built-in synthesized WAV chimes + custom sound loader (non-blocking)
-   ├── updater.rs         9-state signed GitHub Releases updater via tauri-plugin-updater + tauri-plugin-process
-   ├── library.rs         Recursive scan, SHA-256 prefix & metadata duplicate detection, confirmation-gated edits
+   ├── notifications.rs   Built-in synthesized WAV chimes + custom sound loader
+   ├── updater.rs         9-state signed GitHub Releases app updater (independent from dependency updates)
+   ├── library.rs         Recursive scan, duplicate detection, confirmation-gated edits
    ├── cookies.rs         Netscape/JSON sanitizer stripping Spotify domains; zero raw value logging
    ├── deps.rs            yt-dlp/Deno/FFmpeg/FFprobe discovery, conditional HTTP cache, SHA-256 staging & rollback
-   ├── pipeline.rs        7-stage async Tokio orchestration (icons before downloads!), queue/history/failed management
-   ├── db.rs              SQLite WAL + versioned schema migrations (v1/v2/v3) + non-destructive legacy migration
-   ├── settings.rs        Validated atomic JSON settings (13 sections)
+   ├── settings.rs        Validated atomic JSON settings (clipboard consent enforced in validate())
    └── logging.rs         tracing + rotating file + SQLite ActivityBus + secret redaction
 ```
 
+## Centralized Job Scheduler & Lifecycle
+
+All media jobs (initial queues, playlist tracks, channel releases, user-approved candidates, retries, and resumed jobs) flow through a single `JobScheduler` instance — there are no per-session mutexes or competing `run_session` runners:
+
+1. **Bounded concurrency:** Enforces both `concurrency` (global) and `playlist_concurrency` (per multi-job session) so one playlist cannot starve another session.
+2. **Job-level deduplication:** `queued_set` and `running` maps prevent the same `job_id` from ever being queued or executed twice simultaneously.
+3. **Instant approval wakeup:** Approving a candidate validates the URL and authorization state, persists the decision transactionally to `track_jobs`, `persistent_queue`, and `sessions`, marks the job `ready`, and calls `scheduler.submit(..., prioritize: true)` to wake the dispatcher immediately via `tokio::sync::Notify`.
+4. **RAII permit & panic cleanup:** An `ActiveJobGuard` removes the active registration, decrements session counters, and wakes the dispatcher even if a job fails or panics.
+5. **Graceful shutdown:** `CloseRequested` pauses active direct downloads and calls `pipeline.shutdown()`, which stops new dispatches, signals `Paused` to active workers, persists drained queued jobs as `paused`, and waits briefly for child processes to terminate.
+
+## Job States
+
+Every `TrackJob` maps deterministically via `TrackJob::overall_status()` (mirrored in `src/lib/format.ts`):
+
+`pending` → (`needs_review` | `needs_authorization`) → `ready` → `running` → (`completed` | `skipped` | `paused` | `failed` | `cancelled`)
+
+A job waiting for user review or authorization is never stored as an ordinary `pending` download.
+
+## Persistent Queue Consistency & Recovery
+
+- `save_session_with_queue` inserts `sessions`, `track_jobs`, and ordered `persistent_queue` rows in a single SQLite transaction.
+- `sync_job_transition` updates `track_jobs`, updates or prunes `persistent_queue`, replaces only the single matching job inside `sessions.manifest_json` (preventing stale sibling overwrites), and recomputes `sessions.status` inside one transaction.
+- On startup, `reconcile_interrupted_jobs` converts orphaned `running` jobs to `paused` (retaining `temp_path` only if the partial file exists on disk), prunes stale/terminal queue entries, and aligns `persistent_queue` with `track_jobs`.
+- `load_incomplete_queue_jobs` reads authoritative `track_jobs` rows (never stale `persistent_queue.job_json`) and returns only `pending`, `ready`, `paused`, and `running` jobs — never `needs_review`, `needs_authorization`, `completed`, `skipped`, `failed`, or `cancelled`.
+
+## Native Clipboard & Permissions
+
+- WebView `navigator.clipboard.readText()` is not used anywhere in the frontend, eliminating WebView2 origin prompts (`http://tauri.localhost wants to see text and images...`).
+- Explicit **Paste** actions call the narrowly scoped native Rust command `read_clipboard_text_explicit` (Win32 `CF_UNICODETEXT`, 64 KB cap, no history, no logging).
+- Optional clipboard monitoring defaults to **OFF** and requires both `clipboard_consent_granted` and `clipboard_watch_enabled` — enforced inside the Rust backend command `read_clipboard_url_if_enabled` before reading the OS clipboard. Only a single validated supported URL is returned.
+- `src-tauri/capabilities/default.json` grants no broad clipboard plugin permissions.
+
 ## Staged Collection Pipeline
 
-1. **Resolve metadata** — Canonical channel (name + avatar), release/playlist collections, and track lists.
-2. **Retrieve artwork** — Three independent sources: channel avatar, release/playlist cover, and per-track square album art.
-3. **Prepare directories** — Create `Downloads/Artist/Release/`, `Downloads/Artist/Album/`, or `Downloads/Playlist/`.
-4. **Generate icons** — Multi-size ICO + `desktop.ini` (atomic writes, preserving unrelated INI keys, reusing unchanged valid icons).
-5. **Validate output structure** — Confirm directories exist and record icon status.
-6. **Queue downloads** — Persist ordered `TrackJob` rows into SQLite `persistent_queue`.
-7. **Start downloads** — Only after Stages 1–6 finish do media downloads begin.
+1. Resolve metadata (channel + avatar, releases/playlists, track lists).
+2. Retrieve three independent artwork levels (channel avatar, release/playlist cover, per-track square cover).
+3. Prepare output folders.
+4. Generate/reuse multi-size Windows `.ico` and `desktop.ini` (atomic writes, preserving unrelated INI keys).
+5. Validate output structure.
+6. Persist ordered queue transactionally via `save_session_with_queue`.
+7. Submit ordered jobs to `JobScheduler`.
 
 ## Key Design Guarantees
 
-- **Zero Python Dependency:** Official standalone `yt-dlp.exe`, `deno.exe`, `ffmpeg.exe`, and `ffprobe.exe` run via OS argument arrays (`CREATE_NO_WINDOW`).
-- **Official YouTube Music Catalogue First:** Audio Mode inspects `musicVideoType` via InnerTube `next` and upgrades OMV/UGC entries inside playlists/releases to `MUSIC_VIDEO_TYPE_ATV` Art Tracks via Songs search. Ordinary videos are never silently substituted as default.
-- **No Credentials / No Circumvention:** Zero Spotify API keys, OAuth, DRM bypasses, paywall bypasses, or bot-challenge evasion.
-- **Non-Destructive Cleanup:** Removing queue, history, or failure entries only deletes SQLite records — never media files on disk.
+- **Zero Python runtime:** Standalone `yt-dlp.exe`, `deno.exe`, `ffmpeg.exe`, and `ffprobe.exe` run via OS argument arrays (`CREATE_NO_WINDOW`, `kill_on_drop(true)`).
+- **Official YouTube Music catalogue first:** Audio mode inspects `musicVideoType` via InnerTube `next` and upgrades OMV/UGC entries to `MUSIC_VIDEO_TYPE_ATV` Art Tracks via Songs search. Ordinary videos are never silently substituted as default.
+- **Non-destructive cleanup:** Removing queue, history, or failure entries only deletes SQLite records — never media files on disk.

@@ -1,8 +1,9 @@
 //! Thread-safe SQLite repository with versioned schema migrations and idempotent SpotifYT import.
 
 use crate::models::{
-    utc_now_iso, CollectionMetadata, CookieProfile, DirectDownloadJob, LibraryEntry, LogEvent,
-    MatchCandidate, MetadataFreshness, MigrationReport, SessionManifest, TrackJob,
+    compute_session_status, utc_now_iso, CollectionMetadata, CookieProfile, DirectDownloadJob,
+    DirectDownloadStatus, LibraryEntry, LogEvent, MatchCandidate, MetadataFreshness,
+    MigrationReport, SessionManifest, StageStatus, TrackJob,
 };
 use crate::paths::{
     get_artwork_cache_dir, get_backups_dir, get_cookies_dir, get_db_path, get_legacy_spotifyt_dir,
@@ -737,6 +738,142 @@ impl Database {
         Ok(())
     }
 
+    /// Persist a new or updated session together with all `track_jobs` and ordered `persistent_queue` rows atomically.
+    pub fn save_session_with_queue(&self, manifest: &SessionManifest) -> Result<(), String> {
+        let updated_at = utc_now_iso();
+        let manifest_json = serde_json::to_string(manifest).map_err(|e| e.to_string())?;
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO sessions (session_id, collection_name, source_provider, source_id, source_url, status, output_dir, audio_format, bitrate_kbps, quality_mode, created_at, updated_at, manifest_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+             ON CONFLICT(session_id) DO UPDATE SET
+                 collection_name=excluded.collection_name,
+                 status=excluded.status,
+                 output_dir=excluded.output_dir,
+                 audio_format=excluded.audio_format,
+                 bitrate_kbps=excluded.bitrate_kbps,
+                 quality_mode=excluded.quality_mode,
+                 updated_at=excluded.updated_at,
+                 manifest_json=excluded.manifest_json",
+            params![
+                manifest.session_id,
+                manifest.collection.name,
+                manifest.collection.source_provider,
+                manifest.collection.source_id,
+                manifest.collection.source_url,
+                manifest.status,
+                manifest.output_dir,
+                manifest.audio_format,
+                manifest.bitrate_kbps as i64,
+                manifest.quality_mode,
+                manifest.created_at,
+                updated_at,
+                manifest_json
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        for (order, job) in manifest.jobs.iter().enumerate() {
+            upsert_job_tx(&tx, job)?;
+            sync_queue_row_conn(&tx, job, Some(order))?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Transactionally synchronize one job state transition across `track_jobs`, `persistent_queue`, and parent `sessions`.
+    /// Never overwrites sibling jobs in `sessions.manifest_json`.
+    /// Returns `(updated_manifest_if_found, transitioned_to_settled)`.
+    pub fn sync_job_transition(
+        &self,
+        job: &TrackJob,
+        queue_order: Option<usize>,
+    ) -> Result<(Option<SessionManifest>, bool), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        upsert_job_tx(&tx, job)?;
+        sync_queue_row_conn(&tx, job, queue_order)?;
+
+        let mut updated_manifest: Option<SessionManifest> = None;
+        let mut transitioned_to_settled = false;
+        let now = utc_now_iso();
+
+        if let Some((prev_status, json)) = tx
+            .query_row(
+                "SELECT status, manifest_json FROM sessions WHERE session_id = ?1",
+                params![&job.session_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        {
+            if let Ok(mut manifest) = serde_json::from_str::<SessionManifest>(&json) {
+                let was_active =
+                    matches!(prev_status.as_str(), "running" | "pending" | "preparing");
+                if let Some(slot) = manifest.jobs.iter_mut().find(|j| j.job_id == job.job_id) {
+                    *slot = job.clone();
+                } else {
+                    manifest.jobs.push(job.clone());
+                }
+                let next_status = compute_session_status(&manifest.jobs).to_string();
+                let is_now_active =
+                    matches!(next_status.as_str(), "running" | "pending" | "preparing");
+                transitioned_to_settled = was_active && !is_now_active;
+                manifest.status = next_status.clone();
+                manifest.updated_at = now.clone();
+                let updated_json = serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
+                tx.execute(
+                    "UPDATE sessions SET status = ?1, updated_at = ?2, manifest_json = ?3 WHERE session_id = ?4",
+                    params![next_status, now, updated_json, &job.session_id],
+                )
+                .map_err(|e| e.to_string())?;
+                updated_manifest = Some(manifest);
+            }
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((updated_manifest, transitioned_to_settled))
+    }
+
+    pub fn get_job(&self, job_id: &str) -> Option<TrackJob> {
+        let conn = self.conn.lock().ok()?;
+        let json: String = conn
+            .query_row(
+                "SELECT job_json FROM track_jobs WHERE job_id = ?1",
+                params![job_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        serde_json::from_str(&json).ok()
+    }
+
+    pub fn get_job_with_session(&self, job_id: &str) -> Option<(TrackJob, SessionManifest)> {
+        let conn = self.conn.lock().ok()?;
+        let (job_json, ses_id): (String, String) = conn
+            .query_row(
+                "SELECT job_json, session_id FROM track_jobs WHERE job_id = ?1",
+                params![job_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        let ses_json: String = conn
+            .query_row(
+                "SELECT manifest_json FROM sessions WHERE session_id = ?1",
+                params![ses_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        let job = serde_json::from_str::<TrackJob>(&job_json).ok()?;
+        let ses = serde_json::from_str::<SessionManifest>(&ses_json).ok()?;
+        Some((job, ses))
+    }
+
     pub fn upsert_job(&self, job: &TrackJob) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         upsert_job_conn(&conn, job)
@@ -861,8 +998,14 @@ impl Database {
         let Ok(conn) = self.conn.lock() else {
             return Vec::new();
         };
+        // Authoritative recovery reads `track_jobs` (NOT stale `persistent_queue.job_json`).
         let Ok(mut stmt) = conn.prepare(
-            "SELECT job_json FROM persistent_queue WHERE state IN ('pending', 'paused', 'running') ORDER BY queue_order ASC, updated_at ASC",
+            "SELECT tj.job_json
+             FROM track_jobs tj
+             LEFT JOIN persistent_queue pq ON pq.job_id = tj.job_id
+             WHERE tj.is_complete = 0
+               AND tj.overall_status IN ('pending', 'ready', 'paused', 'running')
+             ORDER BY COALESCE(pq.queue_order, 999999) ASC, tj.updated_at ASC",
         ) else {
             return Vec::new();
         };
@@ -870,7 +1013,220 @@ impl Database {
         let Some(rows) = rows else { return Vec::new() };
         rows.flatten()
             .filter_map(|json| serde_json::from_str::<TrackJob>(&json).ok())
+            .filter(|job| {
+                !job.is_complete
+                    && matches!(
+                        job.overall_status(),
+                        "pending" | "ready" | "paused" | "running"
+                    )
+            })
             .collect()
+    }
+
+    /// Reconcile orphaned `running` jobs and stale `persistent_queue` rows on application startup.
+    /// - Orphaned `running` jobs become `paused` (retaining approved candidate & existing partial file).
+    /// - `needs_review` and `needs_authorization` jobs retain their status and are NEVER auto-restarted.
+    /// - Completed, skipped, cancelled, or deleted jobs are pruned from `persistent_queue`.
+    pub fn reconcile_interrupted_jobs(&self) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let now = utc_now_iso();
+        let mut affected_sessions: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut reconciled = 0usize;
+
+        // 1. Prune orphan persistent_queue rows whose job no longer exists or is terminal.
+        tx.execute(
+            "DELETE FROM persistent_queue
+             WHERE job_id NOT IN (SELECT job_id FROM track_jobs)
+                OR job_id IN (
+                    SELECT job_id FROM track_jobs
+                    WHERE is_complete = 1 OR overall_status IN ('completed', 'skipped', 'cancelled')
+                )",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        // 2. Reconcile orphaned `running` track_jobs -> `paused` (preserving partial file only if present).
+        let running_rows: Vec<(String, String)> = {
+            let mut stmt = tx
+                .prepare("SELECT job_id, job_json FROM track_jobs WHERE overall_status = 'running'")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+
+        for (_job_id, json) in running_rows {
+            let Ok(mut job) = serde_json::from_str::<TrackJob>(&json) else {
+                continue;
+            };
+            if job.is_complete {
+                continue;
+            }
+            if let Some(ref tp) = job.temp_path {
+                if !Path::new(tp).is_file() {
+                    job.temp_path = None;
+                }
+            }
+            if job.stages.metadata == StageStatus::Running {
+                job.stages.metadata = if job.track.title.is_empty() {
+                    StageStatus::Pending
+                } else {
+                    StageStatus::Done
+                };
+            }
+            if job.stages.matching == StageStatus::Running {
+                job.stages.matching = if job.user_authorized && job.selected_candidate.is_some() {
+                    StageStatus::Done
+                } else {
+                    StageStatus::Pending
+                };
+            }
+            for stage in [
+                &mut job.stages.conversion,
+                &mut job.stages.tagging,
+                &mut job.stages.artwork,
+                &mut job.stages.verification,
+            ] {
+                if *stage == StageStatus::Running {
+                    *stage = StageStatus::Pending;
+                }
+            }
+            job.stages.downloading = StageStatus::Paused;
+            job.current_stage = "paused".to_string();
+            job.speed_text.clear();
+            job.eta_text.clear();
+            job.error_message = Some(if job.temp_path.is_some() {
+                "Interrupted when application closed — partial file preserved for resume."
+                    .to_string()
+            } else {
+                "Interrupted when application closed — ready to resume.".to_string()
+            });
+            job.updated_at = now.clone();
+            upsert_job_tx(&tx, &job)?;
+            sync_queue_row_conn(&tx, &job, None)?;
+            affected_sessions.insert(job.session_id.clone());
+            reconciled += 1;
+        }
+
+        // 3. Ensure every remaining persistent_queue row mirrors authoritative `track_jobs` state & JSON.
+        let drift_rows: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT tj.job_json
+                     FROM persistent_queue pq
+                     INNER JOIN track_jobs tj ON pq.job_id = tj.job_id
+                     WHERE pq.state != tj.overall_status OR pq.job_json != tj.job_json",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+        for json in drift_rows {
+            if let Ok(job) = serde_json::from_str::<TrackJob>(&json) {
+                sync_queue_row_conn(&tx, &job, None)?;
+                affected_sessions.insert(job.session_id);
+            }
+        }
+
+        // 4. Sync affected parent sessions' `manifest_json` and `status`.
+        for sid in affected_sessions {
+            let latest_jobs: Vec<TrackJob> = {
+                let mut stmt = tx
+                    .prepare("SELECT job_json FROM track_jobs WHERE session_id = ?1")
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params![&sid], |r| r.get::<_, String>(0))
+                    .map_err(|e| e.to_string())?;
+                rows.flatten()
+                    .filter_map(|j| serde_json::from_str::<TrackJob>(&j).ok())
+                    .collect()
+            };
+            let by_id: std::collections::HashMap<String, TrackJob> = latest_jobs
+                .into_iter()
+                .map(|j| (j.job_id.clone(), j))
+                .collect();
+            if let Some(json) = tx
+                .query_row(
+                    "SELECT manifest_json FROM sessions WHERE session_id = ?1",
+                    params![&sid],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+            {
+                if let Ok(mut manifest) = serde_json::from_str::<SessionManifest>(&json) {
+                    for slot in &mut manifest.jobs {
+                        if let Some(latest) = by_id.get(&slot.job_id) {
+                            *slot = latest.clone();
+                        }
+                    }
+                    let status = compute_session_status(&manifest.jobs).to_string();
+                    manifest.status = status.clone();
+                    manifest.updated_at = now.clone();
+                    let updated_json =
+                        serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
+                    tx.execute(
+                        "UPDATE sessions SET status = ?1, updated_at = ?2, manifest_json = ?3 WHERE session_id = ?4",
+                        params![status, now, updated_json, &sid],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(reconciled)
+    }
+
+    pub fn reconcile_interrupted_direct_downloads(&self) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let now = utc_now_iso();
+        let rows: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT job_json FROM direct_downloads WHERE status IN ('downloading', 'inspecting')",
+                )
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            mapped
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+        let mut count = 0usize;
+        for json in rows {
+            if let Ok(mut job) = serde_json::from_str::<DirectDownloadJob>(&json) {
+                job.status = DirectDownloadStatus::Paused;
+                job.speed_text.clear();
+                job.eta_text.clear();
+                if let Some(ref tp) = job.temp_path {
+                    if !Path::new(tp).is_file() {
+                        job.temp_path = None;
+                    }
+                }
+                job.error_message =
+                    Some("Interrupted when application closed — ready to resume.".to_string());
+                job.updated_at = now.clone();
+                let updated_json = serde_json::to_string(&job).map_err(|e| e.to_string())?;
+                tx.execute(
+                    "UPDATE direct_downloads SET status = 'paused', updated_at = ?1, job_json = ?2 WHERE id = ?3",
+                    params![now, updated_json, &job.id],
+                )
+                .map_err(|e| e.to_string())?;
+                count += 1;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(count)
     }
 
     // ── Queue, History & Failure Cleanup (DB-only; NEVER deletes media files on disk!) ──
@@ -886,45 +1242,52 @@ impl Database {
         let mut removed = 0usize;
 
         for id in job_ids {
-            if let Ok(Some(sid)) = tx
+            if let Some(sid) = tx
                 .query_row(
                     "SELECT session_id FROM track_jobs WHERE job_id = ?1",
                     params![id],
                     |r| r.get::<_, String>(0),
                 )
                 .optional()
+                .map_err(|e| e.to_string())?
             {
                 affected_sessions.insert(sid);
             }
-            let _ = tx.execute(
+            tx.execute(
                 "DELETE FROM persistent_queue WHERE job_id = ?1",
                 params![id],
-            );
+            )
+            .map_err(|e| e.to_string())?;
             removed += tx
                 .execute("DELETE FROM track_jobs WHERE job_id = ?1", params![id])
-                .unwrap_or(0);
+                .map_err(|e| e.to_string())?;
         }
 
-        // Keep each parent session's manifest_json consistent with deleted job rows.
+        // Keep each parent session's manifest_json and status consistent with deleted job rows.
         for sid in affected_sessions {
-            if let Ok(Some(json)) = tx
+            if let Some(json) = tx
                 .query_row(
                     "SELECT manifest_json FROM sessions WHERE session_id = ?1",
                     params![&sid],
                     |r| r.get::<_, String>(0),
                 )
                 .optional()
+                .map_err(|e| e.to_string())?
             {
                 if let Ok(mut manifest) = serde_json::from_str::<SessionManifest>(&json) {
                     manifest
                         .jobs
                         .retain(|j| !id_set.contains(j.job_id.as_str()));
-                    if let Ok(updated_json) = serde_json::to_string(&manifest) {
-                        let _ = tx.execute(
-                            "UPDATE sessions SET manifest_json = ?1, updated_at = ?2 WHERE session_id = ?3",
-                            params![updated_json, utc_now_iso(), &sid],
-                        );
-                    }
+                    let status = compute_session_status(&manifest.jobs).to_string();
+                    manifest.status = status.clone();
+                    manifest.updated_at = utc_now_iso();
+                    let updated_json =
+                        serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
+                    tx.execute(
+                        "UPDATE sessions SET status = ?1, manifest_json = ?2, updated_at = ?3 WHERE session_id = ?4",
+                        params![status, updated_json, manifest.updated_at, &sid],
+                    )
+                    .map_err(|e| e.to_string())?;
                 }
             }
         }
@@ -987,14 +1350,16 @@ impl Database {
             if has_active {
                 continue;
             }
-            let _ = tx.execute(
+            tx.execute(
                 "DELETE FROM persistent_queue WHERE session_id = ?1",
                 params![sid],
-            );
-            let _ = tx.execute("DELETE FROM track_jobs WHERE session_id = ?1", params![sid]);
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM track_jobs WHERE session_id = ?1", params![sid])
+                .map_err(|e| e.to_string())?;
             deleted += tx
                 .execute("DELETE FROM sessions WHERE session_id = ?1", params![sid])
-                .unwrap_or(0);
+                .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(deleted)
@@ -1391,6 +1756,58 @@ fn upsert_job_tx(tx: &rusqlite::Transaction<'_>, job: &TrackJob) -> Result<(), S
     upsert_job_conn(tx, job)
 }
 
+fn sync_queue_row_conn(
+    conn: &Connection,
+    job: &TrackJob,
+    queue_order: Option<usize>,
+) -> Result<(), String> {
+    let status = job.overall_status();
+    if job.is_complete || matches!(status, "completed" | "skipped" | "cancelled") {
+        conn.execute(
+            "DELETE FROM persistent_queue WHERE job_id = ?1",
+            params![job.job_id],
+        )
+        .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    let json = serde_json::to_string(job).map_err(|e| e.to_string())?;
+    let mode = match job.media_mode {
+        crate::models::DownloadMode::Audio => "audio",
+        crate::models::DownloadMode::Video => "video",
+    };
+    let existing_order: i64 = conn
+        .query_row(
+            "SELECT queue_order FROM persistent_queue WHERE job_id = ?1",
+            params![job.job_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .unwrap_or(queue_order.unwrap_or(0) as i64);
+    let final_order = queue_order.map(|o| o as i64).unwrap_or(existing_order);
+    conn.execute(
+        "INSERT INTO persistent_queue (job_id, session_id, queue_order, media_mode, state, job_json, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)
+         ON CONFLICT(job_id) DO UPDATE SET
+             queue_order=excluded.queue_order,
+             media_mode=excluded.media_mode,
+             state=excluded.state,
+             job_json=excluded.job_json,
+             updated_at=excluded.updated_at",
+        params![
+            job.job_id,
+            job.session_id,
+            final_order,
+            mode,
+            status,
+            json,
+            utc_now_iso()
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn upsert_job_conn(conn: &Connection, job: &TrackJob) -> Result<(), String> {
     let json = serde_json::to_string(job).map_err(|e| e.to_string())?;
     conn.execute(
@@ -1650,5 +2067,147 @@ mod tests {
             media_file.is_file(),
             "Clearing history must NEVER delete media file on disk!"
         );
+    }
+
+    #[test]
+    fn syncs_job_transitions_transactionally_and_ignores_stale_queue_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open(Some(tmp.path().join("sync.db"))).unwrap();
+
+        let mut j1 = TrackJob::new(
+            "ses_sync".into(),
+            TrackMetadata {
+                title: "Track A".into(),
+                ..Default::default()
+            },
+        );
+        j1.stages.metadata = StageStatus::Done;
+        j1.stages.matching = StageStatus::NeedsReview;
+
+        let mut j2 = TrackJob::new(
+            "ses_sync".into(),
+            TrackMetadata {
+                title: "Track B".into(),
+                ..Default::default()
+            },
+        );
+        j2.stages.metadata = StageStatus::Done;
+        j2.stages.downloading = StageStatus::Running;
+
+        let mut j3 = TrackJob::new(
+            "ses_sync".into(),
+            TrackMetadata {
+                title: "Track C".into(),
+                ..Default::default()
+            },
+        );
+        j3.stages.metadata = StageStatus::Done;
+        j3.stages.downloading = StageStatus::Ready;
+        j3.user_authorized = true;
+
+        let manifest = SessionManifest {
+            session_id: "ses_sync".into(),
+            collection: CollectionMetadata {
+                name: "Sync Album".into(),
+                source_provider: "youtube_music".into(),
+                ..Default::default()
+            },
+            jobs: vec![j1.clone(), j2.clone(), j3.clone()],
+            created_at: utc_now_iso(),
+            updated_at: utc_now_iso(),
+            status: "running".into(),
+            output_dir: tmp.path().to_string_lossy().to_string(),
+            audio_format: "mp3".into(),
+            bitrate_kbps: 320,
+            quality_mode: "best_available".into(),
+            media_mode: crate::models::DownloadMode::Audio,
+        };
+        db.save_session_with_queue(&manifest).unwrap();
+
+        // Inject a stale `pending` row for an already-completed job into persistent_queue.
+        let mut stale_done = j1.clone();
+        stale_done.job_id = "job_stale_done".into();
+        stale_done.is_complete = true;
+        stale_done.stages.verification = StageStatus::Done;
+        let mut stale_manifest = db.get_session("ses_sync").unwrap();
+        stale_manifest.jobs.push(stale_done.clone());
+        db.save_session(&stale_manifest).unwrap();
+        db.save_queue_job(&j1, 99, "pending").unwrap(); // wrong stale state
+        {
+            let conn = db.conn.lock().unwrap();
+            let mut fake_pending = stale_done.clone();
+            fake_pending.is_complete = false;
+            fake_pending.stages.verification = StageStatus::Pending;
+            conn.execute(
+                "INSERT INTO persistent_queue VALUES (?1,?2,5,'audio','pending',?3,?4)",
+                params![
+                    stale_done.job_id,
+                    "ses_sync",
+                    serde_json::to_string(&fake_pending).unwrap(),
+                    utc_now_iso()
+                ],
+            )
+            .unwrap();
+        }
+
+        // Reconcile orphaned running job & prune stale queue entries.
+        let reconciled = db.reconcile_interrupted_jobs().unwrap();
+        assert_eq!(reconciled, 1);
+
+        // Track B (orphaned running) -> paused; Track C (ready) stays ready; Track A (needs_review) MUST NOT restart; stale completed MUST NOT restart!
+        let incomplete = db.load_incomplete_queue_jobs();
+        let ids: Vec<&str> = incomplete.iter().map(|j| j.job_id.as_str()).collect();
+        assert!(ids.contains(&j2.job_id.as_str()));
+        assert!(ids.contains(&j3.job_id.as_str()));
+        assert!(
+            !ids.contains(&j1.job_id.as_str()),
+            "needs_review job must never auto-restart"
+        );
+        assert!(
+            !ids.contains(&stale_done.job_id.as_str()),
+            "completed job with stale queue JSON must never auto-restart"
+        );
+
+        let j2_after = db.get_job(&j2.job_id).unwrap();
+        assert_eq!(j2_after.overall_status(), "paused");
+        let j3_after = db.get_job(&j3.job_id).unwrap();
+        assert_eq!(j3_after.overall_status(), "ready");
+
+        // Approve Track A -> transitions to ready and updates track_jobs, persistent_queue, and session manifest atomically.
+        j1.stages.matching = StageStatus::Done;
+        j1.stages.downloading = StageStatus::Ready;
+        j1.user_authorized = true;
+        let (updated_ses, settled) = db.sync_job_transition(&j1, None).unwrap();
+        assert!(!settled);
+        let ses = updated_ses.unwrap();
+        assert_eq!(ses.status, "running");
+        // Sibling j2's paused state MUST be preserved (never overwritten by stale manifest!).
+        assert_eq!(
+            ses.jobs
+                .iter()
+                .find(|x| x.job_id == j2.job_id)
+                .unwrap()
+                .overall_status(),
+            "paused"
+        );
+        assert_eq!(
+            ses.jobs
+                .iter()
+                .find(|x| x.job_id == j1.job_id)
+                .unwrap()
+                .overall_status(),
+            "ready"
+        );
+
+        // Complete all jobs and verify settled notification triggers once & persistent_queue drains.
+        for mut j in [j1, j2, j3] {
+            j.stages.matching = StageStatus::Done;
+            j.stages.downloading = StageStatus::Done;
+            j.stages.verification = StageStatus::Done;
+            j.is_complete = true;
+            let _ = db.sync_job_transition(&j, None).unwrap();
+        }
+        assert!(db.load_incomplete_queue_jobs().is_empty());
+        assert_eq!(db.get_session("ses_sync").unwrap().status, "completed");
     }
 }

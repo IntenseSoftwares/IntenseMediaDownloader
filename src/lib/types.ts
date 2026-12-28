@@ -22,6 +22,7 @@ export type MetadataFreshness = 'current' | 'cached' | 'stale' | 'partial' | 'im
 
 export type StageStatus =
   | 'pending'
+  | 'ready'
   | 'running'
   | 'done'
   | 'skipped'
@@ -481,6 +482,22 @@ export interface NotifyEventPayload {
   session_id?: string;
 }
 
+export interface ActivitySummary {
+  track_total: number;
+  track_running: number;
+  track_ready: number;
+  track_pending: number;
+  track_awaiting_approval: number;
+  track_paused: number;
+  track_completed: number;
+  track_failed: number;
+  track_cancelled: number;
+  direct_running: number;
+  direct_pending: number;
+  scheduler_running: number;
+  scheduler_queued: number;
+}
+
 export interface AppSettings {
   default_mode: DownloadMode;
   output_dir: string;
@@ -565,6 +582,7 @@ export interface AppSettings {
   custom_sound_path: string;
 
   clipboard_watch_enabled: boolean;
+  clipboard_consent_granted: boolean;
   recent_output_dirs: string[];
 
   theme: 'system' | 'light' | 'dark';

@@ -52,6 +52,22 @@
     if (typeof picked === 'string') destDir = picked;
   }
 
+  async function pasteDirectUrl() {
+    errorMsg = '';
+    feedback = '';
+    try {
+      const txt = (await api.readClipboardText())?.trim() ?? '';
+      if (!txt) {
+        feedback = 'Clipboard is empty or does not contain plain text.';
+        return;
+      }
+      inputText = txt;
+      feedback = 'Pasted URL from clipboard. Click Inspect URL or Download.';
+    } catch (e) {
+      errorMsg = String(e);
+    }
+  }
+
   async function pickLocalM3u8() {
     const picked = await open({
       filters: [{ name: 'HLS Playlist', extensions: ['m3u8', 'm3u'] }],
@@ -170,7 +186,12 @@
   <section class="panel" style="display: flex; flex-direction: column; gap: 12px;">
     <div class="section-head" style="margin-bottom: 0;">
       <h2 class="section-title">Download URLs (.m3u8, .mp4, .mkv, .mp3, .flac, .zip, .pdf, images…)</h2>
-      <button class="btn btn-sm" onclick={pickLocalM3u8}><Icon name="file" size={13} /> Open Local .m3u8</button>
+      <div class="row">
+        <button class="btn btn-sm" onclick={pasteDirectUrl} title="Paste URL from clipboard">
+          <Icon name="paste" size={13} /> Paste
+        </button>
+        <button class="btn btn-sm" onclick={pickLocalM3u8}><Icon name="file" size={13} /> Open Local .m3u8</button>
+      </div>
     </div>
 
     <textarea

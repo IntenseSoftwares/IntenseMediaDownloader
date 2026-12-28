@@ -155,6 +155,7 @@ impl MediaExtractor for YtDlpProcessEngine {
         args.push(url.to_string());
 
         let mut cmd = Command::new(exe);
+        cmd.kill_on_drop(true);
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
         cmd.args(&args)
@@ -331,6 +332,7 @@ async fn run_ytdlp_with_control(
     on_progress: Arc<dyn Fn(ProgressUpdate) + Send + Sync>,
 ) -> Result<Option<PathBuf>, String> {
     let mut cmd = Command::new(exe);
+    cmd.kill_on_drop(true);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -410,12 +412,14 @@ async fn run_ytdlp_with_control(
                     match sig {
                         ControlSignal::Paused => {
                             let _ = child.kill().await;
+                            let _ = child.wait().await;
                             let _ = err_task.await;
                             let _ = out_task.await;
                             return Err("__PAUSED__".to_string());
                         }
                         ControlSignal::Cancelled => {
                             let _ = child.kill().await;
+                            let _ = child.wait().await;
                             let _ = err_task.await;
                             let _ = out_task.await;
                             return Err("__CANCELLED__".to_string());

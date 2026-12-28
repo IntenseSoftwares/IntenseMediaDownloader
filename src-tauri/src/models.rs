@@ -62,6 +62,7 @@ pub enum MetadataFreshness {
 pub enum StageStatus {
     #[default]
     Pending,
+    Ready,
     Running,
     Done,
     Skipped,
@@ -902,8 +903,76 @@ impl TrackJob {
         if any_running {
             return "running";
         }
+        if self.stages.downloading == StageStatus::Ready {
+            return "ready";
+        }
         "pending"
     }
+}
+
+/// Derive a session's authoritative persisted status from its jobs.
+pub fn compute_session_status(jobs: &[TrackJob]) -> &'static str {
+    if jobs.is_empty() {
+        return "completed";
+    }
+    let mut has_running = false;
+    let mut has_ready = false;
+    let mut has_pending = false;
+    let mut has_review = false;
+    let mut has_paused = false;
+    let mut has_failed = false;
+    let mut has_cancelled = false;
+    let mut has_completed_or_skipped = false;
+
+    for job in jobs {
+        match job.overall_status() {
+            "running" => has_running = true,
+            "ready" => has_ready = true,
+            "pending" => has_pending = true,
+            "needs_review" | "needs_authorization" => has_review = true,
+            "paused" => has_paused = true,
+            "failed" => has_failed = true,
+            "cancelled" => has_cancelled = true,
+            "completed" | "skipped" => has_completed_or_skipped = true,
+            _ => has_pending = true,
+        }
+    }
+
+    if has_running || has_ready {
+        "running"
+    } else if has_pending {
+        "pending"
+    } else if has_review {
+        "awaiting_review"
+    } else if has_paused {
+        "paused"
+    } else if has_failed {
+        "completed_with_errors"
+    } else if has_cancelled && !has_completed_or_skipped {
+        "cancelled"
+    } else if has_cancelled {
+        "completed_with_errors"
+    } else {
+        "completed"
+    }
+}
+
+/// Authoritative backend activity counts used to reconcile UI and window title totals.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ActivitySummary {
+    pub track_total: usize,
+    pub track_running: usize,
+    pub track_ready: usize,
+    pub track_pending: usize,
+    pub track_awaiting_approval: usize,
+    pub track_paused: usize,
+    pub track_completed: usize,
+    pub track_failed: usize,
+    pub track_cancelled: usize,
+    pub direct_running: usize,
+    pub direct_pending: usize,
+    pub scheduler_running: usize,
+    pub scheduler_queued: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

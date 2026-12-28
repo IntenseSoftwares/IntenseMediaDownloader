@@ -546,6 +546,7 @@ pub fn atomic_replace_with_rollback(
 
 async fn verify_binary_exec(exe: &Path) -> Result<String, String> {
     let mut cmd = Command::new(exe);
+    cmd.kill_on_drop(true);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let name = exe

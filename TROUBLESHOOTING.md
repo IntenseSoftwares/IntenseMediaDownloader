@@ -1,27 +1,37 @@
 # Troubleshooting — Intense Media Downloader
 
+## Downloads Stay Pending, Ready, or Awaiting Approval
+
+- **Needs Review / Needs Authorization:** In Audio Mode, tracks without a matching official YouTube Music Art Track (`MUSIC_VIDEO_TYPE_ATV`) pause intentionally instead of silently downloading a normal video upload. Open **Downloads** or **Failed → Review**, choose a source, confirm permission if requested, and click **Approve & Queue**.
+- **Ready:** The track is approved and authorized, and is waiting for an open concurrency slot (`concurrency` globally, `playlist_concurrency` per multi-job session in **Settings → Downloads**). It starts automatically as soon as an active slot frees up.
+- **Paused after restart:** If the app closed while a download was running, startup recovery reconciles orphaned `running` jobs to **Paused** so valid `.part` files are preserved. Click **Resume** on the recovery banner or in **Downloads** / **Failed**.
+- **Stuck after an error:** Open **Failed**, expand **Diagnostics** to read the exact stage status and error message, and check **Settings → Advanced & Logs** for details.
+
+## Clipboard Permission Prompt
+
+Intense Media Downloader uses native Windows clipboard commands rather than WebView `navigator.clipboard.readText()`. Automatic clipboard monitoring is **off by default**.
+
+- Use the **Paste** button on **Dashboard** or **M3U8 & Direct** for one-off pastes.
+- Enable **Optional clipboard link monitoring** in **Settings → General** only if you want link detection when switching back to the app (requires clicking **Enable** in the in-app consent dialog).
+- Look for **Clipboard watch ON** in the status bar to verify whether monitoring is enabled, and click it to jump directly to Settings to turn it off.
+
 ## YouTube Extraction Errors (HTTP 403 / 429 / Sign-in / PO Tokens)
 
-- Ensure **`yt-dlp`** and **`Deno`** are installed and current in **Settings → Dependencies & Updates**.
+- Ensure **`yt-dlp`** and **`Deno`** are installed and current in **Settings → Updates & Dependencies**.
 - Note: Even with Deno installed, YouTube occasionally enforces rate limits (`429`), anti-bot verification, or Proof of Origin (PO) token requirements. Intense Media Downloader does **not** bypass DRM, paywalls, account restrictions, or bot challenges.
 - Wait before retrying if you hit HTTP 429, or lower concurrency in **Settings → Downloads**.
-- Optional non-Spotify Netscape cookies can be imported in **Settings → YouTube & Cookies** if you legitimately need authenticated access for your own account on compatible providers. Raw cookie values are never logged or displayed.
+- Optional non-Spotify Netscape cookies can be imported in **Settings → YouTube & Cookies** for compatible providers. Raw cookie values are never logged or displayed.
 
-## Missing or Outdated Tools
+## Missing or Outdated Tools / App Updater
 
-- Open **Settings → Dependencies & Updates** and click **Check Now**.
-- Click **Install** or **Update** next to any missing/outdated binary. Downloads are staged, SHA-256 verified, version-checked, and swapped atomically with rollback protection.
-- When offline, Intense Media Downloader continues working using any valid local binaries already installed.
+- External tool updates (`yt-dlp`, `Deno`, `FFmpeg`, `FFprobe`) are separate from the application updater in **Settings → Updates & Dependencies**.
+- If automatic app updates say the publisher public key is not configured in a source build, download releases manually from GitHub Releases.
+- Tool downloads are staged, SHA-256 verified, version-checked, and swapped atomically with rollback protection.
 
 ## Spotify Playlist Caps at 100 Tracks
 
 - Spotify's unauthenticated public embed HTML commonly caps playlists at 100 tracks with no pagination cursor.
-- Intense Media Downloader reports these collections honestly as **PARTIAL** and never fabricates missing tracks.
-- To download all remaining tracks, export your playlist as `.csv`, `.json` (including legacy SpotDL JSON), or `.m3u/.m3u8` and click **Import List** on the Dashboard.
-
-## Spotify Link Pasted in Video Mode
-
-- Spotify links are audio-source workflows. Switch the segmented toggle on the Dashboard to **Audio Mode** to resolve and download them.
+- Intense Media Downloader marks these collections as **Partial** honestly and never fabricates missing tracks. Export the playlist to `.csv`, `.json`, or `.m3u/.m3u8` and click **Import List** on the Dashboard.
 
 ## Windows Folder Icon Does Not Update Immediately
 
@@ -31,14 +41,9 @@
 
 ## Upscaled Lossy / Lossy-to-Lossless Warnings
 
-- If a source stream is lossy (e.g., 128 kbps AAC or Opus) and you export as 320 kbps MP3 or FLAC/WAV, FFprobe detects this and displays an honest warning. Re-encoding cannot restore audio fidelity that was not present in the source stream.
-
-## Tracks Pause in Review ("No official YouTube Music Art Track found")
-
-- In Audio Mode, Intense Media Downloader refuses to silently substitute an ordinary YouTube video upload when no official label/distributor Art Track (`MUSIC_VIDEO_TYPE_ATV`) is found.
-- Open **Failed & Pending Review → Review** to inspect candidates and explicitly approve the video fallback if desired, or enable fallback in **Settings → YouTube & Cookies**.
+- If a source stream is lossy (for example 128 kbps AAC or Opus) and you export as 320 kbps MP3 or FLAC/WAV, FFprobe reports this honestly. Re-encoding cannot restore audio fidelity absent from the source stream.
 
 ## Logs & Diagnostics
 
 - Open **Settings → Advanced & Logs** to filter live logs by keyword.
-- Log files are written to `%APPDATA%\Intense Media Downloader\logs\intense_media_downloader.log` (automatically rotated at 5 MB, secrets redacted).
+- Rotating log files live at `%APPDATA%\Intense Media Downloader\logs\intense_media_downloader.log` (capped at 5 MB, secrets redacted).

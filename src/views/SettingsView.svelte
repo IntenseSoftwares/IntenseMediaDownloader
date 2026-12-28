@@ -23,6 +23,7 @@
     onCheckDeps: (force: boolean) => Promise<void>;
     onUpdateStatusChange: (next: AppUpdateStatus) => void;
     onThemePreview: (theme: string, accent: string) => void;
+    onRequestClipboardConsent?: () => void;
     initialSection?: string;
   }
 
@@ -35,6 +36,7 @@
     onCheckDeps,
     onUpdateStatusChange,
     onThemePreview,
+    onRequestClipboardConsent,
     initialSection = 'general',
   }: Props = $props();
 
@@ -313,8 +315,37 @@
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.check_deps_on_startup} /></div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Detect copied supported URLs</div><div class="desc">Offers a non-intrusive paste banner when you focus the app. Never starts downloads automatically.</div></div>
-          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.clipboard_watch_enabled} /></div>
+          <div class="setting-meta">
+            <div class="name">
+              Optional clipboard link monitoring
+              {#if draft.clipboard_watch_enabled && draft.clipboard_consent_granted}
+                <span class="badge badge-accent" style="margin-left: 6px;">Enabled</span>
+              {:else}
+                <span class="badge" style="margin-left: 6px;">Off</span>
+              {/if}
+            </div>
+            <div class="desc">Disabled by default. When enabled with your consent, checks copied text locally for supported Spotify, YouTube, and direct links when you switch back to the app. Never uploads data, stores clipboard history, or starts downloads automatically.</div>
+          </div>
+          <div class="setting-ctrl">
+            <input
+              type="checkbox"
+              checked={draft.clipboard_watch_enabled && draft.clipboard_consent_granted}
+              onchange={async (e) => {
+                const wantOn = (e.currentTarget as HTMLInputElement).checked;
+                if (wantOn && !draft.clipboard_consent_granted) {
+                  (e.currentTarget as HTMLInputElement).checked = false;
+                  onRequestClipboardConsent?.();
+                  return;
+                }
+                draft.clipboard_watch_enabled = wantOn;
+                await onSave(JSON.parse(JSON.stringify($state.snapshot(draft))));
+                setNote(
+                  wantOn ? 'Clipboard monitoring enabled.' : 'Clipboard monitoring disabled.',
+                  'info',
+                );
+              }}
+            />
+          </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Confirm before modifying library files</div><div class="desc">Never edit tags or rename existing files without explicit confirmation.</div></div>

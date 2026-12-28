@@ -9,6 +9,7 @@
   import imdIcon from './assets/imd-icon.svg';
   import Icon from './components/Icon.svelte';
   import CandidateReviewModal from './components/CandidateReviewModal.svelte';
+  import ClipboardConsentModal from './components/ClipboardConsentModal.svelte';
   import DashboardView from './views/DashboardView.svelte';
   import DownloadsView from './views/DownloadsView.svelte';
   import M3u8View from './views/M3u8View.svelte';
@@ -27,6 +28,7 @@
     onUpdaterStatus,
   } from './lib/api';
   import { jobOverallStatus } from './lib/format';
+  import { createEmptyBatchSnapshot, resolveWindowTitle } from './lib/windowTitle';
   import type {
     AppInfo,
     AppSettings,
@@ -48,8 +50,6 @@
     kind: 'info' | 'ok' | 'err' | 'warn';
   }
 
-  const APP_TITLE = 'Intense Media Downloader';
-
   let activePage = $state<Page>('dashboard');
   let settingsInitialSection = $state('general');
   let settings = $state<AppSettings | null>(null);
@@ -67,19 +67,17 @@
 
   // QoL states
   let showRecoveryBanner = $state(false);
+  let showClipboardConsent = $state(false);
   let clipboardOfferUrl = $state('');
   let lastSeenClip = '';
   let incomingDashboardInput = $state('');
   let incomingM3u8Url = $state('');
   let isDragOver = $state(false);
 
-  // Smart window title tracking (never flashes, clears Completed on focus/restore)
+  // Single authoritative window title tracker (reconciled against live jobs & direct downloads)
   let windowFocused = $state(true);
   let windowMinimized = $state(false);
-  let batchWasActive = false;
-  let batchJobIds = new Set<string>();
-  let batchDirectIds = new Set<string>();
-  let completedWhileBackground = $state(false);
+  const titleBatchSnapshot = createEmptyBatchSnapshot();
   let lastAppliedTitle = '';
 
   function applyTheme(theme: string, accent: string) {
@@ -198,8 +196,34 @@
   async function saveSettings(next: AppSettings) {
     const saved = await api.saveSettings(next);
     settings = saved;
+    if (!saved.clipboard_watch_enabled || !saved.clipboard_consent_granted) {
+      clipboardOfferUrl = '';
+      lastSeenClip = '';
+    }
     applyTheme(saved.theme, saved.accent);
     statusText = 'Settings saved';
+  }
+
+  async function enableClipboardMonitoringFromConsent() {
+    showClipboardConsent = false;
+    if (!settings) return;
+    await saveSettings({
+      ...settings,
+      clipboard_consent_granted: true,
+      clipboard_watch_enabled: true,
+    });
+    pushToast('Clipboard monitoring enabled', 'Supported links will be offered for import when detected.', 'info');
+  }
+
+  async function declineClipboardMonitoringFromConsent() {
+    showClipboardConsent = false;
+    if (!settings) return;
+    if (settings.clipboard_watch_enabled) {
+      await saveSettings({
+        ...settings,
+        clipboard_watch_enabled: false,
+      });
+    }
   }
 
   async function checkDeps(force: boolean) {
@@ -231,26 +255,19 @@
     activePage = 'settings';
   }
 
-  function isSupportedClipboardUrl(text: string): boolean {
-    const t = text.trim();
-    if (!t || t.includes('\n') || t.length > 500) return false;
-    return (
-      /^https?:\/\/(open\.spotify\.com|spotify\.link|(www\.|m\.|music\.)?youtube\.com|youtu\.be)\//i.test(t) ||
-      /^spotify:(track|album|playlist|artist):[A-Za-z0-9]{22}$/i.test(t) ||
-      /^https?:\/\/\S+\.(m3u8|mp4|mkv|webm|mp3|m4a|flac|wav|zip|7z|pdf)(\?|$)/i.test(t)
-    );
-  }
-
-  async function checkClipboard() {
-    if (!settings?.clipboard_watch_enabled || !navigator.clipboard?.readText) return;
+  async function checkClipboardIfOptedIn() {
+    if (!settings?.clipboard_watch_enabled || !settings?.clipboard_consent_granted) {
+      clipboardOfferUrl = '';
+      return;
+    }
     try {
-      const txt = (await navigator.clipboard.readText()).trim();
-      if (txt && txt !== lastSeenClip && isSupportedClipboardUrl(txt)) {
-        lastSeenClip = txt;
-        clipboardOfferUrl = txt;
+      const foundUrl = await api.readClipboardUrlIfEnabled();
+      if (foundUrl && foundUrl !== lastSeenClip) {
+        lastSeenClip = foundUrl;
+        clipboardOfferUrl = foundUrl;
       }
     } catch {
-      // Clipboard permission denied — silently ignore
+      // Non-fatal: clipboard busy or unavailable on platform
     }
   }
 
@@ -295,11 +312,13 @@
     }
   }
 
-  let runningTrackCount = $derived(jobs.filter((j) => jobOverallStatus(j) === 'running').length);
-  let pendingTrackCount = $derived(jobs.filter((j) => jobOverallStatus(j) === 'pending').length);
-  let runningDirectCount = $derived(directDownloads.filter((d) => d.status === 'downloading').length);
-  let pendingDirectCount = $derived(directDownloads.filter((d) => d.status === 'pending').length);
-  let activeCount = $derived(runningTrackCount + runningDirectCount);
+  let titleState = $derived.by(() =>
+    resolveWindowTitle(jobs, directDownloads, windowFocused && !windowMinimized, titleBatchSnapshot),
+  );
+  let activeCount = $derived(titleState.counts.activeDownloading);
+  let clipboardMonitoringActive = $derived(
+    !!(settings?.clipboard_watch_enabled && settings?.clipboard_consent_granted),
+  );
 
   let depDotClass = $derived.by(() => {
     if (!depReport) return 'warn';
@@ -314,75 +333,13 @@
       updateStatus.available_version !== settings?.dismissed_update_version,
   );
 
-  // Sync OS window title cleanly without flashing
+  // Apply the single authoritative computed OS window title (never flashes or shows ghost counts).
   $effect(() => {
-    const active = activeCount > 0 || pendingTrackCount > 0 || pendingDirectCount > 0;
-    const focused = windowFocused && !windowMinimized;
-
-    if (active) {
-      if (!batchWasActive) {
-        batchJobIds = new Set();
-        batchDirectIds = new Set();
-      }
-      batchWasActive = true;
-      completedWhileBackground = false;
-
-      for (const j of jobs) {
-        const st = jobOverallStatus(j);
-        if (st === 'running' || st === 'pending') batchJobIds.add(j.job_id);
-      }
-      for (const d of directDownloads) {
-        if (d.status === 'downloading' || d.status === 'pending') batchDirectIds.add(d.id);
-      }
-
-      const trackDone = jobs.filter(
-        (j) => batchJobIds.has(j.job_id) && ['completed', 'skipped', 'failed', 'cancelled'].includes(jobOverallStatus(j)),
-      ).length;
-      const directDone = directDownloads.filter(
-        (d) => batchDirectIds.has(d.id) && ['completed', 'failed', 'cancelled'].includes(d.status),
-      ).length;
-      const doneInBatch = trackDone + directDone;
-      const totalInBatch = batchJobIds.size + batchDirectIds.size;
-
-      const nextTitle =
-        totalInBatch > 0
-          ? `${APP_TITLE} — ${doneInBatch}/${totalInBatch} downloading`
-          : `${APP_TITLE} — ${Math.max(1, activeCount)} downloading`;
-      if (nextTitle !== lastAppliedTitle) {
-        lastAppliedTitle = nextTitle;
-        getCurrentWindow().setTitle(nextTitle).catch(() => {});
-        document.title = nextTitle;
-      }
-      return;
-    }
-
-    if (batchWasActive) {
-      const completedInBatch =
-        jobs.filter(
-          (j) => batchJobIds.has(j.job_id) && ['completed', 'skipped'].includes(jobOverallStatus(j)),
-        ).length +
-        directDownloads.filter((d) => batchDirectIds.has(d.id) && d.status === 'completed').length;
-      batchWasActive = false;
-      batchJobIds = new Set();
-      batchDirectIds = new Set();
-
-      if (completedInBatch > 0) {
-        if (!focused) {
-          completedWhileBackground = true;
-        }
-        dispatchNotification({
-          kind: 'batch',
-          title: APP_TITLE,
-          body: `Finished ${completedInBatch} download(s).`,
-        });
-      }
-    }
-
-    const desired = completedWhileBackground && !focused ? `${APP_TITLE} — Completed` : APP_TITLE;
-    if (desired !== lastAppliedTitle) {
-      lastAppliedTitle = desired;
-      getCurrentWindow().setTitle(desired).catch(() => {});
-      document.title = desired;
+    const nextTitle = titleState.title;
+    if (nextTitle !== lastAppliedTitle) {
+      lastAppliedTitle = nextTitle;
+      getCurrentWindow().setTitle(nextTitle).catch(() => {});
+      document.title = nextTitle;
     }
   });
 
@@ -399,8 +356,10 @@
         windowMinimized = false;
       }
       if (windowFocused && !windowMinimized) {
-        completedWhileBackground = false;
-        checkClipboard();
+        // Native opt-in check only (never reads clipboard by default or on startup).
+        if (settings?.clipboard_watch_enabled && settings?.clipboard_consent_granted) {
+          checkClipboardIfOptedIn();
+        }
       }
     };
 
@@ -471,13 +430,10 @@
             if (focused) {
               appWin.isMinimized().then((m) => {
                 windowMinimized = m;
-                if (!m) {
-                  completedWhileBackground = false;
-                  checkClipboard();
+                if (!m && settings?.clipboard_watch_enabled && settings?.clipboard_consent_granted) {
+                  checkClipboardIfOptedIn();
                 }
-              }).catch(() => {
-                completedWhileBackground = false;
-              });
+              }).catch(() => {});
             }
           }),
         );
@@ -631,6 +587,7 @@
           onCheckDeps={checkDeps}
           onUpdateStatusChange={(st) => (updateStatus = st)}
           onThemePreview={applyTheme}
+          onRequestClipboardConsent={() => (showClipboardConsent = true)}
         />
       {/if}
     {:else}
@@ -641,7 +598,19 @@
 
     <footer class="status-bar">
       <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{statusText}</span>
-      <span>© Intense Softwares</span>
+      <div class="row" style="gap: 10px;">
+        {#if clipboardMonitoringActive}
+          <button
+            class="btn btn-ghost btn-sm"
+            style="padding: 1px 6px; font-size: 11px; color: var(--accent);"
+            onclick={() => openSettingsSection('general')}
+            title="Clipboard link monitoring is enabled — click to manage"
+          >
+            <Icon name="paste" size={11} /> Clipboard watch ON
+          </button>
+        {/if}
+        <span>© Intense Softwares</span>
+      </div>
     </footer>
   </main>
 
@@ -667,6 +636,17 @@
     </div>
   {/if}
 </div>
+
+{#if showClipboardConsent}
+  <ClipboardConsentModal
+    onEnable={enableClipboardMonitoringFromConsent}
+    onNotNow={declineClipboardMonitoringFromConsent}
+    onOpenSettings={() => {
+      showClipboardConsent = false;
+      openSettingsSection('general');
+    }}
+  />
+{/if}
 
 {#if reviewJob && settings}
   <CandidateReviewModal

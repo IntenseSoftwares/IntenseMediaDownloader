@@ -39,6 +39,7 @@ export function jobOverallStatus(job: TrackJob): string {
   if (job.stages.matching === 'needs_review') return 'needs_review';
   if (job.stages.matching === 'needs_authorization') return 'needs_authorization';
   if ([...vals, job.stages.artwork].includes('running')) return 'running';
+  if (job.stages.downloading === 'ready') return 'ready';
   return 'pending';
 }
 

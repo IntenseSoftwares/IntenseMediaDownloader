@@ -1,94 +1,55 @@
 # Intense Media Downloader
 
-**Intense Media Downloader** is a free Windows desktop app by [Intense Softwares](https://intensesoftwares.github.io/IntenseSoftwares/) for downloading Spotify music, YouTube Music songs and releases, YouTube videos, HLS (`.m3u8`) streams, and direct files.
+**Intense Media Downloader** is a free Windows desktop application by [Intense Softwares](https://intensesoftwares.github.io/IntenseSoftwares/) for downloading Spotify music, YouTube Music songs and releases, YouTube videos, HLS (`.m3u8`) streams, and direct files.
 
-## 1. What is Intense Media Downloader?
+## What it does
 
-It combines Spotify metadata matching, official YouTube Music audio selection, regular YouTube video downloading, and a direct/HLS file downloader in one lightweight app. Everything runs natively on Windows with no Python setup and no Spotify Developer keys required.
+- **Audio mode:** Resolves Spotify links (zero API keys required) and routes YouTube songs, playlists, and channel releases through YouTube Music to prefer official Art Tracks (`MUSIC_VIDEO_TYPE_ATV`) with square 1:1 album covers.
+- **Video mode:** Routes YouTube links to regular `www.youtube.com`, lists real `yt-dlp` formats/resolutions, and merges streams with FFmpeg.
+- **Channel releases:** Creates the channel folder with its avatar icon and each release folder with its release cover icon **before** audio downloads begin.
+- **M3U8 & Direct:** Streamed HTTP downloads with Range resume and FFmpeg-backed HLS `.m3u8` downloads with variant selection.
+- **Queue & recovery:** Centralized job scheduler with explicit job statuses (`Pending`, `Needs Review`, `Needs Authorization`, `Ready`, `Running`, `Paused`, `Completed`, `Failed`, `Cancelled`, `Skipped`), transactional SQLite persistence, and restart recovery.
+- **Privacy & clipboard:** No telemetry or analytics. Automatic clipboard reading is **off by default**. Use the **Paste** button on the Dashboard or opt into clipboard monitoring through the in-app consent dialog.
 
-## 2. Download and install
+## First-time setup
 
-1. Open the [Releases page](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest).
-2. Download the Windows x64 installer (`Intense Media Downloader_<version>_x64-setup.exe`) or the portable `.zip`.
-3. Run the installer (installs for your user account — no administrator rights required) and launch **Intense Media Downloader**.
+1. Open **Settings → Updates & Dependencies**.
+2. Verify that **yt-dlp**, **Deno**, **FFmpeg**, and **FFprobe** show **Ready**.
+3. If any tool is missing, click **Install** to download and SHA-256-verify it locally.
 
-## 3. First-time setup
+## Basic usage
 
-Open **Settings → Updates & Dependencies** and make sure **yt-dlp**, **Deno**, **FFmpeg**, and **FFprobe** show **Ready**. If any tool is missing, click **Install** — the app downloads it from the official release, verifies its SHA-256 checksum, and sets it up automatically.
+- **Spotify / YouTube Music audio:** Select **Audio** on the Dashboard, click **Paste** (or enter links / import `.csv`, `.json`, `.m3u`, `.m3u8`), click **Preview**, then **Add to Queue**.
+- **YouTube videos:** Select **Video**, paste a regular YouTube link, click **Preview** to pick a resolution (or keep Auto), then **Add to Queue**.
+- **Channel releases:** In **Audio** mode, paste a channel Releases link such as `https://www.youtube.com/@Timecop1983/releases`, click **Preview**, pick the releases you want, and click **Add to Queue**.
+- **Reviewing held tracks:** If no official Art Track is found for an audio track, it is marked **Needs Review** (never silently replaced with an ordinary video). Open **Failed → Review**, pick a source, confirm permission if needed, and click **Approve & Queue**. Approved items move to **Ready** and wake the scheduler immediately.
+- **Direct / HLS downloads:** Open **M3U8 & Direct**, paste or click **Paste**, click **Inspect URL**, choose a variant if HLS, and click **Download**.
 
-## 4. Download Spotify music
+## Managing queue, history, and failures
 
-1. Make sure the toggle in the top-right of the **Dashboard** is set to **Audio**.
-2. Paste a Spotify track, album, playlist, or artist link (or import a `.csv`, `.json`, or `.m3u/.m3u8` file with **Import List**).
-3. Click **Preview** to check the track list, then click **Add to Queue**.
-4. Songs are saved with square album artwork and complete music tags. Albums default to `Downloads/Artist Name/Album Name/Song.mp3`.
+- Removing entries from **Downloads**, **History**, or **Failed** only removes database records. Your downloaded files on disk are **never deleted** unless you explicitly choose **Delete File from Disk…** inside a job's **Info** dialog.
+- Active downloads cannot be silently removed while still running.
 
-*Note: Spotify public web embeds sometimes cap playlists at 100 tracks. When that happens, the app marks the preview as Partial instead of inventing missing tracks.*
+## Building from source
 
-## 5. Download YouTube Music
+See [BUILDING.md](BUILDING.md) for prerequisites and commands. This repository contains clean source code only — no prebuilt executables or release packages are stored in the project tree.
 
-1. Select **Audio** mode on the **Dashboard**.
-2. Paste a `music.youtube.com` or `youtube.com` song or playlist link.
-3. For music audio, the app prioritizes official **YouTube Music Art Tracks** (label/distributor song releases) with square album art rather than official music videos or random uploads.
-4. If no official Art Track exists for an item, it pauses in **Failed & Pending Review** so you can explicitly choose a fallback instead of silently downloading a normal video.
+## Documentation
 
-## 6. Download YouTube videos
+- [User Guide](USER_GUIDE.md)
+- [Settings Reference](SETTINGS.md)
+- [Architecture](ARCHITECTURE.md)
+- [Building from Source](BUILDING.md)
+- [Troubleshooting](TROUBLESHOOTING.md)
+- [Testing Guide](docs/TESTING.md)
+- [Changelog](CHANGELOG.md)
+- [Third-Party Notices](THIRD_PARTY_NOTICES.md)
 
-1. Switch the toggle on the **Dashboard** to **Video**.
-2. Paste a YouTube video, playlist, or channel URL.
-3. Click **Preview** to pick a specific resolution or leave it on **Auto** (e.g., Best Available or up to 1080p MP4).
-4. Video and audio streams are merged cleanly with FFmpeg.
-
-## 7. Download channel releases
-
-1. Set the **Dashboard** to **Audio** mode.
-2. Paste a music artist's Releases link, such as `https://www.youtube.com/@Timecop1983/releases`.
-3. Click **Preview** and choose which releases to download.
-4. The app creates `Downloads/Artist Name/` with the artist's channel picture as its Windows folder icon, creates each `Downloads/Artist Name/Release Name/` folder with its release cover icon, and **finishes setting up those folders before starting audio downloads**.
-
-## 8. Use M3U8 and direct downloads
-
-Open **M3U8 & Direct** in the sidebar to download supported direct links (`.mp4`, `.mkv`, `.mp3`, `.flac`, `.zip`, `.pdf`, images, etc.) or HLS `.m3u8` playlists.
-
-- Click **Inspect URL** to preview file size, filename, resumability, or available HLS video resolutions.
-- Choose a destination folder and click **Download**.
-- Live HLS playlists show a recording indicator; click **Stop & Save** when finished.
-- DRM-protected streams and access-controlled pages are not bypassed and will display a clear error.
-
-## 9. Manage the queue
-
-- **Downloads:** Pause, cancel, retry, search, filter by status/provider/mode, select entries with checkboxes, remove individual/selected entries, or clear pending, completed, and cancelled records.
-- **History:** Filter by search, provider, status, or date, and delete individual, selected, or all inactive history records.
-- **Failed:** Retry one, selected, or all failed entries, expand **Diagnostics** to inspect the exact failure reason, or clear failures.
-
-Deleting queue, history, or failure entries **only removes the app record** and never deletes your downloaded files on disk.
-
-## 10. Change settings
-
-Open **Settings** to customize audio formats (`MP3`, `M4A`, `AAC`, `OPUS`, `FLAC`, `WAV`), video container/resolution, folder templates, folder icons, concurrency, retries, optional non-Spotify cookies, **Notifications & Sounds** (including 3 built-in chimes and custom sound preview), and **Appearance** (3 themes — *Intense Indigo*, *Neutral Slate*, *Emerald* — each with dedicated Dark and Light variants plus System mode).
-
-## 11. Update the application
-
-Open **Settings → Updates & Dependencies**. Application updates are checked from GitHub Releases and verified with a cryptographic signature before installing. External media tool updates (`yt-dlp`, `Deno`, `FFmpeg`, `FFprobe`) are managed separately right below.
-
-## 12. Troubleshooting
-
-- **Missing tools or YouTube extraction errors:** Update `yt-dlp` and `Deno` in **Settings → Updates & Dependencies**.
-- **Folder icons don't refresh right away:** Windows Explorer caches folder icons; press `F5` inside the parent folder.
-- **More help:** See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md), [docs/USAGE_GUIDE.md](docs/USAGE_GUIDE.md), and [docs/INSTALLATION_WINDOWS.md](docs/INSTALLATION_WINDOWS.md).
-
-## 13. Privacy and third-party tools
-
-All history, settings, artwork cache, logs, and optional sanitized cookie profiles stay strictly local on your computer inside `%APPDATA%\Intense Media Downloader`. Intense Media Downloader collects no analytics or telemetry. Raw cookie values are never shown, logged, or sent to Spotify.
-
-External tools (`yt-dlp`, `Deno`, `FFmpeg`, `FFprobe`) are separate third-party software under their own licenses — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-## 14. Source code and contribution
+## Links & license
 
 - **Repository:** https://github.com/IntenseSoftwares/IntenseMediaDownloader
-- **Official website:** https://intensesoftwares.github.io/IntenseSoftwares/
-- **Build & release docs:** [BUILDING.md](BUILDING.md) · [docs/RELEASING.md](docs/RELEASING.md)
-- **Contributing & security:** [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)
-- **License:** [MIT License](LICENSE)
+- **Website:** https://intensesoftwares.github.io/IntenseSoftwares/
+- **License:** [MIT](LICENSE)
+- **Privacy:** All history, settings, artwork cache, logs, and optional sanitized cookie profiles stay strictly local inside `%APPDATA%\Intense Media Downloader`. Raw cookie values are never displayed, logged, or sent to Spotify.
 
 *Only download content you have permission to save. Intense Media Downloader does not bypass DRM, paywalls, account restrictions, or anti-bot checks.*

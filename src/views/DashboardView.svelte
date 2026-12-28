@@ -106,6 +106,28 @@
     await onSettingsChange({ ...settings, output_dir: dir, recent_output_dirs: recent });
   }
 
+  async function pasteFromClipboard() {
+    errorMsg = '';
+    statusMsg = '';
+    try {
+      const txt = (await api.readClipboardText())?.trim() ?? '';
+      if (!txt) {
+        statusMsg = 'Clipboard is empty or does not contain plain text.';
+        return;
+      }
+      const parsedList = await api.classifyInputs(txt, mode);
+      const hasValid = parsedList.some((p) => p.is_valid);
+      inputText = txt;
+      if (hasValid) {
+        statusMsg = 'Imported link from clipboard. Review and click Preview or Add to Queue.';
+      } else {
+        errorMsg = 'Pasted text was not recognized as a supported Spotify, YouTube, or media URL.';
+      }
+    } catch (e) {
+      errorMsg = String(e);
+    }
+  }
+
   async function importLocalPlaylist() {
     const selected = await open({
       multiple: true,
@@ -271,6 +293,9 @@
         {mode === 'audio' ? 'Audio Links (YouTube Music routing & Spotify)' : 'Video Links (Regular YouTube)'}
       </h2>
       <div class="row">
+        <button class="btn btn-sm" onclick={pasteFromClipboard} title="Paste URL from clipboard">
+          <Icon name="paste" size={13} /> Paste
+        </button>
         <button class="btn btn-sm" onclick={importLocalPlaylist}>
           <Icon name="file" size={13} /> Import List
         </button>
@@ -584,7 +609,7 @@
                 <td class="muted">{providerLabel(j.provider)}</td>
                 <td><span class="badge">{j.media_mode.toUpperCase()}</span></td>
                 <td>
-                  <span class="badge {st === 'completed' || st === 'skipped' ? 'badge-ok' : st === 'failed' ? 'badge-err' : st === 'running' ? 'badge-info' : 'badge-warn'}">
+                  <span class="badge {st === 'completed' || st === 'skipped' ? 'badge-ok' : st === 'failed' ? 'badge-err' : st === 'running' ? 'badge-info' : st === 'ready' ? 'badge-accent' : 'badge-warn'}">
                     {statusLabel(st)}
                   </span>
                 </td>

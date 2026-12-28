@@ -2,22 +2,22 @@
 
 All notable changes to **Intense Media Downloader** are documented here.
 
-## [2.0.0] — Production-Readiness Revision
+## [2.0.0] — Final Stabilization & Source-Only Cleanup
 
 ### Fixed
-- **YouTube Music official Art Track (ATV) selection:** Fixed YouTube Music playlist HTML parsing (`initialData.push('/browse')` + InnerTube `browse`/`next`/`search` with the official Songs filter) so tracks inside releases and playlists (such as `OLAK5uy_...` albums) resolve to genuine label-distributed `MUSIC_VIDEO_TYPE_ATV` Art Tracks instead of embedded official music videos or third-party uploads. Ordinary video uploads are never silently substituted as the default; they appear only as an explicit fallback decision.
-- **Early staged folder icon pipeline:** Channel avatar icons and individual release/playlist folder icons are now resolved, generated atomically (multi-resolution `16–256px` `.ico` with `desktop.ini` preservation and SHA-256 reuse), and validated **before** media downloads begin.
-- **Square 1:1 album artwork:** All audio downloads enforce square artwork (prioritizing Spotify / YouTube Music `yt3.googleusercontent.com` square covers upgraded to `1200x1200`, Cover Art Archive, and iTunes, with 16:9 center-cropping only as a last resort). Never stretches or upscales. Verified on tag read-back.
-- **Branding & window title:** Replaced legacy company logo with the new geometric **IMD** monogram icon (SVG, 1024px PNG, multi-res Windows ICO, favicon). Window title now displays `Intense Media Downloader`, live progress (`— 3/12 downloading`), and `— Completed` while backgrounded (cleared automatically upon focus/restore).
-- **Updater UI & state machine:** Implemented a 9-state GitHub Releases app updater backed by `tauri-plugin-updater` and `tauri-plugin-process`, separate from external tool (`yt-dlp`, `Deno`, `FFmpeg`) updates. Fixed per-row dependency error and retry feedback.
+- **Centralized download scheduler & approval deadlock fix:** Replaced per-session `session_locks` and competing `run_session` tasks with a single centralized `JobScheduler` (`src-tauri/src/scheduler.rs`). Approving a candidate no longer blocks behind another job in the same session, never restarts the rest of the playlist, deduplicates job executions, enforces bounded global & per-session concurrency, frees permits even on errors/panics, and wakes immediately via `tokio::sync::Notify`.
+- **Explicit authorization & `ready` lifecycle:** Added `StageStatus::Ready` and distinct `ready` status across Rust, SQLite, and Svelte UI. Jobs awaiting review or authorization remain `needs_review` / `needs_authorization`; approved jobs transition to `ready` before executing immediately.
+- **Transactional persistent queue consistency:** Added `save_session_with_queue`, `sync_job_transition`, and `reconcile_interrupted_jobs` in `db.rs`. Every state transition atomically updates `track_jobs`, `persistent_queue`, and the single matching job inside `sessions.manifest_json` (preventing stale sibling overwrites). Restart recovery reads authoritative `track_jobs` rows (never stale queue JSON), reconciles orphaned `running` jobs to `paused`, and never auto-restarts jobs awaiting approval or already completed.
+- **Window title & activity counts:** Replaced mutable `batchJobIds` tracking in `App.svelte` with pure deduplicated helpers in `src/lib/windowTitle.ts`. Pending, failed, cancelled, paused, and awaiting-approval items are never counted as downloading; deleted/historical jobs cannot inflate denominators; completed counts display only when finished in the background and clear when returning to foreground.
+- **Branded native clipboard workflow:** Removed all WebView `navigator.clipboard.readText()` calls that caused the `http://tauri.localhost` browser permission prompt. Added native Win32 clipboard commands (`src-tauri/src/clipboard.rs`), explicit **Paste** buttons on **Dashboard** and **M3U8 & Direct**, an opt-in **Intense Media Downloader — Clipboard Access** consent modal, and a backend-enforced consent gate with monitoring defaulting to **OFF**.
+- **Shutdown & child process cleanup:** Added `kill_on_drop(true)` and `child.wait()` reaping across `ytdlp.rs`, `direct_dl.rs`, `ffmpeg.rs`, and `deps.rs`. Window close pauses active direct downloads and calls `pipeline.shutdown()`.
+- **Direct/HLS resume & emit throttling:** Preserved `.part` filenames when resuming paused direct downloads, reconciled orphaned `downloading`/`inspecting` direct downloads on startup, and throttled HLS progress emits.
+- **README merge conflict resolved** and documentation updated across the repository.
+- **YouTube Music official Art Track (ATV) selection:** Preserved InnerTube `browse`/`next`/`search` Songs filter routing (`MUSIC_VIDEO_TYPE_ATV`), early staged folder icon creation, and mandatory 1:1 square album artwork embedding and verification.
 
 ### Added
-- **Complete queue, history, and failed cleanup:** Individual and bulk removal with select-all checkboxes, exact-count confirmation dialogs, history date/provider/status filters, retry selected/all, expandable diagnostics, and strict separation between DB record deletion and disk files.
-- **M3U8 & Direct Downloads view:** Dedicated streamed HTTP downloader (redirects, Range resume, retries, filename sanitization) and FFmpeg-backed HLS `.m3u8` parser/downloader (master/media playlists, variant selection, live/DRM detection and honest refusal).
-- **Light variants for all three themes:** Preserved *Intense Indigo*, *Neutral Slate*, and *Emerald* with designed Light and Dark palettes plus System mode.
-- **Optional completion notifications & sounds:** Per-event preferences (individual, playlist, batch, failure), 3 built-in synthesized chimes + custom sound file preview, non-blocking OS notifications and in-app toasts.
-- **Quality-of-life improvements:** Drag-and-drop URLs, optional non-intrusive clipboard URL detection, recent output folders selector, interrupted-queue recovery banner on restart, About & Privacy panel.
-- **GitHub Actions & open-source readiness:** Added CI and tag/manual Windows release workflows, `.gitignore`, `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/RELEASING.md`, and rewritten user-friendly `README.md`.
+- Unit and integration test suites for `JobScheduler` (including multi-session stress testing), `Database` transactional sync & stale-queue recovery, `PipelineService` approval/authorization lifecycle, native clipboard URL filtering & consent defaults, and window title/activity counting (`src/lib/windowTitle.test.mjs`).
+- `ClipboardConsentModal.svelte`, `get_activity_summary` IPC command, and `clipboard_consent_granted` setting.
 
 ### Removed
-- Removed obsolete Python runtime (`spotifyt/`, `run_spotifyt.py`, `SpotifYT.spec`, `pyproject.toml`, `requirements*.txt`), legacy Python tests, caches, and generated temporary artifacts.
+- Removed locally generated release packages, installers, portable ZIPs, build caches, and `dist`/`target` outputs so the project remains a clean source-only repository.

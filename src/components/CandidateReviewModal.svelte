@@ -20,12 +20,28 @@
   let saving = $state(false);
   let errorMsg = $state('');
 
+  let lastJobId = '';
   $effect(() => {
-    if (job.selected_candidate) {
-      const found = job.candidates.findIndex((c) => c.url === job.selected_candidate?.url);
-      if (found >= 0) selectedIdx = found;
+    if (job.job_id !== lastJobId) {
+      lastJobId = job.job_id;
+      authorized = false;
+      errorMsg = '';
+      if (job.selected_candidate) {
+        const found = job.candidates.findIndex((c) => c.url === job.selected_candidate?.url);
+        selectedIdx = found >= 0 ? found : 0;
+      } else {
+        selectedIdx = 0;
+      }
     }
   });
+
+  function selectCandidate(idx: number) {
+    if (selectedIdx !== idx) {
+      selectedIdx = idx;
+      authorized = false;
+      errorMsg = '';
+    }
+  }
 
   let selectedCandidate = $derived<MatchCandidate | null>(job.candidates[selectedIdx] ?? null);
   let needsAuthCheckbox = $derived.by(() => {
@@ -141,8 +157,8 @@
             </thead>
             <tbody>
               {#each job.candidates as c, idx}
-                <tr onclick={() => (selectedIdx = idx)} style="cursor: pointer;">
-                  <td><input type="radio" name="cand" checked={selectedIdx === idx} onchange={() => (selectedIdx = idx)} /></td>
+                <tr onclick={() => selectCandidate(idx)} style="cursor: pointer;">
+                  <td><input type="radio" name="cand" checked={selectedIdx === idx} onchange={() => selectCandidate(idx)} /></td>
                   <td>
                     <span class="badge {c.confidence >= autoThreshold ? 'badge-ok' : c.confidence >= 0.55 ? 'badge-warn' : 'badge-err'}">
                       {Math.round(c.confidence * 100)}%
@@ -205,11 +221,16 @@
         <span>Save this approved source for future reuse</span>
       </label>
     </div>
-    <div class="modal-footer">
-      <button class="btn" onclick={onClose}>Cancel</button>
-      <button class="btn btn-primary" onclick={handleApproveSelected} disabled={saving || !selectedCandidate}>
-        Approve &amp; Queue
-      </button>
+    <div class="modal-footer" style="justify-content: space-between; gap: 12px;">
+      <div class="muted" style="font-size: 11.5px;">
+        Approving marks this track as <strong>Ready</strong> and wakes the download scheduler immediately without restarting the rest of the playlist.
+      </div>
+      <div class="row">
+        <button class="btn" onclick={onClose}>Cancel</button>
+        <button class="btn btn-primary" onclick={handleApproveSelected} disabled={saving || !selectedCandidate}>
+          Approve &amp; Queue
+        </button>
+      </div>
     </div>
   </div>
 </div>

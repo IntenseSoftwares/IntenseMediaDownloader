@@ -202,10 +202,14 @@
                   <button class="btn btn-ghost btn-sm" title="Diagnostics" onclick={() => (expandedId = expandedId === job.job_id ? null : job.job_id)}>
                     <Icon name="info" size={13} />
                   </button>
-                  <button class="btn btn-sm" onclick={() => onReviewJob(job)}>Review</button>
-                  <button class="btn btn-primary btn-sm" disabled={busy} onclick={() => retryOne(job)}>
-                    {st === 'paused' ? 'Resume' : 'Retry'}
-                  </button>
+                  {#if st === 'needs_review' || st === 'needs_authorization'}
+                    <button class="btn btn-primary btn-sm" onclick={() => onReviewJob(job)}>Review</button>
+                  {:else}
+                    <button class="btn btn-sm" onclick={() => onReviewJob(job)}>Review</button>
+                    <button class="btn btn-primary btn-sm" disabled={busy} onclick={() => retryOne(job)}>
+                      {st === 'paused' ? 'Resume' : 'Retry'}
+                    </button>
+                  {/if}
                   <button
                     class="btn btn-ghost btn-sm"
                     title="Remove record"

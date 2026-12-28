@@ -4,6 +4,11 @@
 /src-tauri/gen/schemas/
 **/*.rs.bk
 *.pdb
+*.exe
+*.msi
+*.msix
+*.zip
+latest.json
 
 # ── Node / Vite / Svelte ────────────────────────────────────────────────────
 /node_modules/

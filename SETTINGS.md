@@ -4,11 +4,11 @@ All settings are validated, stored atomically at `%APPDATA%\Intense Media Downlo
 
 | Section | Key Controls |
 | :--- | :--- |
-| **General** | Default download mode (`audio` / `video`), default output folder, startup tool checks, optional clipboard URL detection, confirmation before library edits, auto-open output folder on completion. |
+| **General** | Default download mode (`audio` / `video`), default output folder, startup tool checks, **optional clipboard link monitoring** (default **OFF**; requires explicit consent dialog before enabling; enforced in Rust backend), confirmation before library edits, auto-open output folder on completion. |
 | **Audio** | Format (`MP3`, `M4A`, `AAC`, `OPUS`, `FLAC`, `WAV`), bitrate (`64–320 kbps`), custom bitrate (`32–512 kbps`), quality mode, tag embedding, square 1:1 album artwork embedding, filename template with live preview. |
 | **Video** | Resolution (`Best` to `360p`), container (`MP4`, `MKV`, `WebM`), codec preference (`Auto`, `H.264`, `VP9`, `AV1`), audio preference, stream-copy merge, optional thumbnail embedding, video filename template. |
 | **Folder Organization** | Spotify folder template (default albums: `Artist/Album`), playlist/release/video-channel templates, early Windows folder icon generation, artwork-vs-frame priority, first-frame fallback, duplicate file policy (`Skip`, `Keep both`, `Overwrite`). |
-| **Downloads** | Global concurrency (`1–8`), playlist concurrency (`1–6`), retry attempts (`0–10`), exponential backoff, timeout, partial-download resume, duplicate detection. |
+| **Downloads** | Global scheduler concurrency (`1–8`), per-session playlist concurrency (`1–6`), retry attempts (`0–10`), exponential backoff, timeout, partial-download resume, duplicate detection. Updating concurrency wakes the scheduler immediately. |
 | **Metadata & Artwork** | Metadata enrichment, MusicBrainz WS/2 (1 req/s), Cover Art Archive, iTunes Search API, max artwork dimension (`300–3000 px`), cache TTL. |
 | **YouTube & Cookies** | Prioritize official YouTube Music Art Tracks (ATV), optional fallback to ordinary YouTube videos (off by default), default audio/video channel tabs, InnerTube/HTML fallback, masked non-Spotify cookie profiles. |
 | **Spotify** | Zero-credential public metadata fetch, discovery search provider (`YouTube Music Songs ATV` / `yt-dlp ytsearch`), auto-match confidence threshold (default `0.90`), authorization mode. |
@@ -17,3 +17,9 @@ All settings are validated, stored atomically at `%APPDATA%\Intense Media Downlo
 | **Appearance** | Mode (`System`, `Light`, `Dark`) and 3 preserved themes (*Intense Indigo*, *Neutral Slate*, *Emerald*) each with dedicated Light and Dark variants. |
 | **Advanced & Logs** | Log level, custom binary locations, optional HTTP/SOCKS proxy, app data directory button, cache clearing, filterable live diagnostic logs. |
 | **About & Privacy** | Product & publisher info, official website & GitHub links, embedded app updater, local-only privacy disclosure (no telemetry/analytics), third-party license summary. |
+
+## Clipboard Keys in `settings.json`
+
+- `clipboard_watch_enabled` (default `false`) — enables opt-in checking for single supported Spotify, YouTube, and direct URLs when the window regains focus.
+- `clipboard_consent_granted` (default `false`) — recorded only when the user clicks **Enable** in the **Intense Media Downloader — Clipboard Access** dialog. Validation forces `clipboard_watch_enabled` back to `false` whenever `clipboard_consent_granted` is `false`.
+- No clipboard contents or history are ever stored or uploaded.

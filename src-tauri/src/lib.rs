@@ -1,6 +1,7 @@
 //! Tauri 2 application state, IPC commands, event streaming, updater, direct/HLS downloader, and graceful shutdown.
 
 pub mod artwork;
+pub mod clipboard;
 pub mod constants;
 pub mod cookies;
 pub mod db;
@@ -17,6 +18,7 @@ pub mod naming;
 pub mod notifications;
 pub mod paths;
 pub mod pipeline;
+pub mod scheduler;
 pub mod settings;
 pub mod spotify;
 pub mod tagger;
@@ -37,10 +39,10 @@ use crate::ffmpeg::FFmpegTools;
 use crate::library::MusicLibraryManager;
 use crate::logging::{init_tracing, ActivityBus};
 use crate::models::{
-    utc_now_iso, AppUpdateState, AppUpdateStatus, CollectionMetadata, CookieProfile,
-    DependencyReport, DependencyStatus, DirectDownloadJob, DirectInspectResult, DownloadMode,
-    DuplicateGroup, LibraryEntry, LogEvent, MatchCandidate, MigrationReport, ParsedInput,
-    PreviewResult, SessionManifest, TagVerificationResult, TrackJob, TrackMetadata,
+    utc_now_iso, ActivitySummary, AppUpdateState, AppUpdateStatus, CollectionMetadata,
+    CookieProfile, DependencyReport, DependencyStatus, DirectDownloadJob, DirectInspectResult,
+    DownloadMode, DuplicateGroup, LibraryEntry, LogEvent, MatchCandidate, MigrationReport,
+    ParsedInput, PreviewResult, SessionManifest, TagVerificationResult, TrackJob, TrackMetadata,
 };
 use crate::naming::render_track_filename;
 use crate::notifications::{builtin_sound_data_uri, load_custom_sound_data_uri};
@@ -110,9 +112,41 @@ fn get_settings(state: State<'_, AppState>) -> AppSettings {
 #[tauri::command]
 fn save_settings(state: State<'_, AppState>, next: AppSettings) -> Result<AppSettings, String> {
     let saved = state.settings.save(next)?;
+    state.pipeline.sync_settings(&saved);
     state.logs.set_level(&saved.log_level);
     state.logs.info("settings", "Settings saved.", "", None);
     Ok(saved)
+}
+
+#[tauri::command]
+fn get_activity_summary(state: State<'_, AppState>) -> ActivitySummary {
+    state.pipeline.activity_summary()
+}
+
+/// Explicit user-triggered native clipboard read (Paste button).
+/// Never stores clipboard history or logs clipboard contents.
+#[tauri::command]
+fn read_clipboard_text_explicit() -> Result<Option<String>, String> {
+    crate::clipboard::read_text_native()
+}
+
+/// Opt-in clipboard link check gated strictly on backend consent settings.
+/// Returns ONLY a single validated supported URL, never arbitrary clipboard text.
+#[tauri::command]
+fn read_clipboard_url_if_enabled(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let cfg = state.settings.get();
+    if !(cfg.clipboard_watch_enabled && cfg.clipboard_consent_granted) {
+        return Ok(None);
+    }
+    let Some(raw) = crate::clipboard::read_text_native()? else {
+        return Ok(None);
+    };
+    Ok(crate::clipboard::extract_supported_url(&raw))
+}
+
+#[tauri::command]
+fn write_clipboard_text(text: String) -> Result<(), String> {
+    crate::clipboard::write_text_native(&text)
 }
 
 #[tauri::command]
@@ -1021,7 +1055,8 @@ pub fn run() {
 
     // Idempotent, non-destructive migration of legacy data
     let mig_report = db.migrate_legacy_spotifyt_if_needed(&settings, None);
-    logs.set_level(&settings.get().log_level);
+    let initial_cfg = settings.get();
+    logs.set_level(&initial_cfg.log_level);
     if mig_report.migrated {
         logs.info(
             "system",
@@ -1039,7 +1074,24 @@ pub fn run() {
     let deps = DependencyManager::new(db.clone());
     let cookies = CookieManager::new(db.clone(), None);
     let pipeline = PipelineService::new(db.clone(), deps.clone(), cookies.clone(), logs.clone());
+    pipeline.sync_settings(&initial_cfg);
+    if let Err(e) = pipeline.reconcile_on_startup() {
+        logs.warn(
+            "system",
+            "Failed reconciling interrupted track queue on startup",
+            e,
+            None,
+        );
+    }
     let direct_dl = DirectDownloadService::new(db.clone(), deps.clone(), logs.clone());
+    if let Err(e) = direct_dl.reconcile_on_startup() {
+        logs.warn(
+            "system",
+            "Failed reconciling interrupted direct downloads on startup",
+            e,
+            None,
+        );
+    }
     let updater = AppUpdaterState::new(is_pubkey_configured(UPDATER_CONFIGURED_PUBKEY));
 
     let state = AppState {
@@ -1092,6 +1144,13 @@ pub fn run() {
                 let _ = h_dir.emit(event, payload);
             }));
 
+            let h_sched = handle.clone();
+            let p_sched = pipeline.clone();
+            tauri::async_runtime::spawn(async move {
+                let st = h_sched.state::<AppState>();
+                p_sched.start(&st.settings.get());
+            });
+
             let mut log_rx = logs.subscribe();
             let h_log = handle.clone();
             tauri::async_runtime::spawn(async move {
@@ -1130,8 +1189,10 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 let st = window.state::<AppState>();
                 let p = st.pipeline.clone();
+                let d = st.direct_dl.clone();
                 tauri::async_runtime::block_on(async move {
-                    p.pause_all().await;
+                    d.pause_all().await;
+                    p.shutdown().await;
                 });
             }
         })
@@ -1139,6 +1200,10 @@ pub fn run() {
             get_app_info,
             get_settings,
             save_settings,
+            get_activity_summary,
+            read_clipboard_text_explicit,
+            read_clipboard_url_if_enabled,
+            write_clipboard_text,
             preview_filename,
             classify_inputs,
             resolve_preview,

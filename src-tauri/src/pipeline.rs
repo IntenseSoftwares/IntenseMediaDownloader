@@ -25,12 +25,14 @@ use crate::folder_icon::{apply_folder_icon_from_bytes, create_folder_icon};
 use crate::logging::ActivityBus;
 use crate::matcher::CandidateMatcher;
 use crate::models::{
-    utc_now_iso, AuthorizationMode, CollectionMetadata, ConflictPolicy, DiscoveredPlaylist,
-    DownloadMode, MatchCandidate, MatchDecision, MetadataFreshness, ParsedInput, PreviewResult,
-    QualityMode, ResourceType, SessionManifest, StageStatus, TrackJob, TrackMetadata,
+    utc_now_iso, ActivitySummary, AuthorizationMode, CollectionMetadata, ConflictPolicy,
+    DiscoveredPlaylist, DownloadMode, MatchCandidate, MatchDecision, MetadataFreshness,
+    ParsedInput, PreviewResult, QualityMode, ResourceType, SessionManifest, StageStatus, TrackJob,
+    TrackMetadata,
 };
 use crate::naming::{build_collection_folder, build_output_path};
 use crate::paths::{get_temp_downloads_dir, get_work_dir};
+use crate::scheduler::{ControlOutcome, JobRunner, JobScheduler, SubmitOutcome};
 use crate::settings::AppSettings;
 use crate::spotify::{import_collection_file, SpotifyResolver};
 use crate::tagger::embed_metadata_and_artwork;
@@ -50,11 +52,13 @@ use crate::ytdlp::{
 use crate::ytm_scraper::{
     extract_best_channel_avatar, extract_best_release_artwork, YouTubeMusicScraper,
 };
+use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::{watch, Mutex, RwLock, Semaphore};
+use std::time::{Duration, Instant};
+use tokio::sync::{watch, Mutex, Semaphore};
 
 pub type EventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
@@ -64,9 +68,10 @@ pub struct PipelineService {
     pub deps: DependencyManager,
     pub cookies: CookieManager,
     pub logs: ActivityBus,
-    controls: Arc<RwLock<HashMap<String, watch::Sender<ControlSignal>>>>,
+    pub scheduler: JobScheduler,
+    settings_snapshot: Arc<std::sync::RwLock<AppSettings>>,
     emitter: Arc<std::sync::RwLock<Option<EventEmitter>>>,
-    session_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    session_multi_flags: Arc<std::sync::RwLock<HashMap<String, bool>>>,
 }
 
 impl PipelineService {
@@ -76,14 +81,63 @@ impl PipelineService {
         cookies: CookieManager,
         logs: ActivityBus,
     ) -> Self {
-        Self {
+        let defaults = AppSettings::default();
+        let scheduler = JobScheduler::new(defaults.concurrency, defaults.playlist_concurrency);
+        let svc = Self {
             db,
             deps,
             cookies,
             logs,
-            controls: Arc::new(RwLock::new(HashMap::new())),
+            scheduler,
+            settings_snapshot: Arc::new(std::sync::RwLock::new(defaults)),
             emitter: Arc::new(std::sync::RwLock::new(None)),
-            session_locks: Arc::new(Mutex::new(HashMap::new())),
+            session_multi_flags: Arc::new(std::sync::RwLock::new(HashMap::new())),
+        };
+        svc.scheduler.attach_runner(Arc::new(PipelineJobRunner {
+            service: svc.clone(),
+        }));
+        svc
+    }
+
+    pub fn sync_settings(&self, settings: &AppSettings) {
+        if let Ok(mut g) = self.settings_snapshot.write() {
+            *g = settings.clone();
+        }
+        self.scheduler
+            .set_limits(settings.concurrency, settings.playlist_concurrency);
+    }
+
+    fn current_settings(&self) -> AppSettings {
+        self.settings_snapshot
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn start(&self, settings: &AppSettings) {
+        self.sync_settings(settings);
+        self.scheduler.ensure_started();
+    }
+
+    /// Reconcile orphaned `running` jobs & stale `persistent_queue` rows on app startup.
+    pub fn reconcile_on_startup(&self) -> Result<usize, String> {
+        let n = self.db.reconcile_interrupted_jobs()?;
+        if n > 0 {
+            self.logs.info(
+                "system",
+                format!("Reconciled {n} interrupted download(s) to paused state."),
+                "",
+                None,
+            );
+        }
+        Ok(n)
+    }
+
+    /// Graceful shutdown: stops new dispatches, signals active jobs to pause, drains queued jobs cleanly.
+    pub async fn shutdown(&self) {
+        let drained = self.scheduler.shutdown(Duration::from_secs(3)).await;
+        for job_id in drained {
+            self.persist_control_state_for_queued(&job_id, ControlSignal::Paused);
         }
     }
 
@@ -135,7 +189,47 @@ impl PipelineService {
     }
 
     pub async fn active_job_ids(&self) -> HashSet<String> {
-        self.controls.read().await.keys().cloned().collect()
+        self.scheduler.active_job_ids()
+    }
+
+    pub fn scheduled_job_ids(&self) -> HashSet<String> {
+        let mut set = self.scheduler.active_job_ids();
+        set.extend(self.scheduler.queued_job_ids());
+        set
+    }
+
+    pub fn activity_summary(&self) -> ActivitySummary {
+        let jobs = self.db.list_recent_jobs(500);
+        let direct = self.db.list_direct_downloads(200);
+        let (scheduler_running, scheduler_queued) = self.scheduler.snapshot_counts();
+        let mut summary = ActivitySummary {
+            track_total: jobs.len(),
+            scheduler_running,
+            scheduler_queued,
+            ..Default::default()
+        };
+        for j in &jobs {
+            match j.overall_status() {
+                "running" => summary.track_running += 1,
+                "ready" => summary.track_ready += 1,
+                "pending" => summary.track_pending += 1,
+                "needs_review" | "needs_authorization" => summary.track_awaiting_approval += 1,
+                "paused" => summary.track_paused += 1,
+                "completed" | "skipped" => summary.track_completed += 1,
+                "failed" => summary.track_failed += 1,
+                "cancelled" => summary.track_cancelled += 1,
+                _ => summary.track_pending += 1,
+            }
+        }
+        for d in &direct {
+            match d.status {
+                crate::models::DirectDownloadStatus::Downloading
+                | crate::models::DirectDownloadStatus::Inspecting => summary.direct_running += 1,
+                crate::models::DirectDownloadStatus::Pending => summary.direct_pending += 1,
+                _ => {}
+            }
+        }
+        summary
     }
 
     /// Resolve any supported input into a rich PreviewResult before downloading.
@@ -1150,12 +1244,11 @@ impl PipelineService {
                 );
             }
 
-            // Stage 6: Persist ordered queue BEFORE starting downloads!
-            combined_manifest.status = "running".to_string();
-            for (order, job) in combined_manifest.jobs.iter().enumerate() {
-                let _ = self.db.save_queue_job(job, order, "pending");
-            }
-            self.persist_manifest(&mut combined_manifest)?;
+            // Stage 6: Persist ordered queue + session + track_jobs atomically BEFORE starting downloads!
+            combined_manifest.status = "pending".to_string();
+            combined_manifest.updated_at = utc_now_iso();
+            self.db.save_session_with_queue(&combined_manifest)?;
+            let _ = dump_manifest_to_file(&combined_manifest);
             combined_manifest
         } else {
             // Single track, playlist, Spotify album/playlist, or video channel tab
@@ -1295,135 +1388,84 @@ impl PipelineService {
                 m.jobs.push(job);
             }
 
-            // Stage 6: Persist ordered queue
-            for (order, job) in m.jobs.iter().enumerate() {
-                let _ = self.db.save_queue_job(job, order, "pending");
-            }
-            self.persist_manifest(&mut m)?;
+            // Stage 6: Persist ordered queue + session + track_jobs atomically BEFORE starting downloads!
+            m.status = "pending".to_string();
+            m.updated_at = utc_now_iso();
+            self.db.save_session_with_queue(&m)?;
+            let _ = dump_manifest_to_file(&m);
             m
         };
 
-        // Stage 7: Start media downloads now that folders & icons are ready!
-        let service = self.clone();
-        let manifest_bg = manifest.clone();
-        tokio::spawn(async move {
-            service.run_session(manifest_bg, settings, None).await;
-        });
+        // Stage 7: Submit ordered jobs to the single centralized scheduler!
+        self.sync_settings(&settings);
+        let multi = manifest.jobs.len() > 1
+            || manifest.collection.resource_type == ResourceType::Playlist
+            || !manifest.collection.sub_playlists.is_empty();
+        if let Some(slot) = self.session_multi_flags.write().ok().as_mut() {
+            slot.insert(manifest.session_id.clone(), multi);
+        }
+        for job in &manifest.jobs {
+            self.scheduler
+                .submit(job.job_id.clone(), job.session_id.clone(), multi, false);
+        }
+        self.emit("session-updated", &manifest);
         Ok(manifest)
     }
 
-    pub async fn run_session(
-        &self,
-        manifest: SessionManifest,
-        settings: AppSettings,
-        job_ids: Option<HashSet<String>>,
-    ) {
-        let lock = {
-            let mut map = self.session_locks.lock().await;
-            map.entry(manifest.session_id.clone())
-                .or_insert_with(|| Arc::new(Mutex::new(())))
-                .clone()
-        };
-        let _guard = lock.lock().await;
-
-        let shared_manifest = Arc::new(Mutex::new(manifest.clone()));
-        let concurrency = if manifest.collection.resource_type == ResourceType::Playlist {
-            settings.playlist_concurrency.max(1)
-        } else {
-            settings.concurrency.max(1)
-        };
-        let sem = Arc::new(Semaphore::new(concurrency));
-
-        let targets: Vec<TrackJob> = manifest
-            .jobs
-            .iter()
-            .filter(|j| !j.is_complete && job_ids.as_ref().is_none_or(|s| s.contains(&j.job_id)))
-            .cloned()
-            .collect();
-
-        let mut handles = Vec::new();
-        for (order, job) in targets.into_iter().enumerate() {
-            let _ = self.db.save_queue_job(&job, order, "pending");
-            let (tx, rx) = watch::channel(ControlSignal::Running);
-            {
-                let mut ctrls = self.controls.write().await;
-                ctrls.insert(job.job_id.clone(), tx);
+    fn is_multi_job_session(&self, session_id: &str) -> bool {
+        if let Ok(g) = self.session_multi_flags.read() {
+            if let Some(&v) = g.get(session_id) {
+                return v;
             }
-
-            let svc = self.clone();
-            let sm = shared_manifest.clone();
-            let sem_c = sem.clone();
-            let settings_c = settings.clone();
-            handles.push(tokio::spawn(async move {
-                let _permit = sem_c.acquire_owned().await;
-                let updated = svc.execute_job(job, &settings_c, rx).await;
-                if updated.is_complete
-                    || matches!(updated.overall_status(), "skipped" | "failed" | "cancelled")
-                {
-                    svc.db.remove_queue_job(&updated.job_id);
-                }
-                {
-                    let mut ctrls = svc.controls.write().await;
-                    ctrls.remove(&updated.job_id);
-                }
-                {
-                    let mut m = sm.lock().await;
-                    if let Some(slot) = m.jobs.iter_mut().find(|x| x.job_id == updated.job_id) {
-                        *slot = updated.clone();
-                    }
-                    let _ = svc.persist_manifest(&mut m);
-                    svc.emit("session-updated", &*m);
-                }
-            }));
         }
-
-        for h in handles {
-            let _ = h.await;
+        let multi = self
+            .db
+            .get_session(session_id)
+            .is_some_and(|s| s.jobs.len() > 1);
+        if let Ok(mut g) = self.session_multi_flags.write() {
+            g.insert(session_id.to_string(), multi);
         }
+        multi
+    }
 
-        // Emit final session status & notification hook (non-blocking)
-        let mut final_m = shared_manifest.lock().await;
-        let failed_count = final_m
-            .jobs
-            .iter()
-            .filter(|j| j.overall_status() == "failed")
-            .count();
-        let completed_count = final_m
-            .jobs
-            .iter()
-            .filter(|j| j.overall_status() == "completed")
-            .count();
-        if final_m
-            .jobs
-            .iter()
-            .any(|j| j.overall_status() == "cancelled")
-        {
-            final_m.status = "cancelled".into();
-        } else if final_m.jobs.iter().any(|j| {
-            matches!(
-                j.stages.matching,
-                StageStatus::NeedsReview | StageStatus::NeedsAuthorization
+    async fn run_scheduled_job(&self, job_id: String, control: watch::Receiver<ControlSignal>) {
+        let Some(job) = self.db.get_job(&job_id) else {
+            self.logs.warn(
+                "system",
+                format!("Scheduled job {job_id} no longer exists in database; skipping."),
+                "",
+                Some(job_id),
+            );
+            return;
+        };
+        // Never execute terminal or unapproved review jobs from stale submissions.
+        if job.is_complete
+            || matches!(
+                job.overall_status(),
+                "completed" | "skipped" | "cancelled" | "needs_review" | "needs_authorization"
             )
-        }) {
-            final_m.status = "awaiting_review".into();
-        } else if failed_count > 0 {
-            final_m.status = "completed_with_errors".into();
-        } else {
-            final_m.status = "completed".into();
+        {
+            return;
         }
-        let _ = self.persist_manifest(&mut final_m);
-        self.emit("session-updated", &*final_m);
-        self.emit(
-            "notify-event",
-            &json!({
-                "kind": if failed_count > 0 { "failure" } else if final_m.jobs.len() > 1 { "playlist" } else { "individual" },
-                "title": if failed_count > 0 { "Download finished with errors" } else { "Collection ready" },
-                "body": format!("{} — {} completed, {} failed", final_m.collection.name, completed_count, failed_count),
-                "session_id": final_m.session_id,
-            }),
+        let settings = self.current_settings();
+        let updated = self.execute_job(job, &settings, control).await;
+        self.commit_job_transition(&updated, true);
+    }
+
+    fn handle_job_panic(&self, job_id: String, message: String) {
+        self.logs.error(
+            "system",
+            format!("Worker crashed for job {job_id}"),
+            &message,
+            Some(job_id.clone()),
         );
-        if settings.auto_open_output_on_complete && final_m.status == "completed" {
-            let _ = crate::paths::open_containing_folder(Path::new(&final_m.output_dir));
+        if let Some(mut job) = self.db.get_job(&job_id) {
+            job.stages.downloading = StageStatus::Failed;
+            job.current_stage = "failed".into();
+            job.speed_text.clear();
+            job.eta_text.clear();
+            job.error_message = Some(format!("Internal worker error: {message}"));
+            self.commit_job_transition(&job, true);
         }
     }
 
@@ -1511,6 +1553,8 @@ impl PipelineService {
             return job;
         }
         job.stages.matching = StageStatus::Done;
+        job.stages.downloading = StageStatus::Ready;
+        job.current_stage = "ready".into();
         job.error_message = None;
         self.emit_job(&job);
 
@@ -1835,7 +1879,25 @@ impl PipelineService {
         let svc = self.clone();
         let job_snapshot = Arc::new(Mutex::new(job.clone()));
         let js_cb = job_snapshot.clone();
+        let last_emit = Arc::new(std::sync::Mutex::new(
+            Instant::now() - Duration::from_secs(1),
+        ));
         let on_prog: Arc<dyn Fn(ProgressUpdate) + Send + Sync> = Arc::new(move |u| {
+            let should_emit = u.status == "finished"
+                || last_emit
+                    .lock()
+                    .map(|mut ts| {
+                        if ts.elapsed() >= Duration::from_millis(120) {
+                            *ts = Instant::now();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+            if !should_emit {
+                return;
+            }
             if let Ok(mut g) = js_cb.try_lock() {
                 g.progress_percent = (u.percent * 0.94).clamp(0.0, 94.0);
                 g.speed_text = u.speed_text;
@@ -2285,7 +2347,25 @@ impl PipelineService {
             let svc = self.clone();
             let job_snap = Arc::new(Mutex::new(job.clone()));
             let js_cb = job_snap.clone();
+            let last_emit = Arc::new(std::sync::Mutex::new(
+                Instant::now() - Duration::from_secs(1),
+            ));
             let on_prog: Arc<dyn Fn(ProgressUpdate) + Send + Sync> = Arc::new(move |u| {
+                let should_emit = u.status == "finished"
+                    || last_emit
+                        .lock()
+                        .map(|mut ts| {
+                            if ts.elapsed() >= Duration::from_millis(120) {
+                                *ts = Instant::now();
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                if !should_emit {
+                    return;
+                }
                 if let Ok(mut g) = js_cb.try_lock() {
                     g.progress_percent = (u.percent * 0.78).clamp(0.0, 78.0);
                     g.speed_text = u.speed_text;
@@ -2331,29 +2411,67 @@ impl PipelineService {
     }
 
     pub async fn pause_job(&self, job_id: &str) {
-        if let Some(tx) = self.controls.read().await.get(job_id) {
-            let _ = tx.send(ControlSignal::Paused);
+        if self
+            .scheduler
+            .request_control(job_id, ControlSignal::Paused)
+            == ControlOutcome::RemovedFromQueue
+        {
+            self.persist_control_state_for_queued(job_id, ControlSignal::Paused);
         }
     }
 
     pub async fn cancel_job(&self, job_id: &str) {
-        if let Some(tx) = self.controls.read().await.get(job_id) {
-            let _ = tx.send(ControlSignal::Cancelled);
+        if self
+            .scheduler
+            .request_control(job_id, ControlSignal::Cancelled)
+            == ControlOutcome::RemovedFromQueue
+        {
+            self.persist_control_state_for_queued(job_id, ControlSignal::Cancelled);
         }
     }
 
     pub async fn pause_all(&self) {
-        let ctrls = self.controls.read().await;
-        for tx in ctrls.values() {
-            let _ = tx.send(ControlSignal::Paused);
+        let drained = self.scheduler.signal_all(ControlSignal::Paused);
+        for job_id in drained {
+            self.persist_control_state_for_queued(&job_id, ControlSignal::Paused);
         }
     }
 
     pub async fn cancel_all(&self) {
-        let ctrls = self.controls.read().await;
-        for tx in ctrls.values() {
-            let _ = tx.send(ControlSignal::Cancelled);
+        let drained = self.scheduler.signal_all(ControlSignal::Cancelled);
+        for job_id in drained {
+            self.persist_control_state_for_queued(&job_id, ControlSignal::Cancelled);
         }
+    }
+
+    fn persist_control_state_for_queued(&self, job_id: &str, signal: ControlSignal) {
+        let Some(mut job) = self.db.get_job(job_id) else {
+            return;
+        };
+        if job.is_complete
+            || matches!(
+                job.overall_status(),
+                "completed" | "skipped" | "needs_review" | "needs_authorization"
+            )
+        {
+            return;
+        }
+        match signal {
+            ControlSignal::Paused => {
+                job.stages.downloading = StageStatus::Paused;
+                job.current_stage = "paused".into();
+                job.error_message = Some("Paused — ready to resume.".into());
+            }
+            ControlSignal::Cancelled => {
+                job.stages.downloading = StageStatus::Cancelled;
+                job.current_stage = "cancelled".into();
+                job.error_message = Some("Cancelled by user.".into());
+            }
+            ControlSignal::Running => return,
+        }
+        job.speed_text.clear();
+        job.eta_text.clear();
+        self.commit_job_transition(&job, false);
     }
 
     /// Remove DB job records ONLY (never deletes files on disk, never terminates active downloads!).
@@ -2363,6 +2481,10 @@ impl PipelineService {
             .into_iter()
             .filter(|id| !active.contains(id))
             .collect();
+        // If any removed job was sitting queued (not yet running), dequeue it immediately.
+        for id in &safe_ids {
+            let _ = self.scheduler.request_control(id, ControlSignal::Cancelled);
+        }
         self.db.remove_jobs_bulk(&safe_ids)
     }
 
@@ -2394,9 +2516,7 @@ impl PipelineService {
         }
         let job = self
             .db
-            .list_recent_jobs(5000)
-            .into_iter()
-            .find(|j| j.job_id == job_id)
+            .get_job(job_id)
             .ok_or_else(|| "Job record not found.".to_string())?;
         let Some(ref out_path) = job.output_path else {
             return Ok(false);
@@ -2409,6 +2529,11 @@ impl PipelineService {
         Ok(false)
     }
 
+    /// Apply a user candidate selection and authorization decision for a single job.
+    /// - Validates candidate URL and authorization state.
+    /// - Atomically persists updated job, `persistent_queue`, and parent `sessions` manifest
+    ///   without touching any sibling job or restarting the collection.
+    /// - Immediately submits and wakes the centralized scheduler (`prioritize = true`).
     pub async fn apply_user_decision(
         &self,
         job_id: &str,
@@ -2417,62 +2542,102 @@ impl PipelineService {
         remember: bool,
         settings: AppSettings,
     ) -> Result<(), String> {
-        let mut target_job: Option<TrackJob> = None;
-        let mut target_session: Option<SessionManifest> = None;
-        for ses in self.db.list_sessions(200) {
-            if let Some(j) = ses.jobs.iter().find(|x| x.job_id == job_id) {
-                target_job = Some(j.clone());
-                target_session = Some(ses);
-                break;
-            }
+        let url_trimmed = candidate.url.trim().to_string();
+        if !(url_trimmed.starts_with("https://") || url_trimmed.starts_with("http://")) {
+            return Err("Selected candidate URL must start with http:// or https://.".to_string());
         }
-        let (mut job, mut ses) = (
-            target_job.ok_or_else(|| "Job not found.".to_string())?,
-            target_session.ok_or_else(|| "Session not found.".to_string())?,
-        );
+
+        let (mut job, _ses) = self
+            .db
+            .get_job_with_session(job_id)
+            .ok_or_else(|| "Job or its original session was not found.".to_string())?;
+
+        if job.is_complete {
+            return Err("This job is already completed.".to_string());
+        }
+
         let mut cand = candidate;
+        cand.url = url_trimmed;
+        let is_atv = cand
+            .music_video_type
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV"));
         if authorized {
             cand.is_authorized_source = true;
             cand.authorization_basis = if cand.is_fallback_source {
                 "user_approved_fallback_video".into()
+            } else if is_atv {
+                "ytmusic_atv_catalogue".into()
             } else {
                 "user_authorized".into()
             };
         }
+
         job.selected_candidate = Some(cand.clone());
         job.match_decision = MatchDecision::UserApproved;
         job.user_authorized = authorized;
         job.is_fallback_source = cand.is_fallback_source;
+        job.source_kind = Some(if cand.is_fallback_source {
+            "user_approved_fallback_video".into()
+        } else if is_atv {
+            "ytm_atv".into()
+        } else {
+            "user_approved".into()
+        });
         job.authorization_note = if authorized {
             "User confirmed download permission in Candidate Review".into()
         } else {
             String::new()
         };
-        job.stages.matching = if authorized {
-            StageStatus::Done
-        } else {
-            StageStatus::NeedsAuthorization
-        };
+        job.is_complete = false;
         job.error_message = None;
+        job.verification_errors.clear();
+        job.speed_text.clear();
+        job.eta_text.clear();
+
+        if authorized {
+            job.stages.matching = StageStatus::Done;
+            job.stages.downloading = StageStatus::Ready;
+            job.stages.conversion = StageStatus::Pending;
+            job.stages.tagging = StageStatus::Pending;
+            job.stages.artwork = StageStatus::Pending;
+            job.stages.verification = StageStatus::Pending;
+            job.current_stage = "ready".into();
+        } else {
+            job.stages.matching = StageStatus::NeedsAuthorization;
+            job.stages.downloading = StageStatus::Pending;
+            job.current_stage = "awaiting authorization".into();
+            job.error_message =
+                Some("Confirm download permission in Candidate Review before queuing.".into());
+        }
+
         if remember && authorized {
-            let _ = self.db.save_approved_source(
+            self.db.save_approved_source(
                 &job.track.canonical_identity(),
                 &cand,
                 &job.authorization_note,
-            );
+            )?;
         }
-        if let Some(slot) = ses.jobs.iter_mut().find(|x| x.job_id == job.job_id) {
-            *slot = job.clone();
+
+        // Persist transactionally across track_jobs, persistent_queue, and sessions BEFORE waking scheduler.
+        let (updated_manifest, _) = self.db.sync_job_transition(&job, None)?;
+        self.emit("job-updated", &job);
+        if let Some(ref m) = updated_manifest {
+            self.emit("session-updated", m);
         }
-        self.persist_manifest(&mut ses)?;
-        self.emit_job(&job);
+
         if authorized {
-            let svc = self.clone();
-            let mut ids = HashSet::new();
-            ids.insert(job.job_id.clone());
-            tokio::spawn(async move {
-                svc.run_session(ses, settings, Some(ids)).await;
-            });
+            self.sync_settings(&settings);
+            let multi = self.is_multi_job_session(&job.session_id);
+            let outcome =
+                self.scheduler
+                    .submit(job.job_id.clone(), job.session_id.clone(), multi, true);
+            self.logs.info(
+                "matcher",
+                format!("Approved & queued '{}' ({outcome:?})", job.track.title),
+                &cand.url,
+                Some(job.job_id.clone()),
+            );
         }
         Ok(())
     }
@@ -2482,55 +2647,93 @@ impl PipelineService {
             .retry_jobs_bulk(vec![job_id.to_string()], settings)
             .await?;
         if count == 0 {
-            return Err("Job is already active or its original session was not found.".to_string());
+            return Err(
+                "Job is already active, completed, awaiting approval, or its session was not found."
+                    .to_string(),
+            );
         }
         Ok(())
     }
 
-    /// Retry multiple jobs safely (deduplicates active jobs so no duplicate active runs spawn).
+    /// Retry or resume multiple jobs safely through the centralized scheduler.
+    /// - Deduplicates active/queued jobs so no duplicate executions occur.
+    /// - Preserves approved candidates, authorization, session context, output dir, and valid `.part` files.
+    /// - Never restarts completed, skipped, or unapproved (`needs_review` / `needs_authorization`) jobs.
     pub async fn retry_jobs_bulk(
         &self,
         job_ids: Vec<String>,
         settings: AppSettings,
     ) -> Result<usize, String> {
-        let active = self.active_job_ids().await;
-        let requested: HashSet<String> = job_ids
-            .into_iter()
-            .filter(|id| !active.contains(id))
-            .collect();
-        if requested.is_empty() {
-            return Ok(0);
-        }
-        let mut by_session: HashMap<String, (SessionManifest, HashSet<String>)> = HashMap::new();
-        for mut ses in self.db.list_sessions(500) {
-            let mut ids_for_ses = HashSet::new();
-            for j in ses.jobs.iter_mut() {
-                if requested.contains(&j.job_id) {
-                    j.is_complete = false;
-                    j.error_message = None;
-                    j.stages.downloading = StageStatus::Pending;
-                    j.stages.conversion = StageStatus::Pending;
-                    j.stages.tagging = StageStatus::Pending;
-                    j.stages.artwork = StageStatus::Pending;
-                    j.stages.verification = StageStatus::Pending;
-                    j.current_stage = "queued".into();
-                    self.emit_job(j);
-                    ids_for_ses.insert(j.job_id.clone());
+        self.sync_settings(&settings);
+        let scheduled = self.scheduled_job_ids();
+        let mut seen = HashSet::new();
+        let mut total = 0usize;
+
+        for id in job_ids {
+            if !seen.insert(id.clone()) || scheduled.contains(&id) {
+                continue;
+            }
+            let Some(mut job) = self.db.get_job(&id) else {
+                continue;
+            };
+            let st = job.overall_status();
+            // Do not restart completed/skipped or silently bypass approval gates.
+            if job.is_complete
+                || matches!(
+                    st,
+                    "completed" | "skipped" | "needs_review" | "needs_authorization"
+                )
+            {
+                continue;
+            }
+
+            if let Some(ref tp) = job.temp_path {
+                if !Path::new(tp).is_file() {
+                    job.temp_path = None;
                 }
             }
-            if !ids_for_ses.is_empty() {
-                self.persist_manifest(&mut ses)?;
-                by_session.insert(ses.session_id.clone(), (ses, ids_for_ses));
+
+            let is_already_authorized = job.user_authorized
+                || job
+                    .selected_candidate
+                    .as_ref()
+                    .is_some_and(|c| c.is_authorized_source);
+
+            job.is_complete = false;
+            job.error_message = None;
+            job.verification_errors.clear();
+            job.speed_text.clear();
+            job.eta_text.clear();
+            if job.stages.matching == StageStatus::Failed {
+                job.stages.matching = StageStatus::Pending;
+                job.stages.downloading = StageStatus::Pending;
+                job.current_stage = "queued".into();
+            } else if is_already_authorized {
+                job.stages.matching = StageStatus::Done;
+                job.stages.downloading = StageStatus::Ready;
+                job.current_stage = "ready".into();
+            } else {
+                job.stages.downloading = StageStatus::Pending;
+                job.current_stage = "queued".into();
             }
-        }
-        let mut total = 0usize;
-        for (_, (ses, ids)) in by_session {
-            total += ids.len();
-            let svc = self.clone();
-            let s_cfg = settings.clone();
-            tokio::spawn(async move {
-                svc.run_session(ses, s_cfg, Some(ids)).await;
-            });
+            job.stages.conversion = StageStatus::Pending;
+            job.stages.tagging = StageStatus::Pending;
+            job.stages.artwork = StageStatus::Pending;
+            job.stages.verification = StageStatus::Pending;
+
+            let (updated_manifest, _) = self.db.sync_job_transition(&job, None)?;
+            self.emit("job-updated", &job);
+            if let Some(ref m) = updated_manifest {
+                self.emit("session-updated", m);
+            }
+            let multi = self.is_multi_job_session(&job.session_id);
+            if matches!(
+                self.scheduler
+                    .submit(job.job_id.clone(), job.session_id.clone(), multi, false),
+                SubmitOutcome::Enqueued | SubmitOutcome::Prioritized
+            ) {
+                total += 1;
+            }
         }
         Ok(total)
     }
@@ -2546,16 +2749,111 @@ impl PipelineService {
         self.retry_jobs_bulk(ids, settings).await
     }
 
-    fn emit_job(&self, job: &TrackJob) {
-        let _ = self.db.upsert_job(job);
-        self.emit("job-updated", job);
+    fn commit_job_transition(&self, job: &TrackJob, notify_if_settled: bool) {
+        let mut persisted = job.clone();
+        persisted.updated_at = utc_now_iso();
+        match self.db.sync_job_transition(&persisted, None) {
+            Ok((updated_manifest, transitioned_to_settled)) => {
+                self.emit("job-updated", &persisted);
+                if let Some(ref m) = updated_manifest {
+                    self.emit("session-updated", m);
+                    if notify_if_settled
+                        && transitioned_to_settled
+                        && !self.scheduler.is_shutting_down()
+                        && !matches!(m.status.as_str(), "paused")
+                    {
+                        let failed_count = m
+                            .jobs
+                            .iter()
+                            .filter(|j| j.overall_status() == "failed")
+                            .count();
+                        let completed_count = m
+                            .jobs
+                            .iter()
+                            .filter(|j| matches!(j.overall_status(), "completed" | "skipped"))
+                            .count();
+                        let review_count = m
+                            .jobs
+                            .iter()
+                            .filter(|j| {
+                                matches!(j.overall_status(), "needs_review" | "needs_authorization")
+                            })
+                            .count();
+                        let title = if failed_count > 0 {
+                            "Download finished with errors"
+                        } else if review_count > 0 {
+                            "Review required"
+                        } else {
+                            "Collection ready"
+                        };
+                        let body = if review_count > 0 {
+                            format!(
+                                "{} — {} completed, {} awaiting review, {} failed",
+                                m.collection.name, completed_count, review_count, failed_count
+                            )
+                        } else {
+                            format!(
+                                "{} — {} completed, {} failed",
+                                m.collection.name, completed_count, failed_count
+                            )
+                        };
+                        let _ = dump_manifest_to_file(m);
+                        self.emit(
+                            "notify-event",
+                            &json!({
+                                "kind": if failed_count > 0 { "failure" } else if m.jobs.len() > 1 { "playlist" } else { "individual" },
+                                "title": title,
+                                "body": body,
+                                "session_id": m.session_id,
+                            }),
+                        );
+                        if self.current_settings().auto_open_output_on_complete
+                            && m.status == "completed"
+                        {
+                            let _ = crate::paths::open_containing_folder(Path::new(&m.output_dir));
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                self.logs.error(
+                    "system",
+                    format!("Failed persisting state transition for job {}", job.job_id),
+                    err,
+                    Some(job.job_id.clone()),
+                );
+                self.emit("job-updated", &persisted);
+            }
+        }
     }
 
-    fn persist_manifest(&self, manifest: &mut SessionManifest) -> Result<(), String> {
-        manifest.updated_at = utc_now_iso();
-        self.db.save_session(manifest)?;
-        let _ = dump_manifest_to_file(manifest);
-        Ok(())
+    fn emit_job(&self, job: &TrackJob) {
+        let is_settled = job.is_complete
+            || matches!(
+                job.overall_status(),
+                "completed"
+                    | "skipped"
+                    | "failed"
+                    | "cancelled"
+                    | "needs_review"
+                    | "needs_authorization"
+            );
+        self.commit_job_transition(job, is_settled);
+    }
+}
+
+struct PipelineJobRunner {
+    service: PipelineService,
+}
+
+#[async_trait]
+impl JobRunner for PipelineJobRunner {
+    async fn execute(&self, job_id: String, control: watch::Receiver<ControlSignal>) {
+        self.service.run_scheduled_job(job_id, control).await;
+    }
+
+    async fn on_panic(&self, job_id: String, error_message: String) {
+        self.service.handle_job_panic(job_id, error_message);
     }
 }
 

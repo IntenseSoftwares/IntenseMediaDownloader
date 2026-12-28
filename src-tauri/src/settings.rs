@@ -112,6 +112,7 @@ pub struct AppSettings {
 
     // Quality of Life
     pub clipboard_watch_enabled: bool,
+    pub clipboard_consent_granted: bool,
     pub recent_output_dirs: Vec<String>,
 
     // Appearance
@@ -212,7 +213,8 @@ impl Default for AppSettings {
             sound_choice: "soft_chime".to_string(),
             custom_sound_path: String::new(),
 
-            clipboard_watch_enabled: true,
+            clipboard_watch_enabled: false,
+            clipboard_consent_granted: false,
             recent_output_dirs: Vec::new(),
 
             theme: "system".to_string(),
@@ -275,6 +277,10 @@ impl AppSettings {
             .contains(&self.sound_choice.as_str())
         {
             self.sound_choice = "soft_chime".to_string();
+        }
+        // Never allow clipboard monitoring without explicit user consent.
+        if !self.clipboard_consent_granted {
+            self.clipboard_watch_enabled = false;
         }
         // Keep recent output dirs unique and capped at 8
         let mut dedup = Vec::new();

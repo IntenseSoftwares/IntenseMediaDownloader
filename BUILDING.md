@@ -4,9 +4,9 @@
 
 1. **Rust toolchain (`x86_64-pc-windows-msvc`)** via `rustup` (1.82+ required).
 2. **Visual Studio Build Tools / Visual Studio** with the *Desktop development with C++* workload (`VC.Tools.x86.x64` and Windows SDK).
-3. **Node.js 20+** and `npm`.
+3. **Node.js 22+** and `npm`.
 4. **Microsoft Edge WebView2 Runtime** (preinstalled on Windows 11 and most Windows 10 systems).
-5. **NSIS** (`makensis.exe`) if building the Windows installer bundle (Tauri can also download NSIS automatically when absent).
+5. **NSIS** (`makensis.exe`) only if you later package a Windows installer bundle yourself.
 
 ## Verify Toolchain
 
@@ -20,22 +20,27 @@ npm --version
 ## Install Frontend Dependencies
 
 ```powershell
-npm install
+npm ci
 ```
 
-## Type-Check & Build Frontend
+## Non-Packaging Validation
 
 ```powershell
+# Frontend unit tests, type-check, and build verification
+node --test src/lib/windowTitle.test.mjs
 npm run check
 npm run build
-```
 
-## Run Rust Tests
-
-```powershell
+# Rust formatting, lints, unit tests, and integration tests
 cd src-tauri
-cargo test
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --lib
+cargo test --test scheduler_lifecycle
+cargo test --test integration_media
 ```
+
+If you only want to keep a clean source tree after validating, remove `dist/` and `src-tauri/target/`.
 
 ## Development Mode
 
@@ -43,16 +48,12 @@ cargo test
 npm run tauri dev
 ```
 
-## Release Build & Windows NSIS Installer
+## Packaging (Manual / CI Only)
+
+Packaging produces executables/installers and is **not** stored in the source repository:
 
 ```powershell
 npm run tauri build
 ```
 
-Artifacts produced:
-- Release executable: `src-tauri/target/release/intense-media-downloader.exe`
-- NSIS installer (`currentUser` mode): `src-tauri/target/release/bundle/nsis/Intense Media Downloader_2.0.0_x64-setup.exe`
-
-## Notes on Signing
-
-For production distribution, sign both the executable and installer with an Intense Softwares code-signing certificate outside the repository. Never commit private signing keys or certificates.
+See [docs/RELEASING.md](docs/RELEASING.md) and `.github/workflows/release.yml` for GitHub Releases signing and distribution. Never commit private signing keys, certificates, `.exe` files, or release archives.

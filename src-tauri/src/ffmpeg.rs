@@ -12,6 +12,7 @@ use tokio::process::Command;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn apply_no_window(cmd: &mut Command) {
+    cmd.kill_on_drop(true);
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(CREATE_NO_WINDOW);

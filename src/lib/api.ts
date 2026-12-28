@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
+  ActivitySummary,
   AppInfo,
   AppSettings,
   AppUpdateStatus,
@@ -28,6 +29,10 @@ export const api = {
   getAppInfo: () => invoke<AppInfo>('get_app_info'),
   getSettings: () => invoke<AppSettings>('get_settings'),
   saveSettings: (next: AppSettings) => invoke<AppSettings>('save_settings', { next }),
+  getActivitySummary: () => invoke<ActivitySummary>('get_activity_summary'),
+  readClipboardText: () => invoke<string | null>('read_clipboard_text_explicit'),
+  readClipboardUrlIfEnabled: () => invoke<string | null>('read_clipboard_url_if_enabled'),
+  writeClipboardText: (text: string) => invoke<void>('write_clipboard_text', { text }),
   previewFilename: (template: string, format: string, mode: DownloadMode) =>
     invoke<string>('preview_filename', { template, format, mode }),
 

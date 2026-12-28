@@ -44,7 +44,11 @@
   });
 
   let activeCount = $derived(jobs.filter((j) => jobOverallStatus(j) === 'running').length);
+  let readyCount = $derived(jobs.filter((j) => jobOverallStatus(j) === 'ready').length);
   let pendingCount = $derived(jobs.filter((j) => jobOverallStatus(j) === 'pending').length);
+  let reviewCount = $derived(
+    jobs.filter((j) => ['needs_review', 'needs_authorization'].includes(jobOverallStatus(j))).length,
+  );
   let completedCount = $derived(jobs.filter((j) => ['completed', 'skipped'].includes(jobOverallStatus(j))).length);
   let cancelledCount = $derived(jobs.filter((j) => jobOverallStatus(j) === 'cancelled').length);
 
@@ -140,9 +144,12 @@
 
   async function copyUrl(job: TrackJob) {
     const url = job.selected_candidate?.url || job.track.source_url || '';
-    if (url && navigator.clipboard) {
-      await navigator.clipboard.writeText(url);
+    if (!url) return;
+    try {
+      await api.writeClipboardText(url);
       feedback = 'Copied source URL.';
+    } catch (e) {
+      feedback = `Could not copy URL: ${e}`;
     }
   }
 </script>
@@ -150,13 +157,15 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Downloads</h1>
-    <p class="page-subtitle">{jobs.length} tracked item(s) · {activeCount} active · {pendingCount} pending</p>
+    <p class="page-subtitle">
+      {jobs.length} tracked item(s) · {activeCount} active{#if readyCount > 0} · {readyCount} ready{/if} · {pendingCount} pending{#if reviewCount > 0} · {reviewCount} awaiting review{/if}
+    </p>
   </div>
   <div class="row-wrap">
-    <button class="btn" onclick={() => api.pauseAll()} disabled={activeCount === 0}>
+    <button class="btn" onclick={() => api.pauseAll()} disabled={activeCount === 0 && readyCount === 0 && pendingCount === 0}>
       <Icon name="pause" size={14} /> Pause All
     </button>
-    <button class="btn btn-danger" onclick={() => api.cancelAll()} disabled={activeCount === 0}>
+    <button class="btn btn-danger" onclick={() => api.cancelAll()} disabled={activeCount === 0 && readyCount === 0 && pendingCount === 0}>
       <Icon name="x" size={14} /> Cancel All
     </button>
     <button class="btn" onclick={onRefresh}><Icon name="refresh" size={14} /> Refresh</button>
@@ -177,6 +186,7 @@
       <select class="select" style="width: 160px;" bind:value={statusFilter}>
         <option value="all">All statuses</option>
         <option value="running">Running</option>
+        <option value="ready">Ready</option>
         <option value="pending">Pending</option>
         <option value="paused">Paused</option>
         <option value="completed">Completed</option>
@@ -303,15 +313,15 @@
                 {job.speed_text || '—'}{#if job.eta_text} · {job.eta_text}{/if}
               </td>
               <td>
-                <span class="badge {st === 'completed' || st === 'skipped' ? 'badge-ok' : st === 'failed' ? 'badge-err' : isRunning ? 'badge-info' : 'badge-warn'}">
+                <span class="badge {st === 'completed' || st === 'skipped' ? 'badge-ok' : st === 'failed' ? 'badge-err' : isRunning ? 'badge-info' : st === 'ready' ? 'badge-accent' : 'badge-warn'}">
                   {statusLabel(st)}
                 </span>
               </td>
               <td>
                 <div class="row" style="gap: 3px;">
-                  {#if isRunning}
+                  {#if isRunning || st === 'ready' || st === 'pending'}
                     <button class="btn btn-ghost btn-sm" title="Pause" onclick={() => api.pauseJob(job.job_id)}><Icon name="pause" size={13} /></button>
-                    <button class="btn btn-ghost btn-sm" title="Cancel active download" onclick={() => api.cancelJob(job.job_id)}><Icon name="x" size={13} /></button>
+                    <button class="btn btn-ghost btn-sm" title="Cancel" onclick={() => api.cancelJob(job.job_id)}><Icon name="x" size={13} /></button>
                   {/if}
                   {#if ['failed', 'paused', 'cancelled'].includes(st)}
                     <button class="btn btn-sm" onclick={() => api.retryJob(job.job_id)}>
