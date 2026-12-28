@@ -10,10 +10,10 @@ use crate::constants::{
     MIN_DENO_VERSION, USER_AGENT, YTDLP_NIGHTLY_RELEASE_API, YTDLP_STABLE_RELEASE_API,
 };
 use crate::db::{is_timestamp_stale, CachedReleaseInfo, Database};
-use crate::models::{utc_now_iso, DependencyReport, DependencyStatus, UpdateChannel, UpdatePolicy};
+use crate::models::{utc_now_iso, DependencyReport, DependencyStatus, UpdateChannel};
 use crate::paths::{get_tools_dir, get_tools_rollback_dir, get_tools_staging_dir};
 use crate::settings::AppSettings;
-use crate::text::compare_versions;
+use crate::text::{compare_versions, is_valid_version};
 use futures_util::StreamExt;
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -28,8 +28,9 @@ use tokio::process::Command;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-static VER_NUM_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\d{4}\.\d{2}\.\d{2}|\d+\.\d+(?:\.\d+)?)").unwrap());
+static VER_NUM_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(\d{4}\.\d{2}\.\d{2}(?:\.\d+)?|\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?)").unwrap()
+});
 
 #[derive(Debug, Clone)]
 pub struct ToolPaths {
@@ -74,12 +75,7 @@ impl DependencyManager {
         ] {
             deps.push(inspect_single_local(id, name, custom).await);
         }
-        let missing = deps.iter().filter(|d| !d.working).count();
-        let summary = if missing == 0 {
-            "All required media tools are ready.".to_string()
-        } else {
-            format!("{missing} tool(s) missing or unavailable.")
-        };
+        let summary = build_dependency_summary(&deps, false, false);
         DependencyReport {
             dependencies: deps,
             checked_at: utc_now_iso(),
@@ -90,7 +86,7 @@ impl DependencyManager {
 
     pub async fn check_all(&self, settings: &AppSettings, force_remote: bool) -> DependencyReport {
         let mut report = self.inspect_local_only(settings).await;
-        let mut offline = false;
+        let mut any_remote_failed = false;
         let interval = settings.check_updates_interval_hours;
         let channel_str = match settings.ytdlp_channel {
             UpdateChannel::Stable => "stable",
@@ -116,7 +112,10 @@ impl DependencyManager {
                         .await
                     {
                         Ok(info) => apply_release_info(dep, &info, None),
-                        Err(_) => offline = true,
+                        Err(err) => {
+                            any_remote_failed = true;
+                            apply_remote_check_failure(dep, &err);
+                        }
                     }
                 }
                 "deno" => {
@@ -132,7 +131,10 @@ impl DependencyManager {
                         .await
                     {
                         Ok(info) => apply_release_info(dep, &info, Some(MIN_DENO_VERSION)),
-                        Err(_) => offline = true,
+                        Err(err) => {
+                            any_remote_failed = true;
+                            apply_remote_check_failure(dep, &err);
+                        }
                     }
                 }
                 "ffmpeg" | "ffprobe" => {
@@ -159,22 +161,31 @@ impl DependencyManager {
                                     .allow_intense_repo_ffmpeg_fallback
                                     .then(|| INTENSE_FFMPEG_SHA_URL.to_string())
                             });
-                            if let Some(ref lv) = info.latest_version {
-                                dep.latest_version = Some(lv.clone());
-                            }
+                            // BtbN's rolling release tag is literally "latest" — only expose
+                            // genuine numeric versions as `latest_version`.
+                            dep.latest_version = info
+                                .latest_version
+                                .as_deref()
+                                .filter(|v| is_valid_version(v))
+                                .map(str::to_string);
                             dep.checked_at = Some(info.checked_at.clone());
-                            if !dep.working {
+                            dep.update_available = false;
+                            if !dep.installed {
                                 dep.status_text = "Missing".to_string();
-                                dep.detail = "Click Install to download verified FFmpeg/FFprobe."
-                                    .to_string();
+                                dep.detail =
+                                    "Click Install to download verified FFmpeg/FFprobe."
+                                        .to_string();
+                            } else if dep.working {
+                                dep.status_text = "Ready".to_string();
                             }
                         }
-                        Err(_) => {
-                            offline = true;
-                            if settings.allow_intense_repo_ffmpeg_fallback && dep.id == "ffmpeg" {
+                        Err(err) => {
+                            any_remote_failed = true;
+                            if settings.allow_intense_repo_ffmpeg_fallback {
                                 dep.asset_url = Some(INTENSE_FFMPEG_URL.to_string());
                                 dep.checksum_url = Some(INTENSE_FFMPEG_SHA_URL.to_string());
                             }
+                            apply_remote_check_failure(dep, &err);
                         }
                     }
                 }
@@ -182,27 +193,8 @@ impl DependencyManager {
             }
         }
 
-        // Handle auto-update policy cleanly only if not currently downloading media
-        if settings.dep_update_policy == UpdatePolicy::Auto && !offline {
-            report.summary = "Dependency check complete (auto-update enabled).".to_string();
-        } else {
-            let updates = report
-                .dependencies
-                .iter()
-                .filter(|d| d.update_available)
-                .count();
-            let missing = report.dependencies.iter().filter(|d| !d.working).count();
-            report.summary = if offline {
-                "Offline — using existing local dependencies.".to_string()
-            } else if missing > 0 {
-                format!("{missing} tool(s) missing; {updates} update(s) available.")
-            } else if updates > 0 {
-                format!("All tools ready; {updates} update(s) available.")
-            } else {
-                "All dependencies are installed and up to date.".to_string()
-            };
-        }
-        report.offline = offline;
+        report.offline = any_remote_failed;
+        report.summary = build_dependency_summary(&report.dependencies, true, any_remote_failed);
         report
     }
 
@@ -246,15 +238,21 @@ impl DependencyManager {
 
         if resp.status().as_u16() == 304 {
             if let Some(mut c) = cached {
-                c.checked_at = utc_now_iso();
-                self.db.save_dep_cache(dep_id, channel, &c);
-                return Ok(c);
+                let version_ok = dep_id == "ffmpeg"
+                    || c.latest_version
+                        .as_deref()
+                        .is_some_and(is_valid_version);
+                if c.asset_url.is_some() && version_ok {
+                    c.checked_at = utc_now_iso();
+                    self.db.save_dep_cache(dep_id, channel, &c);
+                    return Ok(c);
+                }
             }
+            return Err(format!(
+                "Incomplete cached release metadata for {dep_id}; please retry."
+            ));
         }
         if !resp.status().is_success() {
-            if let Some(c) = cached {
-                return Ok(c);
-            }
             return Err(format!(
                 "GitHub API returned HTTP {} for {dep_id}",
                 resp.status()
@@ -272,10 +270,15 @@ impl DependencyManager {
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
         let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-        let latest_version = json
+        let raw_tag = json
             .get("tag_name")
             .and_then(|v| v.as_str())
-            .map(|s| s.trim_start_matches(['v', 'V']).to_string());
+            .map(|s| s.trim().trim_start_matches(['v', 'V']).to_string());
+        let latest_version = if dep_id == "ffmpeg" {
+            raw_tag.filter(|t| is_valid_version(t))
+        } else {
+            raw_tag.filter(|t| !t.is_empty())
+        };
         let release_url = json
             .get("html_url")
             .and_then(|v| v.as_str())
@@ -301,6 +304,18 @@ impl DependencyManager {
         dep_id: &str,
         settings: &AppSettings,
     ) -> Result<DependencyStatus, String> {
+        let custom_override = match dep_id {
+            "yt-dlp" => non_empty(&settings.ytdlp_path),
+            "deno" => non_empty(&settings.deno_path),
+            "ffmpeg" | "ffprobe" => non_empty(&settings.ffmpeg_dir),
+            _ => None,
+        };
+        if let Some(custom_path) = custom_override {
+            return Err(format!(
+                "Custom path is configured for {dep_id} ({custom_path}). Clear it in Settings → Advanced & Logs to install or update the managed copy."
+            ));
+        }
+
         let report = self.check_all(settings, true).await;
         let dep = report
             .dependencies
@@ -606,9 +621,11 @@ async fn inspect_single_local(id: &str, name: &str, custom: Option<&str>) -> Dep
             let parsed_ver = VER_NUM_RE
                 .captures(&raw_ver)
                 .map(|c| c.get(1).unwrap().as_str().to_string())
-                .unwrap_or(raw_ver.clone());
+                .filter(|v| is_valid_version(v));
             let outdated = id == "deno"
-                && compare_versions(&parsed_ver, MIN_DENO_VERSION) == std::cmp::Ordering::Less;
+                && parsed_ver
+                    .as_deref()
+                    .is_some_and(|v| compare_versions(v, MIN_DENO_VERSION) == std::cmp::Ordering::Less);
             DependencyStatus {
                 id: id.into(),
                 name: name.into(),
@@ -616,11 +633,16 @@ async fn inspect_single_local(id: &str, name: &str, custom: Option<&str>) -> Dep
                 working: true,
                 source,
                 path: Some(path.to_string_lossy().to_string()),
-                version: Some(parsed_ver),
+                version: parsed_ver,
                 latest_version: None,
-                update_available: outdated,
+                // Never claim an installable update before remote release metadata & asset are verified.
+                update_available: false,
                 outdated,
-                status_text: if outdated { "Outdated" } else { "Ready" }.into(),
+                status_text: if outdated {
+                    format!("Outdated (requires >= {MIN_DENO_VERSION})")
+                } else {
+                    "Ready".to_string()
+                },
                 detail: raw_ver,
                 checked_at: Some(utc_now_iso()),
                 release_url: None,
@@ -649,24 +671,158 @@ async fn inspect_single_local(id: &str, name: &str, custom: Option<&str>) -> Dep
     }
 }
 
+fn apply_remote_check_failure(dep: &mut DependencyStatus, err: &str) {
+    dep.update_available = false;
+    dep.latest_version = None;
+    if dep.working && !dep.outdated {
+        dep.status_text = "Ready (offline)".to_string();
+        dep.detail = format!("{} — unable to check updates: {err}", dep.detail);
+    } else if !dep.working {
+        dep.detail = format!("{} — unable to check updates: {err}", dep.detail);
+    } else if dep.outdated {
+        dep.detail = format!("{} — unable to check updates: {err}", dep.detail);
+    }
+}
+
 fn apply_release_info(dep: &mut DependencyStatus, info: &CachedReleaseInfo, min_ver: Option<&str>) {
     dep.release_url = info.release_url.clone();
     dep.asset_url = info.asset_url.clone();
     dep.checksum_url = info.checksum_url.clone();
-    dep.latest_version = info.latest_version.clone();
     dep.checked_at = Some(info.checked_at.clone());
-    if let (Some(cur), Some(lat)) = (&dep.version, &info.latest_version) {
-        if compare_versions(cur, lat) == std::cmp::Ordering::Less {
-            dep.update_available = true;
-            dep.status_text = format!("Update available ({lat})");
-        }
+    dep.update_available = false;
+    dep.outdated = false;
+
+    let valid_latest = info
+        .latest_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| is_valid_version(v));
+    dep.latest_version = valid_latest.map(str::to_string);
+
+    // Missing or broken executables stay reported as Missing / Broken, never as merely an update.
+    if !dep.working {
+        return;
     }
-    if let (Some(cur), Some(min)) = (&dep.version, min_ver) {
+
+    let valid_cur = dep
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| is_valid_version(v));
+    let has_asset = info
+        .asset_url
+        .as_deref()
+        .is_some_and(|u| !u.trim().is_empty());
+
+    if let (Some(cur), Some(min)) = (valid_cur, min_ver) {
         if compare_versions(cur, min) == std::cmp::Ordering::Less {
             dep.outdated = true;
-            dep.update_available = true;
             dep.status_text = format!("Outdated (requires >= {min})");
+            if let Some(lat) = valid_latest {
+                if has_asset
+                    && compare_versions(cur, lat) == std::cmp::Ordering::Less
+                    && compare_versions(lat, min) != std::cmp::Ordering::Less
+                {
+                    dep.update_available = true;
+                }
+            }
+            return;
         }
+    }
+
+    if let (Some(cur), Some(lat)) = (valid_cur, valid_latest) {
+        if compare_versions(cur, lat) == std::cmp::Ordering::Less {
+            if has_asset {
+                dep.update_available = true;
+                dep.status_text = format!("Update available ({lat})");
+            } else {
+                dep.status_text = "Ready".to_string();
+                dep.detail = format!(
+                    "{} — release {lat} found without a compatible Windows x64 asset.",
+                    dep.detail
+                );
+            }
+            return;
+        }
+    }
+
+    dep.status_text = "Ready".to_string();
+}
+
+pub fn build_dependency_summary(
+    deps: &[DependencyStatus],
+    remote_checked: bool,
+    offline: bool,
+) -> String {
+    let broken: Vec<&DependencyStatus> = deps.iter().filter(|d| !d.working).collect();
+    let outdated: Vec<&DependencyStatus> =
+        deps.iter().filter(|d| d.working && d.outdated).collect();
+    let updates: Vec<&DependencyStatus> = deps
+        .iter()
+        .filter(|d| d.working && d.update_available && !d.outdated)
+        .collect();
+
+    if broken.len() == 1 {
+        let d = broken[0];
+        let state = if d.installed { "broken" } else { "missing" };
+        return format!("{} is {state}.", d.name);
+    }
+    if broken.len() > 1 {
+        let names = broken
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!("{} media tools missing or broken ({names}).", broken.len());
+    }
+    if outdated.len() == 1 {
+        return format!(
+            "{} is below the minimum required version.",
+            outdated[0].name
+        );
+    }
+    if outdated.len() > 1 {
+        let names = outdated
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!("{names} are below the minimum required version.");
+    }
+    if updates.len() == 1 {
+        let d = updates[0];
+        let base = match (&d.version, &d.latest_version) {
+            (Some(cur), Some(lat)) => format!("{} update available: {cur} → {lat}", d.name),
+            _ => format!("{} update available", d.name),
+        };
+        return if offline {
+            format!("{base} (some checks unavailable).")
+        } else {
+            format!("{base}.")
+        };
+    }
+    if updates.len() > 1 {
+        let names = updates
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return if offline {
+            format!(
+                "{} media tools need an update ({names}; some checks unavailable).",
+                updates.len()
+            )
+        } else {
+            format!("{} media tools need an update ({names}).", updates.len())
+        };
+    }
+    if offline {
+        return "Unable to check updates; using existing working tools.".to_string();
+    }
+    if remote_checked {
+        "All media tools are installed and up to date.".to_string()
+    } else {
+        "All media tools are ready.".to_string()
     }
 }
 
@@ -852,6 +1008,159 @@ mod tests {
         assert_eq!(
             std::fs::read(rollback.join("tool.exe.bak")).unwrap(),
             b"old-binary"
+        );
+    }
+
+    fn make_dep(id: &str, name: &str, version: Option<&str>, working: bool) -> DependencyStatus {
+        DependencyStatus {
+            id: id.into(),
+            name: name.into(),
+            installed: working,
+            working,
+            source: if working { "system" } else { "missing" }.into(),
+            path: working.then(|| format!("C:\\tools\\{id}.exe")),
+            version: version.map(str::to_string),
+            latest_version: None,
+            update_available: false,
+            outdated: false,
+            status_text: if working { "Ready" } else { "Missing" }.into(),
+            detail: String::new(),
+            checked_at: None,
+            release_url: None,
+            asset_url: None,
+            checksum_url: None,
+        }
+    }
+
+    fn make_release(latest: Option<&str>, asset: Option<&str>) -> CachedReleaseInfo {
+        CachedReleaseInfo {
+            latest_version: latest.map(str::to_string),
+            asset_url: asset.map(str::to_string),
+            checksum_url: None,
+            release_url: None,
+            etag: None,
+            last_modified: None,
+            checked_at: utc_now_iso(),
+        }
+    }
+
+    #[test]
+    fn evaluates_equal_older_newer_missing_asset_and_outdated_rules() {
+        // Equal versions => no update
+        let mut ytdlp = make_dep("yt-dlp", "yt-dlp", Some("2026.12.12"), true);
+        apply_release_info(
+            &mut ytdlp,
+            &make_release(Some("2026.12.12"), Some("https://example/yt-dlp.exe")),
+            None,
+        );
+        assert!(!ytdlp.update_available);
+        assert_eq!(ytdlp.status_text, "Ready");
+
+        // Installed newer than latest => no update
+        let mut newer = make_dep("yt-dlp", "yt-dlp", Some("2026.12.22.232701"), true);
+        apply_release_info(
+            &mut newer,
+            &make_release(Some("2026.12.12"), Some("https://example/yt-dlp.exe")),
+            None,
+        );
+        assert!(!newer.update_available);
+        assert_eq!(newer.status_text, "Ready");
+
+        // Installed older with valid Windows asset => update available
+        let mut deno = make_dep("deno", "Deno", Some("2.9.4"), true);
+        apply_release_info(
+            &mut deno,
+            &make_release(Some("2.9.10"), Some("https://example/deno.zip")),
+            Some(MIN_DENO_VERSION),
+        );
+        assert!(deno.update_available);
+        assert!(!deno.outdated);
+        assert_eq!(deno.status_text, "Update available (2.9.10)");
+        assert_eq!(
+            build_dependency_summary(&[ytdlp.clone(), deno.clone()], true, false),
+            "Deno update available: 2.9.4 → 2.9.10."
+        );
+
+        // Installed older WITHOUT Windows asset => must NOT advertise installable update
+        let mut no_asset = make_dep("deno", "Deno", Some("2.9.4"), true);
+        apply_release_info(
+            &mut no_asset,
+            &make_release(Some("2.9.10"), None),
+            Some(MIN_DENO_VERSION),
+        );
+        assert!(!no_asset.update_available);
+        assert_eq!(no_asset.status_text, "Ready");
+
+        // Missing or unparseable latest version => no update
+        let mut bad_latest = make_dep("ffmpeg", "FFmpeg", Some("8.0"), true);
+        apply_release_info(
+            &mut bad_latest,
+            &make_release(Some("latest"), Some("https://example/ffmpeg.zip")),
+            None,
+        );
+        assert!(!bad_latest.update_available);
+        assert!(bad_latest.latest_version.is_none());
+
+        // Below minimum required version => outdated
+        let mut old_deno = make_dep("deno", "Deno", Some("1.46.0"), true);
+        apply_release_info(
+            &mut old_deno,
+            &make_release(Some("2.9.10"), Some("https://example/deno.zip")),
+            Some(MIN_DENO_VERSION),
+        );
+        assert!(old_deno.outdated);
+        assert!(old_deno.update_available);
+        assert_eq!(
+            build_dependency_summary(&[ytdlp.clone(), old_deno], true, false),
+            "Deno is below the minimum required version."
+        );
+
+        // Offline with working tools => honest offline wording
+        let mut offline_dep = make_dep("yt-dlp", "yt-dlp", Some("2026.12.12"), true);
+        apply_remote_check_failure(&mut offline_dep, "timeout");
+        assert!(!offline_dep.update_available);
+        assert_eq!(offline_dep.status_text, "Ready (offline)");
+        assert_eq!(
+            build_dependency_summary(&[offline_dep], true, true),
+            "Unable to check updates; using existing working tools."
+        );
+
+        // Missing executable stays missing, never counted as an update
+        let mut missing = make_dep("ffmpeg", "FFmpeg", None, false);
+        apply_release_info(
+            &mut missing,
+            &make_release(Some("8.0"), Some("https://example/ffmpeg.zip")),
+            None,
+        );
+        assert!(!missing.update_available);
+        assert_eq!(missing.status_text, "Missing");
+        assert_eq!(
+            build_dependency_summary(&[ytdlp, missing], true, false),
+            "FFmpeg is missing."
+        );
+
+        // Nightly 4-part CalVer regex captures full build suffix
+        let cap = VER_NUM_RE
+            .captures("2026.12.22.232701")
+            .map(|c| c.get(1).unwrap().as_str());
+        assert_eq!(cap, Some("2026.12.22.232701"));
+    }
+
+    #[test]
+    fn stale_timestamp_and_channel_cache_isolation() {
+        assert!(is_timestamp_stale("not-a-timestamp", 12));
+        // Future clock-skew timestamp must be treated as stale
+        let future = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+        assert!(is_timestamp_stale(&future, 12));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open(Some(tmp.path().join("test.db"))).unwrap();
+        let stable = make_release(Some("2026.12.12"), Some("https://example/yt-dlp.exe"));
+        db.save_dep_cache("yt-dlp", "stable", &stable);
+        assert!(db.get_dep_cache("yt-dlp", "stable").is_some());
+        assert!(
+            db.get_dep_cache("yt-dlp", "nightly").is_none(),
+            "Switching channels must not reuse another channel's cached release"
         );
     }
 }

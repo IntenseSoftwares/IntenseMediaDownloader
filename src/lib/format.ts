@@ -1,4 +1,4 @@
-import type { TrackJob } from './types';
+import type { DependencyReport, TrackJob } from './types';
 
 export function formatDuration(seconds: number | null | undefined): string {
   if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '--:--';
@@ -91,4 +91,57 @@ export function formatTimeShort(iso: string): string {
   } catch {
     return iso;
   }
+}
+
+/**
+ * Returns true only when `candidate` is a valid stable X.Y.Z SemVer strictly greater than `current`.
+ * Rejects prereleases, equal versions, older versions, and invalid tags like "latest".
+ */
+export function isNewerStableSemver(
+  candidate: string | null | undefined,
+  current: string | null | undefined,
+): boolean {
+  if (!candidate || !current) return false;
+  const parse = (raw: string): [number, number, number] | null => {
+    const clean = raw.trim().replace(/^[vV]/, '');
+    if (!/^\d+\.\d+\.\d+$/.test(clean)) return null;
+    const [a, b, c] = clean.split('.').map(Number);
+    if (![a, b, c].every(Number.isFinite)) return null;
+    return [a, b, c];
+  };
+  const cand = parse(candidate);
+  const cur = parse(current);
+  if (!cand || !cur) return false;
+  for (let i = 0; i < 3; i++) {
+    if (cand[i] !== cur[i]) return cand[i] > cur[i];
+  }
+  return false;
+}
+
+/**
+ * Derives the concise sidebar dependency label directly from the same authoritative
+ * `DependencyReport` rendered in Settings so the two surfaces never disagree.
+ */
+export function formatDepSidebarLabel(report: DependencyReport | null): string {
+  if (!report) return 'Checking tools…';
+  const broken = report.dependencies.filter((d) => !d.working);
+  if (broken.length === 1) {
+    return `${broken[0].name} ${broken[0].installed ? 'broken' : 'missing'}`;
+  }
+  if (broken.length > 1) return `${broken.length} tools missing`;
+
+  const outdated = report.dependencies.filter((d) => d.working && d.outdated);
+  if (outdated.length === 1) return `${outdated[0].name} outdated`;
+  if (outdated.length > 1) return `${outdated.length} tools outdated`;
+
+  const updates = report.dependencies.filter((d) => d.working && d.update_available);
+  if (updates.length === 1) {
+    const d = updates[0];
+    if (d.version && d.latest_version) return `${d.name}: ${d.version} → ${d.latest_version}`;
+    return `${d.name} update available`;
+  }
+  if (updates.length > 1) return `${updates.length} tool updates`;
+
+  if (report.offline) return 'Update check failed';
+  return report.summary.toLowerCase().includes('up to date') ? 'Tools up to date' : 'Tools ready';
 }

@@ -55,7 +55,9 @@ use crate::paths::{
 };
 use crate::pipeline::PipelineService;
 use crate::settings::{AppSettings, SettingsManager};
-use crate::updater::{is_pubkey_configured, AppUpdaterState, UNCONFIGURED_PUBKEY_MARKER};
+use crate::updater::{
+    is_pubkey_configured, is_valid_app_update, AppUpdaterState, UNCONFIGURED_PUBKEY_MARKER,
+};
 use crate::url_parser::parse_multiple_inputs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -867,7 +869,7 @@ async fn check_app_update(
     };
 
     let final_status = match result {
-        Ok(Some(update)) => {
+        Ok(Some(update)) if is_valid_app_update(&update.version, APP_VERSION) => {
             state.logs.info(
                 "updater",
                 format!("Update available: v{}", update.version),
@@ -878,6 +880,7 @@ async fn check_app_update(
                 .updater
                 .set_state(|u| {
                     u.state = AppUpdateState::UpdateAvailable;
+                    u.current_version = APP_VERSION.to_string();
                     u.available_version = Some(update.version.clone());
                     u.release_notes = update.body.clone();
                     u.release_date = update.date.map(|d| d.to_string());
@@ -886,11 +889,12 @@ async fn check_app_update(
                 })
                 .await
         }
-        Ok(None) => {
+        Ok(Some(_)) | Ok(None) => {
             state
                 .updater
                 .set_state(|u| {
                     u.state = AppUpdateState::NoUpdate;
+                    u.current_version = APP_VERSION.to_string();
                     u.available_version = None;
                     u.release_notes = None;
                     u.release_date = None;
@@ -907,6 +911,9 @@ async fn check_app_update(
                 .updater
                 .set_state(|u| {
                     u.state = AppUpdateState::Failed;
+                    u.available_version = None;
+                    u.release_notes = None;
+                    u.release_date = None;
                     u.last_checked_at = Some(utc_now_iso());
                     u.error_message = Some(err);
                 })
@@ -1011,13 +1018,17 @@ async fn install_app_update(
         }
     };
 
-    let Some(update) = update_opt else {
+    let Some(update) = update_opt.filter(|u| is_valid_app_update(&u.version, APP_VERSION)) else {
         let st = state
             .updater
             .set_state(|u| {
                 u.state = AppUpdateState::NoUpdate;
+                u.current_version = APP_VERSION.to_string();
                 u.available_version = None;
+                u.release_notes = None;
+                u.release_date = None;
                 u.last_checked_at = Some(utc_now_iso());
+                u.error_message = None;
             })
             .await;
         emit_status(&st);

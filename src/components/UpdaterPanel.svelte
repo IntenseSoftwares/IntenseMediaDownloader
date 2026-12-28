@@ -2,7 +2,7 @@
   import { relaunch } from '@tauri-apps/plugin-process';
   import Icon from './Icon.svelte';
   import { api } from '../lib/api';
-  import { formatBytes, formatTimeShort } from '../lib/format';
+  import { formatBytes, formatTimeShort, isNewerStableSemver } from '../lib/format';
   import type { AppUpdateStatus } from '../lib/types';
 
   interface Props {
@@ -20,6 +20,11 @@
       status?.state === 'downloading' ||
       status?.state === 'verifying' ||
       status?.state === 'installing',
+  );
+
+  let hasValidNewerUpdate = $derived(
+    status?.state === 'update_available' &&
+      isNewerStableSemver(status.available_version, status.current_version),
   );
 
   async function checkNow() {
@@ -71,7 +76,7 @@
         <button class="btn btn-danger btn-sm" onclick={cancelDownload}>Cancel</button>
       {:else if status?.state === 'restart_required'}
         <button class="btn btn-primary btn-sm" onclick={restartApp}>Restart Now</button>
-      {:else if status?.state === 'update_available'}
+      {:else if hasValidNewerUpdate && status}
         <button class="btn btn-ghost btn-sm" onclick={() => status?.available_version && onDismissVersion(status.available_version)}>
           Skip v{status.available_version}
         </button>
@@ -90,7 +95,7 @@
     <div class="muted">Click "Check for Updates" to check GitHub Releases for a newer signed version.</div>
   {:else if status.state === 'checking'}
     <div class="notice notice-info">Checking GitHub Releases for updates…</div>
-  {:else if status.state === 'no_update'}
+  {:else if status.state === 'no_update' || (status.state === 'update_available' && !hasValidNewerUpdate)}
     <div class="notice notice-ok">
       <Icon name="check" size={14} />
       <div>
@@ -98,7 +103,7 @@
         {#if status.last_checked_at}<span class="muted"> Checked {formatTimeShort(status.last_checked_at)}.</span>{/if}
       </div>
     </div>
-  {:else if status.state === 'update_available'}
+  {:else if hasValidNewerUpdate}
     <div class="notice notice-info" style="flex-direction: column; align-items: stretch; gap: 6px;">
       <div class="row" style="justify-content: space-between;">
         <strong>Update available: v{status.available_version}</strong>

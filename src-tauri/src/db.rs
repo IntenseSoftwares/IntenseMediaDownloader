@@ -2428,7 +2428,8 @@ pub fn is_timestamp_stale(iso_ts: &str, ttl_hours: u64) -> bool {
     let Ok(dt) = DateTime::parse_from_rfc3339(iso_ts) else {
         return true;
     };
-    Utc::now() - dt.with_timezone(&Utc) > Duration::hours(ttl_hours as i64)
+    let age = Utc::now() - dt.with_timezone(&Utc);
+    age < Duration::zero() || age > Duration::hours(ttl_hours as i64)
 }
 
 fn copy_missing_files(src_dir: &Path, dst_dir: &Path) -> u32 {

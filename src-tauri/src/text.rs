@@ -293,27 +293,141 @@ pub fn split_artist_title(raw_title: &str, fallback_artist: &str) -> (String, St
     (clean_fallback, stripped)
 }
 
-/// Compare version strings supporting both SemVer (e.g. `2.9.4`) and CalVer (e.g. `2026.12.12`).
-pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
-    let extract = |s: &str| -> Vec<u64> {
-        s.trim_start_matches(['v', 'V'])
-            .split(|c: char| !c.is_ascii_digit())
-            .filter(|p| !p.is_empty())
-            .filter_map(|p| p.parse::<u64>().ok())
-            .take(4)
-            .collect()
-    };
-    let va = extract(a);
-    let vb = extract(b);
-    let max_len = va.len().max(vb.len());
-    for i in 0..max_len {
-        let xa = va.get(i).copied().unwrap_or(0);
-        let xb = vb.get(i).copied().unwrap_or(0);
-        if xa != xb {
-            return xa.cmp(&xb);
-        }
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreIdent {
+    Numeric(u64),
+    Alpha(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedVersion {
+    core: Vec<u64>,
+    prerelease: Option<Vec<PreIdent>>,
+}
+
+fn parse_version(raw: &str) -> Option<ParsedVersion> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty() {
+        return None;
     }
-    std::cmp::Ordering::Equal
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let (core_str, pre_str) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
+    };
+    if core_str.is_empty() {
+        return None;
+    }
+    let mut core = Vec::new();
+    for part in core_str.split('.') {
+        if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        core.push(part.parse::<u64>().ok()?);
+    }
+    if core.len() < 2 || core.len() > 4 {
+        return None;
+    }
+    let prerelease = match pre_str {
+        Some(p) if !p.is_empty() => {
+            let mut idents = Vec::new();
+            for seg in p.split('.') {
+                if seg.is_empty()
+                    || !seg
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                {
+                    return None;
+                }
+                if seg.chars().all(|c| c.is_ascii_digit()) {
+                    idents.push(PreIdent::Numeric(seg.parse::<u64>().ok()?));
+                } else {
+                    idents.push(PreIdent::Alpha(seg.to_ascii_lowercase()));
+                }
+            }
+            Some(idents)
+        }
+        Some(_) => return None,
+        None => None,
+    };
+    Some(ParsedVersion { core, prerelease })
+}
+
+/// Returns `true` when `s` is a valid numeric version (SemVer or CalVer, optional prerelease).
+/// Rejects tags like `"latest"`, `"nightly"`, empty strings, or unparseable text.
+pub fn is_valid_version(s: &str) -> bool {
+    parse_version(s).is_some()
+}
+
+/// Strictly parses a stable `X.Y.Z` semantic version (rejecting prereleases and invalid strings).
+pub fn parse_stable_semver(s: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = s.trim().trim_start_matches(['v', 'V']);
+    if trimmed.contains('-') || trimmed.contains('+') {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    if !parts
+        .iter()
+        .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some((
+        parts[0].parse().ok()?,
+        parts[1].parse().ok()?,
+        parts[2].parse().ok()?,
+    ))
+}
+
+/// Returns `true` only when `candidate` is a valid stable SemVer strictly greater than `current`.
+pub fn is_newer_stable_version(candidate: &str, current: &str) -> bool {
+    match (parse_stable_semver(candidate), parse_stable_semver(current)) {
+        (Some(cand), Some(cur)) => cand > cur,
+        _ => false,
+    }
+}
+
+/// Compare version strings supporting both SemVer (e.g. `2.9.4`, `2.10.0-rc.1`) and
+/// CalVer (e.g. `2026.12.12`, `2026.12.22.232701`).
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    match (parse_version(a), parse_version(b)) {
+        (Some(pa), Some(pb)) => {
+            let max_len = pa.core.len().max(pb.core.len());
+            for i in 0..max_len {
+                let xa = pa.core.get(i).copied().unwrap_or(0);
+                let xb = pb.core.get(i).copied().unwrap_or(0);
+                if xa != xb {
+                    return xa.cmp(&xb);
+                }
+            }
+            match (&pa.prerelease, &pb.prerelease) {
+                (None, None) => std::cmp::Ordering::Equal,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(la), Some(lb)) => {
+                    let min_len = la.len().min(lb.len());
+                    for i in 0..min_len {
+                        let ord = match (&la[i], &lb[i]) {
+                            (PreIdent::Numeric(x), PreIdent::Numeric(y)) => x.cmp(y),
+                            (PreIdent::Numeric(_), PreIdent::Alpha(_)) => std::cmp::Ordering::Less,
+                            (PreIdent::Alpha(_), PreIdent::Numeric(_)) => {
+                                std::cmp::Ordering::Greater
+                            }
+                            (PreIdent::Alpha(x), PreIdent::Alpha(y)) => x.cmp(y),
+                        };
+                        if ord != std::cmp::Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                    la.len().cmp(&lb.len())
+                }
+            }
+        }
+        _ => std::cmp::Ordering::Equal,
+    }
 }
 
 #[cfg(test)]
@@ -359,6 +473,18 @@ mod tests {
             std::cmp::Ordering::Greater
         );
         assert_eq!(
+            compare_versions("2026.12.22.232701", "2026.12.22"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("2026.12.22.232701", "2026.12.22.232701"),
+            std::cmp::Ordering::Equal
+        );
+        assert_eq!(
+            compare_versions("2.9.4", "2.9.10"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
             compare_versions("v2.9.4", "2.10.0"),
             std::cmp::Ordering::Less
         );
@@ -366,6 +492,27 @@ mod tests {
             compare_versions("2.9.4", "2.9.4"),
             std::cmp::Ordering::Equal
         );
+        assert_eq!(
+            compare_versions("2.10.0-rc.1", "2.10.0"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_versions("2.10.0", "2.10.0-rc.1"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("latest", "2.9.10"),
+            std::cmp::Ordering::Equal
+        );
+        assert!(!is_valid_version("latest"));
+        assert!(!is_valid_version("nightly"));
+        assert!(is_valid_version("2026.12.22.232701"));
+        assert!(is_valid_version("v2.9.10"));
+        assert!(is_newer_stable_version("2.2.0", "2.1.0"));
+        assert!(!is_newer_stable_version("2.1.0", "2.1.0"));
+        assert!(!is_newer_stable_version("2.0.9", "2.1.0"));
+        assert!(!is_newer_stable_version("2.2.0-rc.1", "2.1.0"));
+        assert!(!is_newer_stable_version("invalid", "2.1.0"));
     }
 
     #[test]

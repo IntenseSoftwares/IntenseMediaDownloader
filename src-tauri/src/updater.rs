@@ -5,6 +5,7 @@
 
 use crate::constants::APP_VERSION;
 use crate::models::{AppUpdateState, AppUpdateStatus};
+use crate::text::is_newer_stable_version;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -15,6 +16,11 @@ pub const UNCONFIGURED_PUBKEY_MARKER: &str = "REPLACE_WITH_TAURI_UPDATER_PUBLIC_
 pub fn is_pubkey_configured(pubkey: &str) -> bool {
     let trimmed = pubkey.trim();
     !trimmed.is_empty() && !trimmed.contains(UNCONFIGURED_PUBKEY_MARKER)
+}
+
+/// Returns `true` only when `available_version` is a valid stable SemVer strictly newer than `current_version`.
+pub fn is_valid_app_update(available_version: &str, current_version: &str) -> bool {
+    is_newer_stable_version(available_version, current_version)
 }
 
 #[derive(Clone)]
@@ -111,6 +117,17 @@ mod tests {
         assert!(is_pubkey_configured(
             "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkK"
         ));
+    }
+
+    #[test]
+    fn validates_app_update_version_strictly() {
+        assert!(is_valid_app_update("2.1.1", "2.1.0"));
+        assert!(is_valid_app_update("v2.2.0", "2.1.0"));
+        assert!(!is_valid_app_update("2.1.0", "2.1.0"));
+        assert!(!is_valid_app_update("2.0.9", "2.1.0"));
+        assert!(!is_valid_app_update("2.2.0-beta.1", "2.1.0"));
+        assert!(!is_valid_app_update("latest", "2.1.0"));
+        assert!(!is_valid_app_update("", "2.1.0"));
     }
 
     #[tokio::test]

@@ -28,7 +28,7 @@
     onSessionUpdated,
     onUpdaterStatus,
   } from './lib/api';
-  import { jobOverallStatus } from './lib/format';
+  import { formatDepSidebarLabel, isNewerStableSemver, jobOverallStatus } from './lib/format';
   import { createEmptyBatchSnapshot, resolveWindowTitle } from './lib/windowTitle';
   import type {
     AppInfo,
@@ -197,6 +197,7 @@
   }
 
   async function saveSettings(next: AppSettings) {
+    const prev = settings;
     const saved = await api.saveSettings(next);
     settings = saved;
     if (!saved.clipboard_watch_enabled || !saved.clipboard_consent_granted) {
@@ -205,6 +206,16 @@
     }
     applyTheme(saved.theme, saved.accent);
     statusText = 'Settings saved';
+    const depsConfigChanged =
+      !!prev &&
+      (prev.ytdlp_channel !== saved.ytdlp_channel ||
+        prev.ytdlp_path !== saved.ytdlp_path ||
+        prev.deno_path !== saved.deno_path ||
+        prev.ffmpeg_dir !== saved.ffmpeg_dir ||
+        prev.allow_intense_repo_ffmpeg_fallback !== saved.allow_intense_repo_ffmpeg_fallback);
+    if (depsConfigChanged) {
+      checkDeps(true).catch(() => {});
+    }
   }
 
   async function enableClipboardMonitoringFromConsent() {
@@ -327,12 +338,15 @@
     if (!depReport) return 'warn';
     if (depReport.dependencies.some((d) => !d.working)) return 'err';
     if (depReport.dependencies.some((d) => d.update_available || d.outdated)) return 'warn';
+    if (depReport.offline) return 'warn';
     return 'ok';
   });
 
+  let depSidebarLabel = $derived(formatDepSidebarLabel(depReport));
+
   let updateAvailableNotDismissed = $derived(
     updateStatus?.state === 'update_available' &&
-      updateStatus.available_version &&
+      isNewerStableSemver(updateStatus.available_version, updateStatus.current_version) &&
       updateStatus.available_version !== settings?.dismissed_update_version,
   );
 
@@ -535,10 +549,10 @@
           <span>Update v{updateStatus?.available_version}</span>
         </button>
       {/if}
-      <button class="dep-summary-btn" onclick={() => openSettingsSection('dependencies')}>
+      <button class="dep-summary-btn" title={depReport?.summary || 'Checking media tools…'} onclick={() => openSettingsSection('dependencies')}>
         <span class="dot {depDotClass}"></span>
         <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-          {depReport ? (depDotClass === 'ok' ? 'Tools ready' : depReport.summary) : 'Checking tools…'}
+          {depSidebarLabel}
         </span>
       </button>
       <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '2.1.0'}</div>

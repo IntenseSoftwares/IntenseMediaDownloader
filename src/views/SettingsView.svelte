@@ -811,12 +811,18 @@
                     <div class="muted mono" style="font-size: 11px;" title={dep.path || ''}>{dep.path || 'Not found'}</div>
                   </td>
                   <td class="mono">{dep.version || '—'}</td>
-                  <td class="mono muted">{dep.latest_version || '—'}</td>
+                  <td class="mono muted">{dep.latest_version || (dep.id === 'ffmpeg' || dep.id === 'ffprobe' ? 'Latest build' : '—')}</td>
                   <td><span class="badge">{dep.source}</span></td>
                   <td>
-                    <span class="badge {!dep.working ? 'badge-err' : dep.update_available || dep.outdated ? 'badge-warn' : 'badge-ok'}">
+                    <span
+                      class="badge {!dep.working ? 'badge-err' : dep.update_available || dep.outdated || dep.status_text.includes('offline') ? 'badge-warn' : 'badge-ok'}"
+                      title={dep.detail}
+                    >
                       {dep.status_text}
                     </span>
+                    {#if dep.update_available && dep.version && dep.latest_version}
+                      <div class="muted mono" style="font-size: 11px; margin-top: 2px;">{dep.version} → {dep.latest_version}</div>
+                    {/if}
                     {#if depMessages[dep.id]}
                       <div class="muted" style="font-size: 11px; margin-top: 2px;">{depMessages[dep.id]}</div>
                     {/if}
@@ -826,11 +832,11 @@
                   </td>
                   <td>
                     <button
-                      class="btn btn-sm {dep.update_available || !dep.working ? 'btn-primary' : ''}"
+                      class="btn btn-sm {dep.update_available || dep.outdated || !dep.working ? 'btn-primary' : ''}"
                       disabled={installingDep !== null}
                       onclick={() => installDep(dep.id)}
                     >
-                      {installingDep === dep.id ? 'Installing…' : depErrors[dep.id] ? 'Retry' : !dep.working ? 'Install' : dep.update_available ? 'Update' : 'Reinstall'}
+                      {installingDep === dep.id ? 'Installing…' : depErrors[dep.id] ? 'Retry' : !dep.working ? 'Install' : dep.update_available || dep.outdated ? 'Update' : 'Reinstall'}
                     </button>
                   </td>
                 </tr>
