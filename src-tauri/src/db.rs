@@ -1,9 +1,10 @@
 //! Thread-safe SQLite repository with versioned schema migrations and idempotent SpotifYT import.
 
 use crate::models::{
-    compute_session_status, utc_now_iso, CollectionMetadata, CookieProfile, DirectDownloadJob,
-    DirectDownloadStatus, LibraryEntry, LogEvent, MatchCandidate, MetadataFreshness,
-    MigrationReport, SessionManifest, StageStatus, TrackJob,
+    compute_session_status, utc_now_iso, BulkImportDetail, BulkImportItem, BulkImportRecord,
+    BulkItemStatus, CollectionMetadata, CookieProfile, DirectDownloadJob, DirectDownloadStatus,
+    DownloadMode, LibraryEntry, LogEvent, MatchCandidate, MetadataFreshness, MigrationReport,
+    ResourceType, SessionManifest, StageStatus, TrackJob,
 };
 use crate::paths::{
     get_artwork_cache_dir, get_backups_dir, get_cookies_dir, get_db_path, get_legacy_spotifyt_dir,
@@ -166,6 +167,50 @@ CREATE TABLE IF NOT EXISTS direct_downloads (
 CREATE INDEX IF NOT EXISTS idx_direct_downloads_status ON direct_downloads(status);
 "#;
 
+const SCHEMA_V4_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS bulk_imports (
+    import_id TEXT PRIMARY KEY,
+    source_type TEXT NOT NULL,
+    source_label TEXT NOT NULL,
+    chat_title TEXT,
+    media_mode TEXT NOT NULL DEFAULT 'audio',
+    total_found INTEGER NOT NULL DEFAULT 0,
+    supported_count INTEGER NOT NULL DEFAULT 0,
+    unsupported_count INTEGER NOT NULL DEFAULT 0,
+    duplicate_count INTEGER NOT NULL DEFAULT 0,
+    accepted_count INTEGER NOT NULL DEFAULT 0,
+    skipped_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bulk_import_items (
+    item_id TEXT PRIMARY KEY,
+    import_id TEXT NOT NULL,
+    item_order INTEGER NOT NULL,
+    original_url TEXT NOT NULL,
+    canonical_url TEXT,
+    canonical_key TEXT,
+    provider TEXT NOT NULL,
+    resource_type TEXT NOT NULL,
+    display_type TEXT NOT NULL DEFAULT '',
+    title TEXT,
+    artist TEXT,
+    duration_seconds REAL,
+    artwork_url TEXT,
+    status TEXT NOT NULL,
+    duplicate_reason TEXT,
+    message_date TEXT,
+    error_message TEXT,
+    session_id TEXT,
+    job_id TEXT,
+    FOREIGN KEY(import_id) REFERENCES bulk_imports(import_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_bulk_import_items_import ON bulk_import_items(import_id);
+CREATE INDEX IF NOT EXISTS idx_bulk_import_items_key ON bulk_import_items(canonical_key);
+"#;
+
 #[derive(Debug, Clone)]
 pub struct CachedReleaseInfo {
     pub latest_version: Option<String>,
@@ -255,6 +300,23 @@ impl Database {
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at, description) VALUES (3, ?1, ?2)",
                 params![utc_now_iso(), "Dedicated M3U8 and direct downloads storage"],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        let has_v4: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 4)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !has_v4 {
+            conn.execute_batch(SCHEMA_V4_SQL)
+                .map_err(|e| format!("Schema v4 migration failed: {e}"))?;
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (4, ?1, ?2)",
+                params![utc_now_iso(), "Bulk import history and duplicate-tracking index"],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -1744,11 +1806,489 @@ impl Database {
             "sessions": count("sessions"),
             "track_jobs": count("track_jobs"),
             "direct_downloads": count("direct_downloads"),
+            "bulk_imports": count("bulk_imports"),
             "approved_sources": count("approved_sources"),
             "library_entries": count("library_entries"),
             "cookie_profiles": count("cookie_profiles"),
             "activity_logs": count("activity_logs"),
         })
+    }
+
+    // ── Bulk Import History & Duplicate Index ───────────────────────────────
+    /// Build a mode-consistent index of active jobs, completed jobs, and previously imported keys.
+    /// Does not modify any database records.
+    pub fn build_bulk_history_index(
+        &self,
+        mode: DownloadMode,
+    ) -> crate::bulk_import::ExistingHistoryIndex {
+        let mut idx = crate::bulk_import::ExistingHistoryIndex::default();
+        let Ok(conn) = self.conn.lock() else {
+            return idx;
+        };
+
+        // 1. Track jobs: active/in-progress/review jobs and completed jobs (mode-aware for YouTube).
+        if let Ok(mut stmt) = conn
+            .prepare("SELECT track_identity, overall_status, is_complete, job_json FROM track_jobs")
+        {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    let (identity, status, is_complete, json) = row;
+                    let job_opt = serde_json::from_str::<TrackJob>(&json).ok();
+                    let job_mode = job_opt.as_ref().map(|j| j.media_mode).unwrap_or(mode);
+                    let mode_matches = job_mode == mode || identity.starts_with("spotify:");
+                    if !mode_matches {
+                        continue;
+                    }
+                    let is_active = is_complete == 0
+                        && matches!(
+                            status.as_str(),
+                            "pending"
+                                | "ready"
+                                | "running"
+                                | "paused"
+                                | "needs_review"
+                                | "needs_authorization"
+                        );
+                    let is_done =
+                        is_complete != 0 || matches!(status.as_str(), "completed" | "skipped");
+                    if !is_active && !is_done {
+                        continue;
+                    }
+                    let target_set = if is_active {
+                        &mut idx.active_keys
+                    } else {
+                        &mut idx.completed_keys
+                    };
+                    if !identity.is_empty() {
+                        target_set.insert(identity);
+                    }
+                    if let Some(job) = job_opt {
+                        if let Some(ref src_url) = job.track.source_url {
+                            if let Some(ck) =
+                                crate::bulk_import::canonical_dedup_key(src_url, job.media_mode)
+                            {
+                                target_set.insert(ck);
+                            }
+                        }
+                        if let Some(yt_id) = job.track.source_ids.get("youtube") {
+                            target_set.insert(format!("youtube:video:{yt_id}"));
+                        }
+                        if let Some(sp_id) = job.track.source_ids.get("spotify") {
+                            target_set.insert(format!("spotify:track:{sp_id}"));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Active collection sessions (playlists/channels still running/pending/awaiting_review).
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT source_url, status, manifest_json FROM sessions WHERE status IN ('running', 'pending', 'preparing', 'awaiting_review', 'paused')",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    if let (Some(src_url), Ok(manifest)) =
+                        (row.0, serde_json::from_str::<SessionManifest>(&row.2))
+                    {
+                        if manifest.media_mode == mode {
+                            if let Some(ck) =
+                                crate::bulk_import::canonical_dedup_key(&src_url, manifest.media_mode)
+                            {
+                                idx.active_keys.insert(ck);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Previously imported canonical keys (same media mode, accepted/queued/completed items).
+        let mode_str = match mode {
+            DownloadMode::Audio => "audio",
+            DownloadMode::Video => "video",
+        };
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT bi.canonical_key
+             FROM bulk_import_items bi
+             INNER JOIN bulk_imports b ON b.import_id = bi.import_id
+             WHERE b.media_mode = ?1
+               AND bi.canonical_key IS NOT NULL
+               AND bi.status IN ('queued', 'completed', 'needs_review', 'needs_authorization', 'failed')",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![mode_str], |r| r.get::<_, String>(0)) {
+                for key in rows.flatten() {
+                    idx.imported_keys.insert(key);
+                }
+            }
+        }
+
+        idx
+    }
+
+    pub fn save_bulk_import_batch(
+        &self,
+        record: &BulkImportRecord,
+        items: &[BulkImportItem],
+    ) -> Result<(), String> {
+        let mode_str = match record.media_mode {
+            DownloadMode::Audio => "audio",
+            DownloadMode::Video => "video",
+        };
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO bulk_imports (
+                import_id, source_type, source_label, chat_title, media_mode,
+                total_found, supported_count, unsupported_count, duplicate_count,
+                accepted_count, skipped_count, created_at, updated_at
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+             ON CONFLICT(import_id) DO UPDATE SET
+                accepted_count=excluded.accepted_count,
+                skipped_count=excluded.skipped_count,
+                updated_at=excluded.updated_at",
+            params![
+                record.import_id,
+                record.source_type,
+                record.source_label,
+                record.chat_title,
+                mode_str,
+                record.total_found as i64,
+                record.supported_count as i64,
+                record.unsupported_count as i64,
+                record.duplicate_count as i64,
+                record.accepted_count as i64,
+                record.skipped_count as i64,
+                record.created_at,
+                record.updated_at,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        tx.execute(
+            "DELETE FROM bulk_import_items WHERE import_id = ?1",
+            params![record.import_id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        for item in items {
+            let rtype_str = serde_json::to_value(&item.resource_type)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "unknown".to_string());
+            let status_str = serde_json::to_value(item.status)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "valid".to_string());
+            tx.execute(
+                "INSERT INTO bulk_import_items (
+                    item_id, import_id, item_order, original_url, canonical_url, canonical_key,
+                    provider, resource_type, display_type, title, artist, duration_seconds,
+                    artwork_url, status, duplicate_reason, message_date, error_message,
+                    session_id, job_id
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+                params![
+                    item.item_id,
+                    record.import_id,
+                    item.item_order as i64,
+                    item.original_url,
+                    item.canonical_url,
+                    item.canonical_key,
+                    item.provider,
+                    rtype_str,
+                    item.display_type,
+                    item.title,
+                    item.artist,
+                    item.duration_seconds,
+                    item.artwork_url,
+                    status_str,
+                    item.duplicate_reason,
+                    item.message_date,
+                    item.error_message,
+                    item.session_id,
+                    item.job_id,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_bulk_imports(&self, limit: usize) -> Vec<BulkImportRecord> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT import_id, source_type, source_label, chat_title, media_mode,
+                    total_found, supported_count, unsupported_count, duplicate_count,
+                    accepted_count, skipped_count, created_at, updated_at
+             FROM bulk_imports
+             ORDER BY updated_at DESC
+             LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        let rows: Vec<BulkImportRecord> = stmt
+            .query_map(params![limit as i64], |r| {
+                let mode_str: String = r.get(4)?;
+                Ok(BulkImportRecord {
+                    import_id: r.get(0)?,
+                    source_type: r.get(1)?,
+                    source_label: r.get(2)?,
+                    chat_title: r.get(3)?,
+                    media_mode: if mode_str == "video" {
+                        DownloadMode::Video
+                    } else {
+                        DownloadMode::Audio
+                    },
+                    total_found: r.get::<_, i64>(5)?.max(0) as usize,
+                    supported_count: r.get::<_, i64>(6)?.max(0) as usize,
+                    unsupported_count: r.get::<_, i64>(7)?.max(0) as usize,
+                    duplicate_count: r.get::<_, i64>(8)?.max(0) as usize,
+                    accepted_count: r.get::<_, i64>(9)?.max(0) as usize,
+                    skipped_count: r.get::<_, i64>(10)?.max(0) as usize,
+                    completed_count: 0,
+                    failed_count: 0,
+                    active_count: 0,
+                    review_count: 0,
+                    created_at: r.get(11)?,
+                    updated_at: r.get(12)?,
+                })
+            })
+            .ok()
+            .map(|iter| iter.flatten().collect())
+            .unwrap_or_default();
+        drop(stmt);
+
+        rows.into_iter()
+            .map(|mut rec| {
+                let items = load_bulk_items_with_live_status(&conn, &rec.import_id, rec.media_mode);
+                recompute_bulk_record_live_counts(&mut rec, &items);
+                rec
+            })
+            .collect()
+    }
+
+    pub fn get_bulk_import_detail(&self, import_id: &str) -> Option<BulkImportDetail> {
+        let conn = self.conn.lock().ok()?;
+        let mut rec = conn
+            .query_row(
+                "SELECT import_id, source_type, source_label, chat_title, media_mode,
+                        total_found, supported_count, unsupported_count, duplicate_count,
+                        accepted_count, skipped_count, created_at, updated_at
+                 FROM bulk_imports
+                 WHERE import_id = ?1",
+                params![import_id],
+                |r| {
+                    let mode_str: String = r.get(4)?;
+                    Ok(BulkImportRecord {
+                        import_id: r.get(0)?,
+                        source_type: r.get(1)?,
+                        source_label: r.get(2)?,
+                        chat_title: r.get(3)?,
+                        media_mode: if mode_str == "video" {
+                            DownloadMode::Video
+                        } else {
+                            DownloadMode::Audio
+                        },
+                        total_found: r.get::<_, i64>(5)?.max(0) as usize,
+                        supported_count: r.get::<_, i64>(6)?.max(0) as usize,
+                        unsupported_count: r.get::<_, i64>(7)?.max(0) as usize,
+                        duplicate_count: r.get::<_, i64>(8)?.max(0) as usize,
+                        accepted_count: r.get::<_, i64>(9)?.max(0) as usize,
+                        skipped_count: r.get::<_, i64>(10)?.max(0) as usize,
+                        completed_count: 0,
+                        failed_count: 0,
+                        active_count: 0,
+                        review_count: 0,
+                        created_at: r.get(11)?,
+                        updated_at: r.get(12)?,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        let items = load_bulk_items_with_live_status(&conn, &rec.import_id, rec.media_mode);
+        recompute_bulk_record_live_counts(&mut rec, &items);
+        Some(BulkImportDetail { record: rec, items })
+    }
+
+    pub fn delete_bulk_imports(&self, import_ids: &[String]) -> Result<usize, String> {
+        if import_ids.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut deleted = 0usize;
+        for id in import_ids {
+            tx.execute(
+                "DELETE FROM bulk_import_items WHERE import_id = ?1",
+                params![id],
+            )
+            .map_err(|e| e.to_string())?;
+            deleted += tx
+                .execute("DELETE FROM bulk_imports WHERE import_id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(deleted)
+    }
+
+    /// Clear import history ONLY — never touches download history, active jobs, library, or media files.
+    pub fn clear_bulk_imports(&self) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM bulk_import_items", [])
+            .map_err(|e| e.to_string())?;
+        let deleted = tx
+            .execute("DELETE FROM bulk_imports", [])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(deleted)
+    }
+}
+
+fn load_bulk_items_with_live_status(
+    conn: &Connection,
+    import_id: &str,
+    mode: DownloadMode,
+) -> Vec<BulkImportItem> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT item_id, item_order, original_url, canonical_url, canonical_key,
+                provider, resource_type, display_type, title, artist, duration_seconds,
+                artwork_url, status, duplicate_reason, message_date, error_message,
+                session_id, job_id
+         FROM bulk_import_items
+         WHERE import_id = ?1
+         ORDER BY item_order ASC",
+    ) else {
+        return Vec::new();
+    };
+    let mut items: Vec<BulkImportItem> = stmt
+        .query_map(params![import_id], |r| {
+            let rtype_str: String = r.get(6)?;
+            let status_str: String = r.get(12)?;
+            let resource_type: ResourceType =
+                serde_json::from_value(serde_json::Value::String(rtype_str)).unwrap_or_default();
+            let status: BulkItemStatus =
+                serde_json::from_value(serde_json::Value::String(status_str)).unwrap_or_default();
+            let display_type: String = r.get(7)?;
+            Ok(BulkImportItem {
+                item_id: r.get(0)?,
+                item_order: r.get::<_, i64>(1)?.max(0) as usize,
+                original_url: r.get(2)?,
+                canonical_url: r.get(3)?,
+                canonical_key: r.get(4)?,
+                provider: r.get(5)?,
+                display_type: if display_type.is_empty() {
+                    crate::bulk_import::bulk_display_type(&resource_type, mode)
+                } else {
+                    display_type
+                },
+                resource_type,
+                title: r.get(8)?,
+                artist: r.get(9)?,
+                duration_seconds: r.get(10)?,
+                artwork_url: r.get(11)?,
+                status,
+                duplicate_reason: r.get(13)?,
+                message_date: r.get(14)?,
+                error_message: r.get(15)?,
+                selected: false,
+                session_id: r.get(16)?,
+                job_id: r.get(17)?,
+            })
+        })
+        .ok()
+        .map(|iter| iter.flatten().collect())
+        .unwrap_or_default();
+    drop(stmt);
+
+    // Reconcile linked jobs / sessions for live completion, failure, and review status.
+    for item in &mut items {
+        if let Some(ref jid) = item.job_id {
+            if let Ok(Some((overall, title, err))) = conn
+                .query_row(
+                    "SELECT overall_status, title, error_message FROM track_jobs WHERE job_id = ?1",
+                    params![jid],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                        ))
+                    },
+                )
+                .optional()
+            {
+                if item.title.as_deref().unwrap_or("").is_empty() && !title.is_empty() {
+                    item.title = Some(title);
+                }
+                item.status = match overall.as_str() {
+                    "completed" | "skipped" => BulkItemStatus::Completed,
+                    "failed" | "cancelled" => {
+                        if err.is_some() {
+                            item.error_message = err;
+                        }
+                        BulkItemStatus::Failed
+                    }
+                    "needs_review" => BulkItemStatus::NeedsReview,
+                    "needs_authorization" => BulkItemStatus::NeedsAuthorization,
+                    "running" | "ready" | "pending" | "paused" => BulkItemStatus::Queued,
+                    _ => item.status,
+                };
+            }
+        } else if let Some(ref sid) = item.session_id {
+            if let Ok(Some(ses_status)) = conn
+                .query_row(
+                    "SELECT status FROM sessions WHERE session_id = ?1",
+                    params![sid],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            {
+                item.status = match ses_status.as_str() {
+                    "completed" => BulkItemStatus::Completed,
+                    "completed_with_errors" | "cancelled" => BulkItemStatus::Failed,
+                    "awaiting_review" => BulkItemStatus::NeedsReview,
+                    "running" | "pending" | "preparing" | "paused" => BulkItemStatus::Queued,
+                    _ => item.status,
+                };
+            }
+        }
+    }
+    items
+}
+
+fn recompute_bulk_record_live_counts(rec: &mut BulkImportRecord, items: &[BulkImportItem]) {
+    rec.completed_count = 0;
+    rec.failed_count = 0;
+    rec.active_count = 0;
+    rec.review_count = 0;
+    for item in items {
+        match item.status {
+            BulkItemStatus::Completed => rec.completed_count += 1,
+            BulkItemStatus::Failed => rec.failed_count += 1,
+            BulkItemStatus::Queued => rec.active_count += 1,
+            BulkItemStatus::NeedsReview | BulkItemStatus::NeedsAuthorization => {
+                rec.review_count += 1
+            }
+            _ => {}
+        }
     }
 }
 

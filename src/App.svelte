@@ -11,6 +11,7 @@
   import CandidateReviewModal from './components/CandidateReviewModal.svelte';
   import ClipboardConsentModal from './components/ClipboardConsentModal.svelte';
   import DashboardView from './views/DashboardView.svelte';
+  import BulkImportView from './views/BulkImportView.svelte';
   import DownloadsView from './views/DownloadsView.svelte';
   import M3u8View from './views/M3u8View.svelte';
   import LibraryView from './views/LibraryView.svelte';
@@ -42,7 +43,7 @@
     TrackJob,
   } from './lib/types';
 
-  type Page = 'dashboard' | 'downloads' | 'm3u8' | 'library' | 'history' | 'failed' | 'settings';
+  type Page = 'dashboard' | 'bulk' | 'downloads' | 'm3u8' | 'library' | 'history' | 'failed' | 'settings';
   interface ToastItem {
     id: number;
     title: string;
@@ -71,8 +72,10 @@
   let clipboardOfferUrl = $state('');
   let lastSeenClip = '';
   let incomingDashboardInput = $state('');
+  let incomingBulkFilePath = $state('');
   let incomingM3u8Url = $state('');
   let isDragOver = $state(false);
+  let dragOverlayLabel = $state('Drop URL or Telegram export file to import');
 
   // Single authoritative window title tracker (reconciled against live jobs & direct downloads)
   let windowFocused = $state(true);
@@ -442,6 +445,23 @@
             appWin.isMinimized().then((m) => (windowMinimized = m)).catch(() => {});
           }),
         );
+        unlisteners.push(
+          await appWin.onDragDropEvent((event) => {
+            if (event.payload.type === 'enter' || event.payload.type === 'over') {
+              isDragOver = true;
+              dragOverlayLabel = 'Drop Telegram export ZIP, HTML, JSON, folder, or text file to import';
+            } else if (event.payload.type === 'leave') {
+              isDragOver = false;
+            } else if (event.payload.type === 'drop') {
+              isDragOver = false;
+              const paths = event.payload.paths;
+              if (paths && paths.length > 0) {
+                incomingBulkFilePath = paths[0];
+                activePage = 'bulk';
+              }
+            }
+          }),
+        );
       } catch {
         // Browser preview fallback
       }
@@ -478,6 +498,9 @@
     <nav class="nav-list" aria-label="Main navigation">
       <button class="nav-item" class:active={activePage === 'dashboard'} onclick={() => (activePage = 'dashboard')}>
         <Icon name="dashboard" /> <span>Dashboard</span>
+      </button>
+      <button class="nav-item" class:active={activePage === 'bulk'} onclick={() => (activePage = 'bulk')}>
+        <Icon name="upload" /> <span>Bulk Import</span>
       </button>
       <button class="nav-item" class:active={activePage === 'downloads'} onclick={() => (activePage = 'downloads')}>
         <Icon name="download" /> <span>Downloads</span>
@@ -518,7 +541,7 @@
           {depReport ? (depDotClass === 'ok' ? 'Tools ready' : depReport.summary) : 'Checking tools…'}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '2.0.0'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '2.1.0'}</div>
     </div>
   </aside>
 
@@ -552,6 +575,15 @@
           recentJobs={jobs}
           incomingInput={incomingDashboardInput}
           onClearIncoming={() => (incomingDashboardInput = '')}
+          onSettingsChange={saveSettings}
+          onQueued={async () => { await refreshAll(); }}
+          onNavigateDownloads={() => (activePage = 'downloads')}
+        />
+      {:else if activePage === 'bulk'}
+        <BulkImportView
+          {settings}
+          incomingFilePath={incomingBulkFilePath}
+          onClearIncomingFile={() => (incomingBulkFilePath = '')}
           onSettingsChange={saveSettings}
           onQueued={async () => { await refreshAll(); }}
           onNavigateDownloads={() => (activePage = 'downloads')}
@@ -632,7 +664,7 @@
 
   {#if isDragOver}
     <div class="drop-overlay">
-      <div class="drop-overlay-box">Drop URL to import into Intense Media Downloader</div>
+      <div class="drop-overlay-box">{dragOverlayLabel}</div>
     </div>
   {/if}
 </div>

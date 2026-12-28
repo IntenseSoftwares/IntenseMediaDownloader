@@ -8,6 +8,7 @@
 *.msi
 *.msix
 *.zip
+!src-tauri/tests/fixtures/*.zip
 latest.json
 
 # ── Node / Vite / Svelte ────────────────────────────────────────────────────

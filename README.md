@@ -1,53 +1,101 @@
 # Intense Media Downloader
 
-**Intense Media Downloader** is a free Windows desktop application by [Intense Softwares](https://intensesoftwares.github.io/IntenseSoftwares/) for downloading Spotify music, YouTube Music songs and releases, YouTube videos, HLS (`.m3u8`) streams, and direct files.
+**Intense Media Downloader** is a free Windows desktop application by [Intense Softwares](https://intensesoftwares.github.io/IntenseSoftwares/) for downloading Spotify music, YouTube Music songs and releases, YouTube videos, Telegram chat export link lists, HLS (`.m3u8`) streams, and direct files.
 
-## What it does
+## Download for Windows
+
+You do **not** need a GitHub account, source code, Rust, Node.js, or Python to use Intense Media Downloader.
+
+- **Recommended — Windows Installer:** [Download Windows Installer (`.exe`)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-setup.exe)
+  - Best for most people. Installs for your Windows user account (no administrator prompt needed), adds a Start Menu shortcut, and supports automatic signed updates inside the app.
+- **Portable Windows Version:** [Download Portable ZIP (`.zip`)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-Portable.zip)
+  - Use this if you do not want a conventional installation. Extract the ZIP to any folder and run `intense-media-downloader.exe`.
+- **Latest Release & Release Notes:** [View Latest Release Page](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest)
+  - Browse versioned downloads, release notes, and `SHA256SUMS.txt` checksums.
+
+> **Note:** Stable direct asset links (`Intense-Media-Downloader-Windows-x64-setup.exe` and `Intense-Media-Downloader-Windows-x64-Portable.zip`) are published starting with `v2.1.0`. If you are viewing this before `v2.1.0` finishes publishing, open the [Latest Release Page](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest) and download the `.exe` installer listed under **Assets**. Never download "Source code (zip)" unless you are a developer.
+
+### Simple Installation Steps
+
+1. Click **Download Windows Installer** above to save the `.exe` file (Windows 10 / 11, 64-bit).
+2. Double-click the downloaded installer and follow the prompts.
+3. Open **Intense Media Downloader** from the Start Menu.
+4. On first launch, check **Settings → Updates & Dependencies** and confirm **yt-dlp**, **Deno**, **FFmpeg**, and **FFprobe** show **Ready** (click **Install** for any missing tool).
+
+### How Updates Work
+
+- **App updates:** Intense Media Downloader checks GitHub Releases using Tauri's signed updater (`latest.json`). Open **Settings → Updates & Dependencies** to download and install new verified releases automatically.
+- **Media tool updates:** `yt-dlp`, `Deno`, `FFmpeg`, and `FFprobe` are updated separately from the same **Updates & Dependencies** panel.
+
+## What's New in v2.1.0 — Bulk Import
+
+The **Bulk Import** view lets you import many Spotify and YouTube links at once, review them before downloading, remove duplicates, and send them into the existing download queue in one batch.
+
+### Import a Telegram Export ZIP
+
+1. In **Telegram Desktop**, open the chat you want to export, click `⋮` → **Export chat history**.
+2. Export messages as **HTML** (or **JSON**). Optionally compress the exported folder into a `.zip` file.
+3. Open **Bulk Import** in Intense Media Downloader.
+4. Stay on the **Import File** tab, then either **drag and drop the `.zip` file** into the window or click **Select Export File**.
+5. The app reads `messages.html` (including multi-page `messages2.html`, etc.) or `result.json` directly in memory—even when inside a subfolder—without extracting the archive or running any scripts.
+
+### Import an Extracted Telegram HTML Folder
+
+1. Open **Bulk Import → Import File**.
+2. Click **Select HTML Folder** and choose the exported `ChatExport_...` directory.
+3. All supported Spotify and YouTube links are extracted locally in original message order with Telegram dates kept for preview.
+
+### Paste Multiple Links or Ordinary Paragraphs
+
+1. Open **Bulk Import → Paste Text / Links**.
+2. Click **Paste** (or paste directly into the box). You can paste:
+   - Lists of URLs separated by newlines, spaces, or commas.
+   - Ordinary paragraphs or copied Telegram messages with links mixed into sentences.
+   - Markdown links such as `[Song](https://music.youtube.com/watch?v=...)`.
+3. Click **Extract Links**. Trailing punctuation like `)`, `]`, `,`, or `.` is removed automatically while keeping underscores and query parameters intact.
+
+### Review, Remove Duplicates, and Queue Everything
+
+1. After extraction, inspect the **Import Preview** table (showing Title, Provider, Type, Source URL, Status, and Message Date). Unsupported website links are listed separately below instead of being silently dropped.
+2. Click **Retry Metadata** if you want to fetch song/playlist titles before queueing.
+3. Choose how to handle duplicates: **Skip duplicates**, **Import only new**, or **Include duplicates**. (Active jobs already running or queued are never duplicated.)
+4. Use **Select All**, **Deselect All**, **Valid Only**, **Remove Selected**, or **Remove Duplicates** to refine your list.
+5. Click **Add Selected** or **Add All Valid** to send everything to the centralized download scheduler, then click **View Downloads** to track progress.
+
+### How Playlists and Channels Are Processed
+
+- Individual Spotify tracks and YouTube / YouTube Music songs or videos are added to a single ordered batch session.
+- Playlists, albums, channels, and channel release links (such as `https://www.youtube.com/@Timecop1983/releases`) automatically expand through the existing collection resolution and folder-icon pipeline while keeping their grouping and track order.
+- One unresolved or approval-required link never blocks the rest of your batch.
+
+### Import History & Privacy
+
+- Past batches are tracked under **Bulk Import → Import History** with date, source type, counts found/accepted/skipped/completed/failed, and an **Open** button to inspect live status without duplicating active jobs.
+- Only link metadata is stored—never complete Telegram conversations. You can click **Clear Import History** independently of your download history and downloaded files.
+- All parsing happens **100% locally**. No Telegram login, bot token, or cloud upload is required.
+
+## Core Features
 
 - **Audio mode:** Resolves Spotify links (zero API keys required) and routes YouTube songs, playlists, and channel releases through YouTube Music to prefer official Art Tracks (`MUSIC_VIDEO_TYPE_ATV`) with square 1:1 album covers.
 - **Video mode:** Routes YouTube links to regular `www.youtube.com`, lists real `yt-dlp` formats/resolutions, and merges streams with FFmpeg.
 - **Channel releases:** Creates the channel folder with its avatar icon and each release folder with its release cover icon **before** audio downloads begin.
 - **M3U8 & Direct:** Streamed HTTP downloads with Range resume and FFmpeg-backed HLS `.m3u8` downloads with variant selection.
 - **Queue & recovery:** Centralized job scheduler with explicit job statuses (`Pending`, `Needs Review`, `Needs Authorization`, `Ready`, `Running`, `Paused`, `Completed`, `Failed`, `Cancelled`, `Skipped`), transactional SQLite persistence, and restart recovery.
-- **Privacy & clipboard:** No telemetry or analytics. Automatic clipboard reading is **off by default**. Use the **Paste** button on the Dashboard or opt into clipboard monitoring through the in-app consent dialog.
-
-## First-time setup
-
-1. Open **Settings → Updates & Dependencies**.
-2. Verify that **yt-dlp**, **Deno**, **FFmpeg**, and **FFprobe** show **Ready**.
-3. If any tool is missing, click **Install** to download and SHA-256-verify it locally.
-
-## Basic usage
-
-- **Spotify / YouTube Music audio:** Select **Audio** on the Dashboard, click **Paste** (or enter links / import `.csv`, `.json`, `.m3u`, `.m3u8`), click **Preview**, then **Add to Queue**.
-- **YouTube videos:** Select **Video**, paste a regular YouTube link, click **Preview** to pick a resolution (or keep Auto), then **Add to Queue**.
-- **Channel releases:** In **Audio** mode, paste a channel Releases link such as `https://www.youtube.com/@Timecop1983/releases`, click **Preview**, pick the releases you want, and click **Add to Queue**.
-- **Reviewing held tracks:** If no official Art Track is found for an audio track, it is marked **Needs Review** (never silently replaced with an ordinary video). Open **Failed → Review**, pick a source, confirm permission if needed, and click **Approve & Queue**. Approved items move to **Ready** and wake the scheduler immediately.
-- **Direct / HLS downloads:** Open **M3U8 & Direct**, paste or click **Paste**, click **Inspect URL**, choose a variant if HLS, and click **Download**.
+- **Privacy & clipboard:** No telemetry or analytics. Automatic clipboard reading is **off by default**. Use the **Paste** button or opt into clipboard monitoring through the in-app consent dialog.
 
 ## Managing queue, history, and failures
 
-- Removing entries from **Downloads**, **History**, or **Failed** only removes database records. Your downloaded files on disk are **never deleted** unless you explicitly choose **Delete File from Disk…** inside a job's **Info** dialog.
+- Removing entries from **Downloads**, **History**, **Failed**, or **Import History** only removes database records. Your downloaded files on disk are **never deleted** unless you explicitly choose **Delete File from Disk…** inside a job's **Info** dialog.
 - Active downloads cannot be silently removed while still running.
 
-## Automated Releases & Updates
+## Building from source (Developers)
 
-Every push or merged pull request to `main` automatically triggers GitHub Actions to validate the code, increment the semantic version, compile the Windows x64 Tauri application on GitHub-hosted runners, sign the installer, and publish a new GitHub Release with:
-
-- Windows x64 NSIS installer (`Intense-Media-Downloader-<version>-Windows-x64-setup.exe`)
-- Portable Windows x64 ZIP (`Intense-Media-Downloader-<version>-Windows-x64-Portable.zip`)
-- Signed Tauri updater manifest (`latest.json`) and signature (`.sig`)
-- Release notes and `SHA256SUMS.txt`
-
-Download the latest release from [GitHub Releases](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest), or inspect workflow runs under **Actions → Release Windows**. For the one-time signing key setup required before the first automated release, see [docs/RELEASING.md](docs/RELEASING.md).
-
-## Building from source
-
-See [BUILDING.md](BUILDING.md) for prerequisites and commands. This repository contains clean source code only — all official binaries and release packages are compiled on GitHub Actions runners and published to GitHub Releases rather than committed to the repository.
+Ordinary users do **not** need to build from source. Developers can see [BUILDING.md](BUILDING.md) for prerequisites and build commands. Automated Windows releases are built and signed by GitHub Actions on pushes to `main` (see [docs/RELEASING.md](docs/RELEASING.md)).
 
 ## Documentation
 
 - [User Guide](USER_GUIDE.md)
+- [Installation Guide](INSTALLATION.md)
 - [Settings Reference](SETTINGS.md)
 - [Architecture](ARCHITECTURE.md)
 - [Building from Source](BUILDING.md)

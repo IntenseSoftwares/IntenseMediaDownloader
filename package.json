@@ -1,7 +1,7 @@
 {
   "name": "intense-media-downloader",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Intense Media Downloader by Intense Softwares — unified Spotify and YouTube audio/video desktop downloader",
   "type": "module",
   "scripts": {

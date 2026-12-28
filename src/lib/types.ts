@@ -608,3 +608,104 @@ export interface TagVerificationResult {
   warnings: string[];
   read_tags: Record<string, string>;
 }
+
+// ── Bulk Import (Telegram exports, pasted text, batch URLs) ─────────────────
+export type BulkDuplicateMode = 'skip_duplicates' | 'only_new' | 'include_duplicates';
+
+export type BulkItemStatus =
+  | 'valid'
+  | 'resolving'
+  | 'unsupported'
+  | 'duplicate'
+  | 'queued'
+  | 'skipped'
+  | 'completed'
+  | 'failed'
+  | 'needs_review'
+  | 'needs_authorization';
+
+export interface BulkImportItem {
+  item_id: string;
+  item_order: number;
+  original_url: string;
+  canonical_url: string | null;
+  canonical_key: string | null;
+  provider: string;
+  resource_type: ResourceType;
+  display_type: string;
+  title: string | null;
+  artist: string | null;
+  duration_seconds: number | null;
+  artwork_url: string | null;
+  status: BulkItemStatus;
+  duplicate_reason: string | null;
+  message_date: string | null;
+  error_message: string | null;
+  selected: boolean;
+  session_id: string | null;
+  job_id: string | null;
+}
+
+export interface BulkExtractResult {
+  source_type: string;
+  source_label: string;
+  chat_title: string | null;
+  media_mode: DownloadMode;
+  total_found: number;
+  supported_count: number;
+  valid_count: number;
+  duplicate_count: number;
+  unsupported_count: number;
+  messages_scanned: number;
+  messages_skipped: number;
+  items: BulkImportItem[];
+  warnings: string[];
+}
+
+export interface BulkImportRecord {
+  import_id: string;
+  source_type: string;
+  source_label: string;
+  chat_title: string | null;
+  media_mode: DownloadMode;
+  total_found: number;
+  supported_count: number;
+  unsupported_count: number;
+  duplicate_count: number;
+  accepted_count: number;
+  skipped_count: number;
+  completed_count: number;
+  failed_count: number;
+  active_count: number;
+  review_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BulkImportDetail {
+  record: BulkImportRecord;
+  items: BulkImportItem[];
+}
+
+export interface BulkQueueRequest {
+  import_id: string | null;
+  source_type: string;
+  source_label: string;
+  chat_title: string | null;
+  media_mode: DownloadMode;
+  duplicate_mode: BulkDuplicateMode;
+  items: BulkImportItem[];
+}
+
+export interface BulkQueueResult {
+  import_record: BulkImportRecord;
+  batch_session_id: string | null;
+  collection_session_ids: string[];
+  queued_items: number;
+  queued_jobs: number;
+  skipped_duplicates: number;
+  skipped_active: number;
+  failed_items: number;
+  items: BulkImportItem[];
+  warnings: string[];
+}

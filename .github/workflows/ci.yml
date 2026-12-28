@@ -88,6 +88,10 @@ jobs:
         working-directory: src-tauri
         run: cargo test --test scheduler_lifecycle
 
+      - name: Run bulk import integration tests
+        working-directory: src-tauri
+        run: cargo test --test bulk_import_integration
+
       - name: Run CI-safe media and storage integration tests
         working-directory: src-tauri
         run: cargo test --test integration_media -- --skip validates_dependency_binary_detection_on_windows

@@ -30,12 +30,17 @@ const CORE_VERSION_FILES = [
   'src-tauri/src/constants.rs',
 ];
 
+export const STABLE_INSTALLER_ALIAS = 'Intense-Media-Downloader-Windows-x64-setup.exe';
+export const STABLE_PORTABLE_ALIAS = 'Intense-Media-Downloader-Windows-x64-Portable.zip';
+
 export function assetNamesForVersion(version) {
   const clean = normalizeVersion(version);
   return {
     installer: `Intense-Media-Downloader-${clean}-Windows-x64-setup.exe`,
+    installerLatest: STABLE_INSTALLER_ALIAS,
     signature: `Intense-Media-Downloader-${clean}-Windows-x64-setup.exe.sig`,
     portableZip: `Intense-Media-Downloader-${clean}-Windows-x64-Portable.zip`,
+    portableZipLatest: STABLE_PORTABLE_ALIAS,
     updaterManifest: 'latest.json',
     releaseNotes: `Intense-Media-Downloader-${clean}-Release-Notes.md`,
     checksums: 'SHA256SUMS.txt',

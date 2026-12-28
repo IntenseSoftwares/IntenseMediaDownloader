@@ -1,6 +1,7 @@
 //! Tauri 2 application state, IPC commands, event streaming, updater, direct/HLS downloader, and graceful shutdown.
 
 pub mod artwork;
+pub mod bulk_import;
 pub mod clipboard;
 pub mod constants;
 pub mod cookies;
@@ -39,10 +40,12 @@ use crate::ffmpeg::FFmpegTools;
 use crate::library::MusicLibraryManager;
 use crate::logging::{init_tracing, ActivityBus};
 use crate::models::{
-    utc_now_iso, ActivitySummary, AppUpdateState, AppUpdateStatus, CollectionMetadata,
-    CookieProfile, DependencyReport, DependencyStatus, DirectDownloadJob, DirectInspectResult,
-    DownloadMode, DuplicateGroup, LibraryEntry, LogEvent, MatchCandidate, MigrationReport,
-    ParsedInput, PreviewResult, SessionManifest, TagVerificationResult, TrackJob, TrackMetadata,
+    utc_now_iso, ActivitySummary, AppUpdateState, AppUpdateStatus, BulkExtractResult,
+    BulkImportDetail, BulkImportItem, BulkImportRecord, BulkQueueRequest, BulkQueueResult,
+    CollectionMetadata, CookieProfile, DependencyReport, DependencyStatus, DirectDownloadJob,
+    DirectInspectResult, DownloadMode, DuplicateGroup, LibraryEntry, LogEvent, MatchCandidate,
+    MigrationReport, ParsedInput, PreviewResult, SessionManifest, TagVerificationResult, TrackJob,
+    TrackMetadata,
 };
 use crate::naming::render_track_filename;
 use crate::notifications::{builtin_sound_data_uri, load_custom_sound_data_uri};
@@ -173,6 +176,100 @@ fn preview_filename(template: String, format: String, mode: DownloadMode) -> Str
 #[tauri::command]
 fn classify_inputs(raw_text: String, mode: DownloadMode) -> Vec<ParsedInput> {
     parse_multiple_inputs(&raw_text, mode)
+}
+
+// ── Bulk Import (Telegram exports, pasted text, batch URLs) ─────────────────
+#[tauri::command]
+fn bulk_extract_from_path(
+    state: State<'_, AppState>,
+    path: String,
+    mode: DownloadMode,
+) -> Result<BulkExtractResult, String> {
+    let history = state.db.build_bulk_history_index(mode);
+    let res = crate::bulk_import::extract_from_path(Path::new(path.trim()), mode, &history)?;
+    state.logs.info(
+        "import",
+        format!(
+            "Extracted {} link(s) from '{}' ({} valid, {} duplicate, {} unsupported)",
+            res.total_found,
+            res.source_label,
+            res.valid_count,
+            res.duplicate_count,
+            res.unsupported_count
+        ),
+        "",
+        None,
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+fn bulk_extract_from_text(
+    state: State<'_, AppState>,
+    text: String,
+    mode: DownloadMode,
+    source_label: Option<String>,
+) -> Result<BulkExtractResult, String> {
+    let history = state.db.build_bulk_history_index(mode);
+    let label = source_label
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Pasted text".to_string());
+    let res = crate::bulk_import::extract_from_text(&text, mode, &label, &history)?;
+    state.logs.info(
+        "import",
+        format!(
+            "Extracted {} link(s) from pasted text ({} valid, {} duplicate, {} unsupported)",
+            res.total_found, res.valid_count, res.duplicate_count, res.unsupported_count
+        ),
+        "",
+        None,
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+async fn bulk_resolve_item_metadata(
+    state: State<'_, AppState>,
+    item: BulkImportItem,
+    mode: DownloadMode,
+) -> Result<BulkImportItem, String> {
+    let settings = state.settings.get();
+    Ok(state
+        .pipeline
+        .resolve_bulk_item_metadata(item, mode, &settings)
+        .await)
+}
+
+#[tauri::command]
+async fn bulk_submit_import(
+    state: State<'_, AppState>,
+    request: BulkQueueRequest,
+) -> Result<BulkQueueResult, String> {
+    let settings = state.settings.get();
+    state.pipeline.submit_bulk_import(request, settings).await
+}
+
+#[tauri::command]
+fn bulk_list_imports(state: State<'_, AppState>, limit: Option<usize>) -> Vec<BulkImportRecord> {
+    state.db.list_bulk_imports(limit.unwrap_or(100))
+}
+
+#[tauri::command]
+fn bulk_get_import(state: State<'_, AppState>, import_id: String) -> Option<BulkImportDetail> {
+    state.db.get_bulk_import_detail(&import_id)
+}
+
+#[tauri::command]
+fn bulk_delete_imports(
+    state: State<'_, AppState>,
+    import_ids: Vec<String>,
+) -> Result<usize, String> {
+    state.db.delete_bulk_imports(&import_ids)
+}
+
+#[tauri::command]
+fn bulk_clear_imports(state: State<'_, AppState>) -> Result<usize, String> {
+    state.db.clear_bulk_imports()
 }
 
 #[tauri::command]
@@ -1206,6 +1303,14 @@ pub fn run() {
             write_clipboard_text,
             preview_filename,
             classify_inputs,
+            bulk_extract_from_path,
+            bulk_extract_from_text,
+            bulk_resolve_item_metadata,
+            bulk_submit_import,
+            bulk_list_imports,
+            bulk_get_import,
+            bulk_delete_imports,
+            bulk_clear_imports,
             resolve_preview,
             queue_collection,
             pause_job,

@@ -5,6 +5,12 @@ import type {
   AppInfo,
   AppSettings,
   AppUpdateStatus,
+  BulkExtractResult,
+  BulkImportDetail,
+  BulkImportItem,
+  BulkImportRecord,
+  BulkQueueRequest,
+  BulkQueueResult,
   CollectionMetadata,
   CookieProfile,
   DependencyReport,
@@ -38,6 +44,27 @@ export const api = {
 
   classifyInputs: (rawText: string, mode: DownloadMode) =>
     invoke<ParsedInput[]>('classify_inputs', { rawText, mode }),
+
+  // Bulk Import (Telegram exports, pasted text, batch URLs)
+  bulkExtractFromPath: (path: string, mode: DownloadMode) =>
+    invoke<BulkExtractResult>('bulk_extract_from_path', { path, mode }),
+  bulkExtractFromText: (text: string, mode: DownloadMode, sourceLabel?: string | null) =>
+    invoke<BulkExtractResult>('bulk_extract_from_text', {
+      text,
+      mode,
+      sourceLabel: sourceLabel ?? null,
+    }),
+  bulkResolveItemMetadata: (item: BulkImportItem, mode: DownloadMode) =>
+    invoke<BulkImportItem>('bulk_resolve_item_metadata', { item, mode }),
+  bulkSubmitImport: (request: BulkQueueRequest) =>
+    invoke<BulkQueueResult>('bulk_submit_import', { request }),
+  bulkListImports: (limit = 100) =>
+    invoke<BulkImportRecord[]>('bulk_list_imports', { limit }),
+  bulkGetImport: (importId: string) =>
+    invoke<BulkImportDetail | null>('bulk_get_import', { importId }),
+  bulkDeleteImports: (importIds: string[]) =>
+    invoke<number>('bulk_delete_imports', { importIds }),
+  bulkClearImports: () => invoke<number>('bulk_clear_imports'),
 
   resolvePreview: (
     rawInput: string,
@@ -197,4 +224,8 @@ export function onUpdaterStatus(cb: (status: AppUpdateStatus) => void): Promise<
 
 export function onNotifyEvent(cb: (ev: NotifyEventPayload) => void): Promise<UnlistenFn> {
   return listen<NotifyEventPayload>('notify-event', (ev) => cb(ev.payload));
+}
+
+export function onBulkImportUpdated(cb: (rec: BulkImportRecord) => void): Promise<UnlistenFn> {
+  return listen<BulkImportRecord>('bulk-import-updated', (ev) => cb(ev.payload));
 }

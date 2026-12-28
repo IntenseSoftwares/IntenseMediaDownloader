@@ -25,10 +25,11 @@ use crate::folder_icon::{apply_folder_icon_from_bytes, create_folder_icon};
 use crate::logging::ActivityBus;
 use crate::matcher::CandidateMatcher;
 use crate::models::{
-    utc_now_iso, ActivitySummary, AuthorizationMode, CollectionMetadata, ConflictPolicy,
-    DiscoveredPlaylist, DownloadMode, MatchCandidate, MatchDecision, MetadataFreshness,
-    ParsedInput, PreviewResult, QualityMode, ResourceType, SessionManifest, StageStatus, TrackJob,
-    TrackMetadata,
+    utc_now_iso, ActivitySummary, AuthorizationMode, BulkDuplicateMode, BulkImportItem,
+    BulkImportRecord, BulkItemStatus, BulkQueueRequest, BulkQueueResult, CollectionMetadata,
+    ConflictPolicy, DiscoveredPlaylist, DownloadMode, MatchCandidate, MatchDecision,
+    MetadataFreshness, ParsedInput, PreviewResult, QualityMode, ResourceType, SessionManifest,
+    StageStatus, TrackJob, TrackMetadata,
 };
 use crate::naming::{build_collection_folder, build_output_path};
 use crate::paths::{get_temp_downloads_dir, get_work_dir};
@@ -1412,6 +1413,639 @@ impl PipelineService {
         Ok(manifest)
     }
 
+    /// Resolve display metadata for a single bulk-import preview row without queueing it.
+    pub async fn resolve_bulk_item_metadata(
+        &self,
+        mut item: BulkImportItem,
+        mode: DownloadMode,
+        settings: &AppSettings,
+    ) -> BulkImportItem {
+        let parsed = parse_input(&item.original_url, mode);
+        if !crate::bulk_import::is_supported_parsed_input(&parsed) {
+            item.status = BulkItemStatus::Unsupported;
+            item.error_message = Some(
+                parsed
+                    .error
+                    .unwrap_or_else(|| "Unsupported URL.".to_string()),
+            );
+            item.selected = false;
+            return item;
+        }
+
+        // Fast path for individual YouTube Music songs in Audio mode via InnerTube (no subprocess needed).
+        if mode == DownloadMode::Audio
+            && parsed.resource_type == ResourceType::Track
+            && matches!(parsed.provider.as_str(), "youtube" | "youtube_music")
+            && settings.prefer_youtube_music_audio
+        {
+            if let Some(ref vid) = parsed.video_id {
+                let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
+                if let Ok(ytm) = scraper.inspect_music_track(vid).await {
+                    if !ytm.title.is_empty() {
+                        item.title = Some(ytm.title);
+                        item.artist = ytm.artist.map(|a| clean_topic_author(&a));
+                        item.duration_seconds = ytm.duration_seconds;
+                        item.artwork_url = ytm.artwork_url;
+                        item.error_message = None;
+                        return item;
+                    }
+                }
+            }
+        }
+
+        match self
+            .resolve_preview(&item.original_url, mode, settings, None, false)
+            .await
+        {
+            Ok(preview) => {
+                if let Some(msg) = preview.mode_mismatch_message {
+                    item.error_message = Some(msg);
+                    return item;
+                }
+                let col = preview.collection;
+                item.title = (!col.name.is_empty()).then_some(col.name);
+                item.artist = col.channel_name.or(col.owner).or_else(|| {
+                    col.tracks
+                        .first()
+                        .map(|t| t.display_artists())
+                        .filter(|s| !s.is_empty())
+                });
+                item.duration_seconds = if col.tracks.len() == 1 {
+                    col.tracks[0].duration_seconds
+                } else {
+                    None
+                };
+                item.artwork_url = col.artwork_url.or(col.channel_artwork_url);
+                item.error_message = None;
+                // Update canonical fields if a short spotify.link expanded cleanly.
+                if item.resource_type == ResourceType::Unknown
+                    && col.resource_type != ResourceType::Unknown
+                {
+                    item.resource_type = col.resource_type.clone();
+                    item.display_type =
+                        crate::bulk_import::bulk_display_type(&col.resource_type, mode);
+                    if let Some(ref su) = col.source_url {
+                        item.canonical_url = Some(su.clone());
+                        item.canonical_key = crate::bulk_import::canonical_dedup_key(su, mode);
+                    }
+                }
+            }
+            Err(err) => {
+                item.error_message = Some(err);
+            }
+        }
+        item
+    }
+
+    /// Submit a validated bulk import batch through the existing centralized `JobScheduler`.
+    /// - Never creates a second queue or downloader.
+    /// - Individual tracks are grouped into one ordered batch session preserving input order.
+    /// - Playlists, albums, and channels use the existing `resolve_preview` + `create_and_start_session`
+    ///   expansion & folder-icon workflows.
+    /// - Never duplicates active jobs in the queue, and never lets one bad link block the batch.
+    pub async fn submit_bulk_import(
+        &self,
+        req: BulkQueueRequest,
+        settings: AppSettings,
+    ) -> Result<BulkQueueResult, String> {
+        self.sync_settings(&settings);
+        let mode = req.media_mode;
+        let history = self.db.build_bulk_history_index(mode);
+
+        let mut items = req.items;
+        items.sort_by_key(|i| i.item_order);
+
+        let mut seen_this_submit: HashSet<String> = HashSet::new();
+        let mut warnings: Vec<String> = Vec::new();
+        let mut skipped_duplicates = 0usize;
+        let mut skipped_active = 0usize;
+        let mut failed_items = 0usize;
+        let mut queued_items = 0usize;
+        let mut queued_jobs = 0usize;
+
+        enum PlannedEntry {
+            SingleTrack {
+                item_idx: usize,
+                parsed: Box<ParsedInput>,
+            },
+            Collection {
+                item_idx: usize,
+            },
+        }
+
+        let mut planned: Vec<PlannedEntry> = Vec::new();
+
+        for (idx, item) in items.iter_mut().enumerate() {
+            if !item.selected {
+                if item.status == BulkItemStatus::Valid || item.status == BulkItemStatus::Duplicate
+                {
+                    // Preserve duplicate reason if unselected duplicate.
+                    if item.status == BulkItemStatus::Duplicate {
+                        skipped_duplicates += 1;
+                    }
+                }
+                continue;
+            }
+
+            let parsed = parse_input(&item.original_url, mode);
+            if !crate::bulk_import::is_supported_parsed_input(&parsed) {
+                item.status = BulkItemStatus::Unsupported;
+                item.selected = false;
+                item.error_message = Some(
+                    parsed
+                        .error
+                        .unwrap_or_else(|| "Unsupported URL.".to_string()),
+                );
+                failed_items += 1;
+                continue;
+            }
+
+            let canon_key = crate::bulk_import::canonical_dedup_key(&item.original_url, mode)
+                .unwrap_or_else(|| {
+                    parsed
+                        .canonical_url
+                        .clone()
+                        .unwrap_or_else(|| item.original_url.clone())
+                });
+            item.canonical_key = Some(canon_key.clone());
+            item.canonical_url = parsed.canonical_url.clone();
+            item.provider = parsed.provider.clone();
+            item.resource_type = parsed.resource_type.clone();
+            item.display_type = crate::bulk_import::bulk_display_type(&parsed.resource_type, mode);
+
+            let mode_ids = crate::bulk_import::db_identities_for_key(&canon_key, mode);
+            let is_active = history.active_keys.contains(&canon_key)
+                || mode_ids.iter().any(|id| history.active_keys.contains(id));
+            if is_active {
+                item.status = BulkItemStatus::Skipped;
+                item.duplicate_reason = Some("Already active in queue".to_string());
+                item.selected = false;
+                skipped_active += 1;
+                continue;
+            }
+
+            // Within the same submission batch, prevent exact duplicates unless IncludeDuplicates.
+            if req.duplicate_mode != BulkDuplicateMode::IncludeDuplicates
+                && !seen_this_submit.insert(canon_key.clone())
+            {
+                item.status = BulkItemStatus::Skipped;
+                item.duplicate_reason = Some("Duplicate in this batch".to_string());
+                item.selected = false;
+                skipped_duplicates += 1;
+                continue;
+            }
+
+            let is_completed = history.completed_keys.contains(&canon_key)
+                || mode_ids
+                    .iter()
+                    .any(|id| history.completed_keys.contains(id));
+            let is_imported = history.imported_keys.contains(&canon_key);
+
+            match req.duplicate_mode {
+                BulkDuplicateMode::SkipDuplicates if is_completed => {
+                    item.status = BulkItemStatus::Skipped;
+                    item.duplicate_reason = Some("Already downloaded".to_string());
+                    item.selected = false;
+                    skipped_duplicates += 1;
+                    continue;
+                }
+                BulkDuplicateMode::OnlyNew if is_completed || is_imported => {
+                    item.status = BulkItemStatus::Skipped;
+                    item.duplicate_reason = Some(if is_completed {
+                        "Already downloaded".to_string()
+                    } else {
+                        "Previously imported".to_string()
+                    });
+                    item.selected = false;
+                    skipped_duplicates += 1;
+                    continue;
+                }
+                _ => {}
+            }
+
+            if parsed.provider == "spotify" && mode == DownloadMode::Video {
+                item.status = BulkItemStatus::Failed;
+                item.error_message = Some(
+                    "Spotify links are audio-source workflows. Switch to Audio Mode to download."
+                        .to_string(),
+                );
+                failed_items += 1;
+                continue;
+            }
+
+            let is_single_track = parsed.resource_type == ResourceType::Track;
+            if is_single_track {
+                planned.push(PlannedEntry::SingleTrack {
+                    item_idx: idx,
+                    parsed: Box::new(parsed),
+                });
+            } else {
+                planned.push(PlannedEntry::Collection { item_idx: idx });
+            }
+        }
+
+        let single_tracks_meta: Vec<(usize, ParsedInput)> = planned
+            .iter()
+            .filter_map(|p| match p {
+                PlannedEntry::SingleTrack { item_idx, parsed } => {
+                    Some((*item_idx, (**parsed).clone()))
+                }
+                PlannedEntry::Collection { .. } => None,
+            })
+            .collect();
+
+        // Build one ordered batch SessionManifest for all individual tracks (if any).
+        let mut batch_session_id: Option<String> = None;
+        let mut item_to_job_id: HashMap<usize, String> = HashMap::new();
+        let mut batch_job_order: Vec<(usize, String)> = Vec::new();
+
+        if !single_tracks_meta.is_empty() {
+            let output_root = PathBuf::from(&settings.output_dir);
+            if let Err(e) = std::fs::create_dir_all(&output_root) {
+                return Err(format!("Failed creating output directory: {e}"));
+            }
+
+            let batch_label = match req.chat_title.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(t) => format!("Bulk Import — {}", t.trim()),
+                None if !req.source_label.trim().is_empty() => {
+                    format!("Bulk Import — {}", req.source_label.trim())
+                }
+                None => format!("Bulk Import ({} items)", single_tracks_meta.len()),
+            };
+
+            let ses_id = crate::models::new_id("ses");
+            let mut tracks: Vec<TrackMetadata> = Vec::with_capacity(single_tracks_meta.len());
+            let mut jobs: Vec<TrackJob> = Vec::with_capacity(single_tracks_meta.len());
+
+            // Pre-build TrackMetadata for every individual track, enriching missing YouTube titles lightly.
+            let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
+            let sp = SpotifyResolver::new(settings.network_timeout_seconds);
+
+            for (pos, (item_idx, parsed)) in single_tracks_meta.iter().enumerate() {
+                let item = &mut items[*item_idx];
+                let trk: Option<TrackMetadata>;
+
+                if parsed.provider == "spotify" {
+                    let existing_title = item.title.clone().filter(|s| !s.trim().is_empty());
+                    if let Some(title) = existing_title {
+                        let mut source_ids = HashMap::new();
+                        if let Some(ref rid) = parsed.resource_id {
+                            source_ids.insert("spotify".into(), rid.clone());
+                        }
+                        let artist = item.artist.clone().unwrap_or_default();
+                        trk = Some(TrackMetadata {
+                            title,
+                            primary_artist: artist.clone(),
+                            artists: if artist.is_empty() {
+                                vec![]
+                            } else {
+                                vec![artist]
+                            },
+                            duration_seconds: item.duration_seconds,
+                            artwork_url: item.artwork_url.clone(),
+                            collection_position: Some((pos + 1) as u32),
+                            source_ids,
+                            source_url: parsed.canonical_url.clone(),
+                            media_mode: DownloadMode::Audio,
+                            ..Default::default()
+                        });
+                    } else {
+                        let col = sp
+                            .resolve(
+                                parsed,
+                                &self.db,
+                                settings.enable_public_spotify_fetch,
+                                settings.cache_ttl_hours,
+                                false,
+                                &output_root,
+                            )
+                            .await;
+                        if let Some(mut first) = col.tracks.into_iter().next() {
+                            first.collection_position = Some((pos + 1) as u32);
+                            first.media_mode = DownloadMode::Audio;
+                            if !first.title.is_empty() {
+                                item.title = Some(first.title.clone());
+                            }
+                            let disp_art = first.display_artists();
+                            if !disp_art.is_empty() {
+                                item.artist = Some(disp_art);
+                            }
+                            item.duration_seconds = first.duration_seconds;
+                            item.artwork_url = first.artwork_url.clone();
+                            trk = Some(first);
+                        } else {
+                            let err = col.resolver_notes.first().cloned().unwrap_or_else(|| {
+                                "Could not resolve Spotify track metadata publicly.".to_string()
+                            });
+                            item.status = BulkItemStatus::Failed;
+                            item.error_message = Some(err.clone());
+                            warnings.push(format!("Skipped '{}': {err}", item.original_url));
+                            failed_items += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    // YouTube or YouTube Music individual song/video
+                    let vid = parsed.video_id.clone().unwrap_or_default();
+                    let target_url = match mode {
+                        DownloadMode::Audio => parsed
+                            .audio_mode_url
+                            .clone()
+                            .or_else(|| parsed.canonical_url.clone())
+                            .unwrap_or_else(|| item.original_url.clone()),
+                        DownloadMode::Video => parsed
+                            .video_mode_url
+                            .clone()
+                            .or_else(|| parsed.canonical_url.clone())
+                            .unwrap_or_else(|| item.original_url.clone()),
+                    };
+                    let mut title = item.title.clone().filter(|s| !s.trim().is_empty());
+                    let mut artist = item.artist.clone().filter(|s| !s.trim().is_empty());
+                    let mut duration = item.duration_seconds;
+                    let mut artwork = item.artwork_url.clone();
+                    let mut album: Option<String> = None;
+                    let mut video_type: Option<String> = None;
+
+                    if title.is_none()
+                        && mode == DownloadMode::Audio
+                        && settings.prefer_youtube_music_audio
+                        && !vid.is_empty()
+                    {
+                        if let Ok(ytm) = scraper.inspect_music_track(&vid).await {
+                            if !ytm.title.is_empty() {
+                                title = Some(ytm.title);
+                            }
+                            if let Some(a) = ytm.artist {
+                                let ca = clean_topic_author(&a);
+                                if !ca.is_empty() {
+                                    artist = Some(ca);
+                                }
+                            }
+                            duration = duration.or(ytm.duration_seconds);
+                            artwork = artwork.or(ytm.artwork_url);
+                            album = ytm.album;
+                            if !ytm.music_video_type.is_empty() {
+                                video_type = Some(ytm.music_video_type);
+                            }
+                        }
+                    }
+
+                    let final_title = title.unwrap_or_else(|| {
+                        if !vid.is_empty() {
+                            vid.clone()
+                        } else {
+                            "Untitled".to_string()
+                        }
+                    });
+                    let final_artist = artist.unwrap_or_default();
+                    let mut source_ids = HashMap::new();
+                    if !vid.is_empty() {
+                        source_ids.insert("youtube".into(), vid);
+                    }
+                    item.title = Some(final_title.clone());
+                    if !final_artist.is_empty() {
+                        item.artist = Some(final_artist.clone());
+                    }
+                    item.duration_seconds = duration;
+                    item.artwork_url = artwork.clone();
+
+                    trk = Some(TrackMetadata {
+                        title: final_title,
+                        primary_artist: final_artist.clone(),
+                        artists: if final_artist.is_empty() {
+                            vec![]
+                        } else {
+                            vec![final_artist]
+                        },
+                        album,
+                        duration_seconds: duration,
+                        artwork_url: artwork,
+                        collection_position: Some((pos + 1) as u32),
+                        source_ids,
+                        source_url: Some(target_url),
+                        media_mode: mode,
+                        video_type,
+                        ..Default::default()
+                    });
+                }
+
+                if let Some(track) = trk {
+                    let mut job = TrackJob::new(ses_id.clone(), track.clone());
+                    job.collection_name = Some(batch_label.clone());
+                    job.target_dir = Some(output_root.to_string_lossy().to_string());
+                    job.provider = parsed.provider.clone();
+                    job.stages.metadata = if track.title.is_empty() {
+                        StageStatus::Failed
+                    } else {
+                        StageStatus::Done
+                    };
+                    let jid = job.job_id.clone();
+                    item.session_id = Some(ses_id.clone());
+                    item.job_id = Some(jid.clone());
+                    item.status = BulkItemStatus::Queued;
+                    item.error_message = None;
+                    item_to_job_id.insert(*item_idx, jid.clone());
+                    batch_job_order.push((*item_idx, jid));
+                    tracks.push(track);
+                    jobs.push(job);
+                    queued_items += 1;
+                    queued_jobs += 1;
+                }
+            }
+
+            if !jobs.is_empty() {
+                let total = jobs.len() as u32;
+                let source_provider = if tracks.iter().all(|t| t.source_ids.contains_key("spotify"))
+                {
+                    "spotify".to_string()
+                } else if mode == DownloadMode::Audio {
+                    "youtube_music".to_string()
+                } else {
+                    "youtube".to_string()
+                };
+                let manifest = SessionManifest {
+                    session_id: ses_id.clone(),
+                    collection: CollectionMetadata {
+                        name: batch_label,
+                        resource_type: ResourceType::Playlist,
+                        source_provider,
+                        total_reported: Some(total),
+                        tracks,
+                        freshness: MetadataFreshness::Imported,
+                        is_complete: true,
+                        media_mode: mode,
+                        ..Default::default()
+                    },
+                    jobs,
+                    created_at: utc_now_iso(),
+                    updated_at: utc_now_iso(),
+                    status: "pending".to_string(),
+                    output_dir: output_root.to_string_lossy().to_string(),
+                    audio_format: settings.audio_format.clone(),
+                    bitrate_kbps: effective_bitrate(&settings),
+                    quality_mode: serde_json::to_value(settings.quality_mode)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_else(|| "best_available".into()),
+                    media_mode: mode,
+                };
+
+                self.db.save_session_with_queue(&manifest)?;
+                let _ = dump_manifest_to_file(&manifest);
+                if let Some(slot) = self.session_multi_flags.write().ok().as_mut() {
+                    slot.insert(ses_id.clone(), manifest.jobs.len() > 1);
+                }
+                self.emit("session-updated", &manifest);
+                batch_session_id = Some(ses_id);
+            }
+        }
+
+        // Submit individual track jobs & expand/submit collections in exact original input order.
+        let mut collection_session_ids: Vec<String> = Vec::new();
+        let multi_batch = batch_job_order.len() > 1;
+        for entry in planned {
+            match entry {
+                PlannedEntry::SingleTrack { item_idx, .. } => {
+                    if let (Some(ses_id), Some(jid)) =
+                        (batch_session_id.as_ref(), item_to_job_id.get(&item_idx))
+                    {
+                        self.scheduler
+                            .submit(jid.clone(), ses_id.clone(), multi_batch, false);
+                    }
+                }
+                PlannedEntry::Collection { item_idx } => {
+                    let raw_url = items[item_idx].original_url.clone();
+                    match self
+                        .resolve_preview(&raw_url, mode, &settings, None, false)
+                        .await
+                    {
+                        Ok(preview) => {
+                            if let Some(msg) = preview.mode_mismatch_message {
+                                items[item_idx].status = BulkItemStatus::Failed;
+                                items[item_idx].error_message = Some(msg.clone());
+                                warnings.push(format!("Skipped '{raw_url}': {msg}"));
+                                failed_items += 1;
+                                continue;
+                            }
+                            let col = preview.collection;
+                            if !col.name.is_empty() {
+                                items[item_idx].title = Some(col.name.clone());
+                            }
+                            if let Some(owner) =
+                                col.channel_name.clone().or_else(|| col.owner.clone())
+                            {
+                                items[item_idx].artist = Some(owner);
+                            }
+                            items[item_idx].artwork_url = col
+                                .artwork_url
+                                .clone()
+                                .or_else(|| col.channel_artwork_url.clone());
+
+                            match self
+                                .create_and_start_session(col, settings.clone(), None, None, None)
+                                .await
+                            {
+                                Ok(manifest) => {
+                                    let job_count = manifest.jobs.len();
+                                    let sid = manifest.session_id.clone();
+                                    items[item_idx].session_id = Some(sid.clone());
+                                    if job_count == 1 {
+                                        items[item_idx].job_id =
+                                            Some(manifest.jobs[0].job_id.clone());
+                                    }
+                                    items[item_idx].status = BulkItemStatus::Queued;
+                                    items[item_idx].error_message = None;
+                                    collection_session_ids.push(sid);
+                                    queued_items += 1;
+                                    queued_jobs += job_count;
+                                }
+                                Err(err) => {
+                                    items[item_idx].status = BulkItemStatus::Failed;
+                                    items[item_idx].error_message = Some(err.clone());
+                                    warnings.push(format!("Failed queueing '{raw_url}': {err}"));
+                                    failed_items += 1;
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            items[item_idx].status = BulkItemStatus::Failed;
+                            items[item_idx].error_message = Some(err.clone());
+                            warnings.push(format!("Failed resolving '{raw_url}': {err}"));
+                            failed_items += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let now = utc_now_iso();
+        let total_found = items.len();
+        let supported_count = items
+            .iter()
+            .filter(|i| i.status != BulkItemStatus::Unsupported)
+            .count();
+        let unsupported_count = total_found.saturating_sub(supported_count);
+        let duplicate_count = items
+            .iter()
+            .filter(|i| {
+                i.status == BulkItemStatus::Duplicate
+                    || (i.status == BulkItemStatus::Skipped && i.duplicate_reason.is_some())
+            })
+            .count();
+        let import_id = req
+            .import_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| crate::models::new_id("imp"));
+
+        let mut record = BulkImportRecord {
+            import_id,
+            source_type: req.source_type,
+            source_label: req.source_label,
+            chat_title: req.chat_title,
+            media_mode: mode,
+            total_found,
+            supported_count,
+            unsupported_count,
+            duplicate_count,
+            accepted_count: queued_items,
+            skipped_count: skipped_duplicates + skipped_active,
+            completed_count: 0,
+            failed_count: failed_items,
+            active_count: queued_items,
+            review_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+
+        self.db.save_bulk_import_batch(&record, &items)?;
+        if let Some(detail) = self.db.get_bulk_import_detail(&record.import_id) {
+            record = detail.record;
+        }
+        self.logs.info(
+            "import",
+            format!(
+                "Bulk import queued {queued_items} item(s) ({queued_jobs} job(s)), skipped {}, failed {failed_items}.",
+                skipped_duplicates + skipped_active
+            ),
+            &record.source_label,
+            None,
+        );
+        self.emit("bulk-import-updated", &record);
+
+        Ok(BulkQueueResult {
+            import_record: record,
+            batch_session_id,
+            collection_session_ids,
+            queued_items,
+            queued_jobs,
+            skipped_duplicates,
+            skipped_active,
+            failed_items,
+            items,
+            warnings,
+        })
+    }
+
     fn is_multi_job_session(&self, session_id: &str) -> bool {
         if let Ok(g) = self.session_multi_flags.read() {
             if let Some(&v) = g.get(session_id) {
@@ -2030,6 +2664,11 @@ impl PipelineService {
                         }
                         if ytm_info.is_atv() {
                             // Already a genuine YouTube Music Art Track!
+                            if !ytm_info.title.is_empty()
+                                && (job.track.title.is_empty() || job.track.title == *vid)
+                            {
+                                job.track.title = ytm_info.title.clone();
+                            }
                             if let Some(sq_art) = ytm_info.artwork_url.clone() {
                                 job.track.artwork_url = Some(sq_art.clone());
                                 orig_thumb = Some(sq_art);

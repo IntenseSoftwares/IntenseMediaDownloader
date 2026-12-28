@@ -1373,3 +1373,130 @@ pub struct AppUpdateStatus {
     pub last_checked_at: Option<String>,
     pub updater_configured: bool,
 }
+
+// ── Bulk Import (Telegram exports, pasted text, batch URLs) ─────────────────
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkDuplicateMode {
+    #[default]
+    SkipDuplicates,
+    OnlyNew,
+    IncludeDuplicates,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkItemStatus {
+    #[default]
+    Valid,
+    Resolving,
+    Unsupported,
+    Duplicate,
+    Queued,
+    Skipped,
+    Completed,
+    Failed,
+    NeedsReview,
+    NeedsAuthorization,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkImportItem {
+    #[serde(default = "default_bulk_item_id")]
+    pub item_id: String,
+    pub item_order: usize,
+    pub original_url: String,
+    pub canonical_url: Option<String>,
+    pub canonical_key: Option<String>,
+    pub provider: String,
+    #[serde(default)]
+    pub resource_type: ResourceType,
+    pub display_type: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub duration_seconds: Option<f64>,
+    pub artwork_url: Option<String>,
+    #[serde(default)]
+    pub status: BulkItemStatus,
+    pub duplicate_reason: Option<String>,
+    pub message_date: Option<String>,
+    pub error_message: Option<String>,
+    #[serde(default)]
+    pub selected: bool,
+    pub session_id: Option<String>,
+    pub job_id: Option<String>,
+}
+
+fn default_bulk_item_id() -> String {
+    new_id("bitem")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BulkExtractResult {
+    pub source_type: String,
+    pub source_label: String,
+    pub chat_title: Option<String>,
+    pub media_mode: DownloadMode,
+    pub total_found: usize,
+    pub supported_count: usize,
+    pub valid_count: usize,
+    pub duplicate_count: usize,
+    pub unsupported_count: usize,
+    pub messages_scanned: usize,
+    pub messages_skipped: usize,
+    pub items: Vec<BulkImportItem>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkImportRecord {
+    pub import_id: String,
+    pub source_type: String,
+    pub source_label: String,
+    pub chat_title: Option<String>,
+    pub media_mode: DownloadMode,
+    pub total_found: usize,
+    pub supported_count: usize,
+    pub unsupported_count: usize,
+    pub duplicate_count: usize,
+    pub accepted_count: usize,
+    pub skipped_count: usize,
+    pub completed_count: usize,
+    pub failed_count: usize,
+    pub active_count: usize,
+    pub review_count: usize,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkImportDetail {
+    pub record: BulkImportRecord,
+    pub items: Vec<BulkImportItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkQueueRequest {
+    pub import_id: Option<String>,
+    pub source_type: String,
+    pub source_label: String,
+    pub chat_title: Option<String>,
+    pub media_mode: DownloadMode,
+    #[serde(default)]
+    pub duplicate_mode: BulkDuplicateMode,
+    pub items: Vec<BulkImportItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkQueueResult {
+    pub import_record: BulkImportRecord,
+    pub batch_session_id: Option<String>,
+    pub collection_session_ids: Vec<String>,
+    pub queued_items: usize,
+    pub queued_jobs: usize,
+    pub skipped_duplicates: usize,
+    pub skipped_active: usize,
+    pub failed_items: usize,
+    pub items: Vec<BulkImportItem>,
+    pub warnings: Vec<String>,
+}

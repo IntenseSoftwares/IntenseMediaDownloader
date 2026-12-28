@@ -401,15 +401,19 @@ async function cmdPrepareAssets(flags) {
   }
 
   const destInstaller = path.join(outDir, names.installer);
+  const destInstallerLatest = path.join(outDir, names.installerLatest);
   const destSig = path.join(outDir, names.signature);
   const destPortable = path.join(outDir, names.portableZip);
+  const destPortableLatest = path.join(outDir, names.portableZipLatest);
   const destNotes = path.join(outDir, names.releaseNotes);
   const destManifest = path.join(outDir, names.updaterManifest);
   const destSums = path.join(outDir, names.checksums);
 
   fs.copyFileSync(exePath, destInstaller);
+  fs.copyFileSync(exePath, destInstallerLatest);
   fs.copyFileSync(sigPath, destSig);
   fs.copyFileSync(portableZipSrc, destPortable);
+  fs.copyFileSync(portableZipSrc, destPortableLatest);
 
   // Build release notes combining GitHub Release Notes API (PRs/contributors) + filtered commits.
   let githubGeneratedBody = '';
@@ -461,8 +465,10 @@ async function cmdPrepareAssets(flags) {
 
   const checksumTargets = [
     names.installer,
+    names.installerLatest,
     names.signature,
     names.portableZip,
+    names.portableZipLatest,
     names.updaterManifest,
     names.releaseNotes,
   ];
@@ -545,14 +551,22 @@ async function cmdPublish(flags) {
   }
 
   // Upload all required assets cleanly, replacing any stale asset with the same name.
+  // Stable versionless aliases are uploaded alongside versioned files when present so README direct links never break.
   const uploadOrder = [
     names.installer,
+    names.installerLatest,
     names.signature,
     names.portableZip,
+    names.portableZipLatest,
     names.releaseNotes,
     names.updaterManifest,
     names.checksums,
-  ];
+  ].filter((name) => {
+    if (name === names.installerLatest || name === names.portableZipLatest) {
+      return fs.existsSync(path.join(assetsDir, name));
+    }
+    return true;
+  });
   const existingAssets = await gh.listReleaseAssets(release.id);
   for (const name of uploadOrder) {
     const filePath = path.join(assetsDir, name);
