@@ -1,0 +1,89 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Semantic version tag (e.g. v2.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve release version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = if ("${{ inputs.tag }}") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $clean = $tag.TrimStart('v', 'V')
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$clean" >> $env:GITHUB_OUTPUT
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Verify frontend check
+        run: npm run check
+
+      - name: Build Tauri Windows NSIS installer & signed updater artifacts
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ steps.ver.outputs.tag }}
+          releaseName: 'Intense Media Downloader ${{ steps.ver.outputs.tag }}'
+          releaseBody: 'See CHANGELOG.md for release notes. Verify checksums before running downloaded binaries.'
+          releaseDraft: true
+          prerelease: false
+          args: '--config "{\"bundle\":{\"createUpdaterArtifacts\":true}}"'
+
+      - name: Package portable Windows ZIP
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $exe = "src-tauri/target/release/intense-media-downloader.exe"
+          $zip = "src-tauri/target/release/Intense-Media-Downloader-$ver-win-x64-portable.zip"
+          if (Test-Path $exe) {
+            Compress-Archive -Path $exe, "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md" -DestinationPath $zip -Force
+            "portable_zip=$zip" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Attach portable ZIP to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $zip = "src-tauri/target/release/Intense-Media-Downloader-$ver-win-x64-portable.zip"
+          if (Test-Path $zip) {
+            gh release upload $tag $zip --clobber
+          }

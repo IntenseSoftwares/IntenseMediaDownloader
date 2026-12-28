@@ -1,0 +1,76 @@
+# ── Rust & Tauri Build Output ───────────────────────────────────────────────
+/target/
+/src-tauri/target/
+/src-tauri/gen/schemas/
+**/*.rs.bk
+*.pdb
+
+# ── Node / Vite / Svelte ────────────────────────────────────────────────────
+/node_modules/
+/dist/
+/dist-release/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.vite/
+
+# ── Python Caches & Legacy Packaging ────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+build/
+
+# ── Secrets, Signing Keys & User Data (NEVER COMMIT) ────────────────────────
+*.key
+*.pem
+*.pfx
+*.p12
+*.minisig
+*.sig
+tauri_signing*
+.env
+.env.*
+cookies*.txt
+*.cookies.txt
+cookies*.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+settings.json
+*.log
+
+# ── Test & Temporary Media Artifacts ────────────────────────────────────────
+*.mp3
+*.m4a
+*.aac
+*.opus
+*.ogg
+*.flac
+*.wav
+*.mp4
+*.mkv
+*.webm
+*.part
+*.ytdl
+*.tmp
+album_cover.ico
+album_cover.png
+desktop.ini
+.imd_icon.sha256
+
+# ── OS & IDE Files ──────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~

@@ -1,0 +1,2686 @@
+//! Unified async resolution & staged download pipeline for:
+//! - Spotify tracks, albums, playlists, local imports, and searches (zero-credential + ATV matcher)
+//! - YouTube Music single songs, playlists, and channel Releases/Playlists (official ATV Art Tracks!)
+//! - Regular YouTube single videos, playlists, and channel Videos/Shorts/Streams
+//!
+//! Staged collection pipeline:
+//!   Stage 1: Resolve metadata (channel + releases + playlists + track lists)
+//!   Stage 2: Retrieve separate artwork (channel avatar vs release art vs track square art)
+//!   Stage 3: Prepare output directories
+//!   Stage 4: Generate/reuse multi-size Windows ICO + desktop.ini (atomic writes, early!)
+//!   Stage 5: Validate output structure
+//!   Stage 6: Persist ordered download queue
+//!   Stage 7: Start media downloads
+
+use crate::artwork::{
+    detect_is_likely_playlist_collage, upgrade_ytm_square_artwork_url, ArtworkManager,
+    ArtworkSourceKind,
+};
+use crate::cookies::CookieManager;
+use crate::db::{dump_manifest_to_file, Database};
+use crate::deps::DependencyManager;
+use crate::enrichers::MetadataEnrichers;
+use crate::ffmpeg::FFmpegTools;
+use crate::folder_icon::{apply_folder_icon_from_bytes, create_folder_icon};
+use crate::logging::ActivityBus;
+use crate::matcher::CandidateMatcher;
+use crate::models::{
+    utc_now_iso, AuthorizationMode, CollectionMetadata, ConflictPolicy, DiscoveredPlaylist,
+    DownloadMode, MatchCandidate, MatchDecision, MetadataFreshness, ParsedInput, PreviewResult,
+    QualityMode, ResourceType, SessionManifest, StageStatus, TrackJob, TrackMetadata,
+};
+use crate::naming::{build_collection_folder, build_output_path};
+use crate::paths::{get_temp_downloads_dir, get_work_dir};
+use crate::settings::AppSettings;
+use crate::spotify::{import_collection_file, SpotifyResolver};
+use crate::tagger::embed_metadata_and_artwork;
+use crate::text::{
+    build_search_query, build_ytm_song_query, clean_topic_author, sanitize_filename_component,
+    split_artist_title,
+};
+use crate::url_parser::{
+    as_music_playlist_url, as_music_track_url, as_youtube_playlist_url, as_youtube_track_url,
+    extract_playlist_id_from_url, extract_video_id_from_url, is_valid_video_id,
+    normalize_channel_url, parse_input,
+};
+use crate::ytdlp::{
+    extract_video_formats, info_json_to_candidate, pick_best_frame_stream, ControlSignal,
+    MediaExtractor, ProgressUpdate, VideoDownloadRequest, YtDlpProcessEngine,
+};
+use crate::ytm_scraper::{
+    extract_best_channel_avatar, extract_best_release_artwork, YouTubeMusicScraper,
+};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::{watch, Mutex, RwLock, Semaphore};
+
+pub type EventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
+#[derive(Clone)]
+pub struct PipelineService {
+    pub db: Database,
+    pub deps: DependencyManager,
+    pub cookies: CookieManager,
+    pub logs: ActivityBus,
+    controls: Arc<RwLock<HashMap<String, watch::Sender<ControlSignal>>>>,
+    emitter: Arc<std::sync::RwLock<Option<EventEmitter>>>,
+    session_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+}
+
+impl PipelineService {
+    pub fn new(
+        db: Database,
+        deps: DependencyManager,
+        cookies: CookieManager,
+        logs: ActivityBus,
+    ) -> Self {
+        Self {
+            db,
+            deps,
+            cookies,
+            logs,
+            controls: Arc::new(RwLock::new(HashMap::new())),
+            emitter: Arc::new(std::sync::RwLock::new(None)),
+            session_locks: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn set_emitter(&self, emitter: EventEmitter) {
+        if let Ok(mut g) = self.emitter.write() {
+            *g = Some(emitter);
+        }
+    }
+
+    fn emit<T: serde::Serialize>(&self, event: &str, payload: &T) {
+        if let Ok(g) = self.emitter.read() {
+            if let Some(ref e) = *g {
+                if let Ok(v) = serde_json::to_value(payload) {
+                    e(event, v);
+                }
+            }
+        }
+    }
+
+    fn build_ytdlp(&self, settings: &AppSettings) -> YtDlpProcessEngine {
+        let tools = self.deps.resolve_all_paths(settings);
+        let cf = self
+            .cookies
+            .active_cookiefile(settings.active_cookie_profile_id.as_deref());
+        let proxy = (!settings.proxy_url.trim().is_empty()).then_some(settings.proxy_url.clone());
+        YtDlpProcessEngine::new(tools, settings.network_timeout_seconds, cf, proxy)
+    }
+
+    fn build_ffmpeg(&self, settings: &AppSettings) -> FFmpegTools {
+        let tools = self.deps.resolve_all_paths(settings);
+        FFmpegTools::new(tools.ffmpeg, tools.ffprobe)
+    }
+
+    fn build_enrichers(&self, settings: &AppSettings) -> MetadataEnrichers {
+        MetadataEnrichers::new(
+            settings.network_timeout_seconds,
+            settings.enable_musicbrainz,
+            settings.enable_cover_art_archive,
+            settings.enable_itunes,
+        )
+    }
+
+    fn build_artwork_mgr(&self, settings: &AppSettings) -> ArtworkManager {
+        ArtworkManager::new(
+            settings.max_artwork_size_px,
+            settings.network_timeout_seconds,
+            None,
+        )
+    }
+
+    pub async fn active_job_ids(&self) -> HashSet<String> {
+        self.controls.read().await.keys().cloned().collect()
+    }
+
+    /// Resolve any supported input into a rich PreviewResult before downloading.
+    pub async fn resolve_preview(
+        &self,
+        raw_input: &str,
+        mode: DownloadMode,
+        settings: &AppSettings,
+        selected_channel_tab: Option<String>,
+        force_refresh: bool,
+    ) -> Result<PreviewResult, String> {
+        let mut parsed = parse_input(raw_input, mode);
+        if !parsed.is_valid {
+            return Err(parsed
+                .error
+                .unwrap_or_else(|| "Unrecognized URL or input.".to_string()));
+        }
+
+        // Spotify short link expansion
+        if parsed.provider == "spotify"
+            && parsed.resource_type == ResourceType::Unknown
+            && parsed
+                .canonical_url
+                .as_deref()
+                .is_some_and(|u| u.contains("spotify.link"))
+        {
+            let sp = SpotifyResolver::new(settings.network_timeout_seconds);
+            if let Some(expanded) = sp
+                .resolve_short_link(parsed.canonical_url.as_deref().unwrap())
+                .await
+            {
+                parsed = parse_input(&expanded, mode);
+            } else {
+                return Err("Could not expand spotify.link short URL publicly.".to_string());
+            }
+        }
+
+        let mode_mismatch_message = if parsed.provider == "spotify" && mode == DownloadMode::Video {
+            Some(
+                "Spotify links represent audio-source workflows and cannot be downloaded as YouTube videos. Switch to Audio Mode to download this item."
+                    .to_string(),
+            )
+        } else {
+            None
+        };
+
+        let mut available_formats = Vec::new();
+        let collection = if parsed.resource_type == ResourceType::LocalFile {
+            let col = import_collection_file(Path::new(
+                parsed.canonical_url.as_deref().unwrap_or(&parsed.raw_input),
+            ))?;
+            self.logs.info(
+                "resolver",
+                format!("Imported '{}' ({} tracks)", col.name, col.tracks.len()),
+                "",
+                None,
+            );
+            col
+        } else if parsed.provider == "spotify" {
+            let sp = SpotifyResolver::new(settings.network_timeout_seconds);
+            let mut col = sp
+                .resolve(
+                    &parsed,
+                    &self.db,
+                    settings.enable_public_spotify_fetch,
+                    settings.cache_ttl_hours,
+                    force_refresh,
+                    Path::new(&settings.output_dir),
+                )
+                .await;
+            col.media_mode = DownloadMode::Audio;
+            col
+        } else if parsed.resource_type == ResourceType::Search {
+            let q = parsed.raw_input.trim().to_string();
+            let (artist, title) = if let Some((a, t)) = q.split_once(" - ") {
+                (a.trim().to_string(), t.trim().to_string())
+            } else {
+                (String::new(), q.clone())
+            };
+            CollectionMetadata {
+                name: q,
+                resource_type: ResourceType::Search,
+                source_provider: "search".into(),
+                total_reported: Some(1),
+                is_complete: true,
+                freshness: MetadataFreshness::Current,
+                media_mode: mode,
+                tracks: vec![TrackMetadata {
+                    title,
+                    primary_artist: artist.clone(),
+                    artists: if artist.is_empty() {
+                        vec![]
+                    } else {
+                        vec![artist]
+                    },
+                    collection_position: Some(1),
+                    media_mode: mode,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+        } else if matches!(
+            parsed.resource_type,
+            ResourceType::Channel
+                | ResourceType::ChannelReleases
+                | ResourceType::ChannelPlaylists
+                | ResourceType::ChannelVideos
+                | ResourceType::ChannelShorts
+                | ResourceType::ChannelStreams
+        ) {
+            self.resolve_youtube_channel(&parsed, mode, settings, selected_channel_tab)
+                .await?
+        } else if parsed.resource_type == ResourceType::Playlist {
+            self.resolve_youtube_playlist(&parsed, mode, settings)
+                .await?
+        } else {
+            // Single YouTube / YouTube Music / Direct URL
+            let target_url = match mode {
+                DownloadMode::Audio => parsed
+                    .audio_mode_url
+                    .clone()
+                    .or_else(|| parsed.canonical_url.clone())
+                    .unwrap_or_else(|| parsed.raw_input.clone()),
+                DownloadMode::Video => parsed
+                    .video_mode_url
+                    .clone()
+                    .or_else(|| parsed.canonical_url.clone())
+                    .unwrap_or_else(|| parsed.raw_input.clone()),
+            };
+            let ytdlp = self.build_ytdlp(settings);
+            let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
+            let info = ytdlp.inspect_url(&target_url, false).await?;
+            if mode == DownloadMode::Video {
+                available_formats = extract_video_formats(&info);
+            }
+            let vid_opt = parsed
+                .video_id
+                .clone()
+                .or_else(|| info.get("id").and_then(|v| v.as_str()).map(str::to_string));
+            let ytm_info = if mode == DownloadMode::Audio && settings.prefer_youtube_music_audio {
+                if let Some(ref vid) = vid_opt {
+                    scraper.inspect_music_track(vid).await.ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let title = ytm_info
+                .as_ref()
+                .map(|m| m.title.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    info.get("track")
+                        .or_else(|| info.get("title"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                })
+                .unwrap_or_else(|| "Untitled".to_string());
+            let raw_uploader = ytm_info
+                .as_ref()
+                .and_then(|m| m.artist.as_deref())
+                .or_else(|| {
+                    info.get("artist")
+                        .or_else(|| info.get("uploader"))
+                        .or_else(|| info.get("channel"))
+                        .and_then(|v| v.as_str())
+                })
+                .unwrap_or("");
+            let artist = clean_topic_author(raw_uploader);
+            let channel = clean_topic_author(
+                info.get("channel")
+                    .or_else(|| info.get("uploader"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+            );
+            let mut source_ids = HashMap::new();
+            if let Some(vid) = vid_opt {
+                source_ids.insert("youtube".into(), vid);
+            }
+            // Prefer YouTube Music square artwork over 16:9 yt-dlp video thumbnail!
+            let artwork = ytm_info
+                .as_ref()
+                .and_then(|m| m.artwork_url.clone())
+                .or_else(|| {
+                    info.get("thumbnail")
+                        .and_then(|v| v.as_str())
+                        .map(upgrade_ytm_square_artwork_url)
+                });
+            let track = TrackMetadata {
+                title: title.clone(),
+                primary_artist: artist.clone(),
+                artists: if artist.is_empty() {
+                    vec![]
+                } else {
+                    vec![artist]
+                },
+                album: ytm_info.as_ref().and_then(|m| m.album.clone()).or_else(|| {
+                    info.get("album")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                }),
+                duration_seconds: ytm_info
+                    .as_ref()
+                    .and_then(|m| m.duration_seconds)
+                    .or_else(|| info.get("duration").and_then(|v| v.as_f64())),
+                release_year: ytm_info
+                    .as_ref()
+                    .and_then(|m| m.release_year)
+                    .or_else(|| {
+                        info.get("release_year")
+                            .and_then(|v| v.as_i64())
+                            .map(|y| y as i32)
+                    })
+                    .or_else(|| {
+                        info.get("upload_date")
+                            .and_then(|v| v.as_str())
+                            .and_then(|d| d.get(..4))
+                            .and_then(|y| y.parse().ok())
+                    }),
+                artwork_url: artwork.clone(),
+                collection_position: Some(1),
+                source_ids,
+                source_url: Some(target_url.clone()),
+                media_mode: mode,
+                channel_name: (!channel.is_empty()).then_some(channel.clone()),
+                video_type: ytm_info.as_ref().map(|m| m.music_video_type.clone()),
+                ..Default::default()
+            };
+            CollectionMetadata {
+                name: title,
+                owner: (!channel.is_empty()).then_some(channel.clone()),
+                channel_name: (!channel.is_empty()).then_some(channel),
+                resource_type: ResourceType::Track,
+                source_provider: parsed.provider.clone(),
+                source_id: parsed.resource_id.clone(),
+                source_url: Some(target_url),
+                artwork_url: artwork,
+                total_reported: Some(1),
+                tracks: vec![track],
+                freshness: MetadataFreshness::Current,
+                is_complete: true,
+                media_mode: mode,
+                provenance: vec!["yt-dlp".into()],
+                ..Default::default()
+            }
+        };
+
+        let destination_preview = build_collection_folder(
+            Path::new(&settings.output_dir),
+            &collection,
+            &settings.folder_structure,
+            &settings.playlist_folder_template,
+            &settings.release_folder_template,
+            &settings.video_channel_folder_template,
+        )
+        .to_string_lossy()
+        .to_string();
+
+        Ok(PreviewResult {
+            parsed,
+            collection,
+            available_formats,
+            destination_preview,
+            mode_mismatch_message,
+        })
+    }
+
+    async fn resolve_youtube_playlist(
+        &self,
+        parsed: &ParsedInput,
+        mode: DownloadMode,
+        settings: &AppSettings,
+    ) -> Result<CollectionMetadata, String> {
+        let playlist_id = parsed
+            .playlist_id
+            .clone()
+            .or_else(|| {
+                parsed
+                    .canonical_url
+                    .as_deref()
+                    .and_then(extract_playlist_id_from_url)
+            })
+            .ok_or_else(|| "Could not extract YouTube playlist ID.".to_string())?;
+        let target_url = if mode == DownloadMode::Audio && settings.prefer_youtube_music_audio {
+            as_music_playlist_url(&playlist_id)
+        } else {
+            as_youtube_playlist_url(&playlist_id)
+        };
+
+        self.logs.info(
+            "youtube",
+            format!(
+                "Resolving {} playlist: {target_url}",
+                if mode == DownloadMode::Audio {
+                    "Music"
+                } else {
+                    "Video"
+                }
+            ),
+            "",
+            None,
+        );
+
+        let ytdlp = self.build_ytdlp(settings);
+        let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
+
+        // Fetch yt-dlp metadata AND (in Audio mode) InnerTube/HTML Music playlist info for square release art!
+        let info = ytdlp.inspect_url(&target_url, true).await.ok();
+        let ytm_pl_info = if mode == DownloadMode::Audio && settings.use_ytm_html_fallback {
+            scraper.fetch_music_playlist_info(&playlist_id).await.ok()
+        } else {
+            None
+        };
+
+        let mut tracks: Vec<TrackMetadata> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut notes = Vec::new();
+
+        // Build lookup map of YTM playlist row metadata (square thumbs, videoType, album) by video_id
+        let mut ytm_row_map: HashMap<String, crate::ytm_scraper::MusicTrackRow> = HashMap::new();
+        if let Some(ref pi) = ytm_pl_info {
+            for r in &pi.tracks {
+                ytm_row_map.insert(r.id.clone(), r.clone());
+            }
+        }
+
+        // Primary: yt-dlp flat playlist entries in preserved order
+        if let Some(ref val) = info {
+            if let Some(entries) = val.get("entries").and_then(|e| e.as_array()) {
+                for (idx, entry) in entries.iter().enumerate() {
+                    if !entry.is_object() {
+                        continue;
+                    }
+                    let Some(vid) = extract_entry_video_id(entry) else {
+                        continue;
+                    };
+                    if !seen.insert(vid.clone()) {
+                        continue;
+                    }
+                    let row_opt = ytm_row_map.get(&vid);
+                    let track_url =
+                        if mode == DownloadMode::Audio && settings.prefer_youtube_music_audio {
+                            as_music_track_url(&vid)
+                        } else {
+                            as_youtube_track_url(&vid)
+                        };
+                    let raw_title = row_opt
+                        .map(|r| r.title.clone())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            entry
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.trim().to_string())
+                        })
+                        .unwrap_or_else(|| vid.clone());
+                    let raw_uploader = entry
+                        .get("artist")
+                        .or_else(|| entry.get("uploader"))
+                        .or_else(|| entry.get("channel"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let row_artist = row_opt.map(|r| r.artist.as_str()).unwrap_or("");
+                    let uploader = clean_topic_author(if !row_artist.is_empty() {
+                        row_artist
+                    } else {
+                        raw_uploader
+                    });
+                    // Prefer square YTM row thumbnail over 16:9 entry thumbnail
+                    let entry_thumb = row_opt.and_then(|r| r.artwork_url.clone()).or_else(|| {
+                        entry
+                            .get("thumbnails")
+                            .and_then(|ts| ts.as_array())
+                            .and_then(|a| a.last())
+                            .and_then(|t| t.get("url"))
+                            .and_then(|v| v.as_str())
+                            .map(upgrade_ytm_square_artwork_url)
+                    });
+                    let mut source_ids = HashMap::new();
+                    source_ids.insert("youtube".into(), vid);
+                    tracks.push(TrackMetadata {
+                        title: raw_title,
+                        primary_artist: uploader.clone(),
+                        artists: if uploader.is_empty() {
+                            vec![]
+                        } else {
+                            vec![uploader.clone()]
+                        },
+                        album: row_opt.and_then(|r| r.album.clone()),
+                        duration_seconds: row_opt
+                            .and_then(|r| r.duration_seconds)
+                            .or_else(|| entry.get("duration").and_then(|v| v.as_f64())),
+                        artwork_url: entry_thumb,
+                        track_number: Some((idx + 1) as u32),
+                        collection_position: Some((idx + 1) as u32),
+                        source_ids,
+                        source_url: Some(track_url),
+                        media_mode: mode,
+                        channel_name: (!uploader.is_empty()).then_some(uploader),
+                        video_type: row_opt
+                            .map(|r| r.video_type.clone())
+                            .filter(|s| !s.is_empty()),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+
+        // Fallback (Audio mode): direct YouTube Music InnerTube/HTML row discovery (keeps OMV/UGC so ATV upgrade resolves them!)
+        if tracks.is_empty() && mode == DownloadMode::Audio {
+            if let Some(pi) = ytm_pl_info.clone() {
+                for (idx, row) in pi.tracks.into_iter().enumerate() {
+                    if !seen.insert(row.id.clone()) {
+                        continue;
+                    }
+                    let mut source_ids = HashMap::new();
+                    source_ids.insert("youtube".into(), row.id.clone());
+                    let artist = clean_topic_author(&row.artist);
+                    tracks.push(TrackMetadata {
+                        title: if row.title.is_empty() {
+                            row.id.clone()
+                        } else {
+                            row.title
+                        },
+                        primary_artist: artist.clone(),
+                        artists: if artist.is_empty() {
+                            vec![]
+                        } else {
+                            vec![artist]
+                        },
+                        album: row.album,
+                        duration_seconds: row.duration_seconds,
+                        artwork_url: row.artwork_url,
+                        track_number: Some((idx + 1) as u32),
+                        collection_position: Some((idx + 1) as u32),
+                        source_ids,
+                        source_url: Some(as_music_track_url(&row.id)),
+                        media_mode: DownloadMode::Audio,
+                        video_type: (!row.video_type.is_empty()).then_some(row.video_type),
+                        ..Default::default()
+                    });
+                }
+                if !tracks.is_empty() {
+                    notes
+                        .push("Tracks recovered via YouTube Music playlist discovery.".to_string());
+                }
+            }
+        }
+
+        let pl_title = info
+            .as_ref()
+            .and_then(|v| v.get("title").or_else(|| v.get("playlist_title")))
+            .and_then(|v| v.as_str())
+            .or_else(|| ytm_pl_info.as_ref().and_then(|p| p.title.as_deref()))
+            .map(|s| s.replace("Album - ", "").trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("Playlist {playlist_id}"));
+        let uploader = info
+            .as_ref()
+            .and_then(|v| v.get("uploader").or_else(|| v.get("channel")))
+            .and_then(|v| v.as_str())
+            .map(clean_topic_author)
+            .filter(|s| !s.is_empty());
+
+        // B. Separate Release/Playlist artwork: square playlist art first, then first valid track art
+        let artwork = info
+            .as_ref()
+            .and_then(extract_best_release_artwork)
+            .or_else(|| ytm_pl_info.as_ref().and_then(|p| p.artwork_url.clone()))
+            .or_else(|| tracks.iter().find_map(|t| t.artwork_url.clone()));
+
+        let total_tracks_count = tracks.len() as u32;
+        for t in &mut tracks {
+            t.playlist_title = Some(pl_title.clone());
+            if t.total_tracks.is_none() {
+                t.total_tracks = Some(total_tracks_count);
+            }
+            if mode == DownloadMode::Audio && t.album.is_none() {
+                t.album = Some(pl_title.clone());
+            }
+        }
+
+        Ok(CollectionMetadata {
+            name: pl_title,
+            owner: uploader.clone(),
+            channel_name: uploader,
+            resource_type: ResourceType::Playlist,
+            source_provider: if mode == DownloadMode::Audio {
+                "youtube_music".into()
+            } else {
+                "youtube".into()
+            },
+            source_id: Some(playlist_id),
+            source_url: Some(target_url),
+            artwork_url: artwork,
+            total_reported: Some(tracks.len() as u32),
+            is_complete: !tracks.is_empty(),
+            tracks,
+            freshness: if !seen.is_empty() {
+                MetadataFreshness::Current
+            } else {
+                MetadataFreshness::Unavailable
+            },
+            resolver_notes: notes,
+            media_mode: mode,
+            provenance: vec!["yt-dlp".into()],
+            ..Default::default()
+        })
+    }
+
+    async fn resolve_youtube_channel(
+        &self,
+        parsed: &ParsedInput,
+        mode: DownloadMode,
+        settings: &AppSettings,
+        selected_tab_override: Option<String>,
+    ) -> Result<CollectionMetadata, String> {
+        let (root_url, explicit_tab) = normalize_channel_url(&parsed.raw_input)?;
+        let ytdlp = self.build_ytdlp(settings);
+        let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
+
+        let chosen_tab = selected_tab_override
+            .or(explicit_tab)
+            .unwrap_or_else(|| match mode {
+                DownloadMode::Audio => settings.default_audio_channel_tab.clone(),
+                DownloadMode::Video => settings.default_video_channel_tab.clone(),
+            });
+
+        let handle_fallback = root_url
+            .rsplit('/')
+            .next()
+            .unwrap_or("Channel")
+            .trim_start_matches('@')
+            .to_string();
+        let tab_url = format!("{root_url}/{chosen_tab}");
+        let info = ytdlp.inspect_url(&tab_url, true).await.ok();
+
+        let channel_name = info
+            .as_ref()
+            .and_then(|v| {
+                for key in ["channel", "uploader", "playlist_uploader", "artist"] {
+                    if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+                        let cleaned = clean_topic_author(s);
+                        let low = cleaned.to_lowercase();
+                        if !cleaned.is_empty()
+                            && ![
+                                "youtube",
+                                "releases",
+                                "playlists",
+                                "videos",
+                                "shorts",
+                                "streams",
+                            ]
+                            .contains(&low.as_str())
+                        {
+                            return Some(cleaned);
+                        }
+                    }
+                }
+                v.get("title")
+                    .and_then(|x| x.as_str())
+                    .map(clean_topic_author)
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or(handle_fallback);
+
+        // A. Retrieve actual channel/artist avatar (NEVER banner, NEVER generic app logo, NEVER release cover!)
+        let mut channel_artwork_url = info.as_ref().and_then(extract_best_channel_avatar);
+        if channel_artwork_url.is_none() {
+            channel_artwork_url = scraper.fetch_channel_avatar_html(&root_url).await;
+        }
+
+        let available_tabs = match mode {
+            DownloadMode::Audio => vec!["releases".into(), "playlists".into()],
+            DownloadMode::Video => vec![
+                "videos".into(),
+                "shorts".into(),
+                "streams".into(),
+                "playlists".into(),
+            ],
+        };
+
+        let wants_playlists = match mode {
+            DownloadMode::Audio => {
+                matches!(chosen_tab.as_str(), "releases" | "playlists" | "featured")
+            }
+            DownloadMode::Video => chosen_tab == "playlists",
+        };
+
+        if wants_playlists {
+            let order = match chosen_tab.as_str() {
+                "releases" => vec!["releases", "playlists"],
+                "playlists" => vec!["playlists", "releases"],
+                _ => vec![chosen_tab.as_str(), "releases", "playlists"],
+            };
+            let mut sub_playlists: Vec<DiscoveredPlaylist> = Vec::new();
+            let mut actual_tab = chosen_tab.clone();
+            for tab in order {
+                let candidate_url = format!("{root_url}/{tab}");
+                let tab_info = if tab == chosen_tab {
+                    info.clone()
+                } else {
+                    ytdlp.inspect_url(&candidate_url, true).await.ok()
+                };
+                if let Some(ref val) = tab_info {
+                    sub_playlists = extract_playlists_from_ytdlp_info(val);
+                    if channel_artwork_url.is_none() {
+                        channel_artwork_url = extract_best_channel_avatar(val);
+                    }
+                }
+                if sub_playlists.is_empty() {
+                    sub_playlists = scraper.fetch_channel_playlists_html(&candidate_url).await;
+                }
+                if !sub_playlists.is_empty() {
+                    actual_tab = tab.to_string();
+                    break;
+                }
+            }
+            let rtype = if actual_tab == "releases" {
+                ResourceType::ChannelReleases
+            } else {
+                ResourceType::ChannelPlaylists
+            };
+            let count = sub_playlists.len() as u32;
+            return Ok(CollectionMetadata {
+                name: format!("{channel_name} ({actual_tab})"),
+                owner: Some(channel_name.clone()),
+                channel_name: Some(channel_name),
+                channel_url: Some(root_url.clone()),
+                artwork_url: channel_artwork_url.clone(),
+                channel_artwork_url,
+                resource_type: rtype,
+                source_provider: if mode == DownloadMode::Audio {
+                    "youtube_music".into()
+                } else {
+                    "youtube".into()
+                },
+                source_url: Some(format!("{root_url}/{actual_tab}")),
+                total_reported: Some(count),
+                available_tabs,
+                selected_tab: Some(actual_tab),
+                sub_playlists,
+                freshness: if count > 0 {
+                    MetadataFreshness::Current
+                } else {
+                    MetadataFreshness::Unavailable
+                },
+                is_complete: count > 0,
+                media_mode: mode,
+                resolver_notes: if count == 0 {
+                    vec!["No public playlists or releases were found on this channel tab.".into()]
+                } else {
+                    vec![format!(
+                        "Discovered {count} release(s)/playlist(s). Channel & release folder icons will be created BEFORE downloads start, and tracks resolve to official YouTube Music Art Tracks."
+                    )]
+                },
+                ..Default::default()
+            });
+        }
+
+        // Video channel tab (videos / shorts / streams)
+        let mut tracks = Vec::new();
+        let mut seen = HashSet::new();
+        if let Some(ref val) = info {
+            if let Some(entries) = val.get("entries").and_then(|e| e.as_array()) {
+                for (idx, entry) in entries.iter().enumerate() {
+                    let Some(vid) = extract_entry_video_id(entry) else {
+                        continue;
+                    };
+                    if !seen.insert(vid.clone()) {
+                        continue;
+                    }
+                    let mut source_ids = HashMap::new();
+                    source_ids.insert("youtube".into(), vid.clone());
+                    tracks.push(TrackMetadata {
+                        title: entry
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&vid)
+                            .trim()
+                            .to_string(),
+                        primary_artist: channel_name.clone(),
+                        artists: vec![channel_name.clone()],
+                        duration_seconds: entry.get("duration").and_then(|v| v.as_f64()),
+                        collection_position: Some((idx + 1) as u32),
+                        source_ids,
+                        source_url: Some(as_youtube_track_url(&vid)),
+                        media_mode: DownloadMode::Video,
+                        channel_name: Some(channel_name.clone()),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        let rtype = match chosen_tab.as_str() {
+            "shorts" => ResourceType::ChannelShorts,
+            "streams" | "live" => ResourceType::ChannelStreams,
+            _ => ResourceType::ChannelVideos,
+        };
+        Ok(CollectionMetadata {
+            name: format!("{channel_name} ({chosen_tab})"),
+            owner: Some(channel_name.clone()),
+            channel_name: Some(channel_name),
+            channel_url: Some(root_url),
+            artwork_url: channel_artwork_url.clone(),
+            channel_artwork_url,
+            resource_type: rtype,
+            source_provider: "youtube".into(),
+            source_url: Some(tab_url),
+            total_reported: Some(tracks.len() as u32),
+            available_tabs,
+            selected_tab: Some(chosen_tab),
+            is_complete: !tracks.is_empty(),
+            freshness: if !tracks.is_empty() {
+                MetadataFreshness::Current
+            } else {
+                MetadataFreshness::Unavailable
+            },
+            tracks,
+            media_mode: DownloadMode::Video,
+            ..Default::default()
+        })
+    }
+
+    /// Execute the 7-stage pipeline:
+    /// Stages 1–6 (metadata, artwork, dirs, icons, validation, queue) finish BEFORE Stage 7 downloads!
+    pub async fn create_and_start_session(
+        &self,
+        mut collection: CollectionMetadata,
+        settings: AppSettings,
+        selected_indices: Option<Vec<usize>>,
+        selected_playlist_ids: Option<Vec<String>>,
+        selected_format_id: Option<String>,
+    ) -> Result<SessionManifest, String> {
+        let mode = collection.media_mode;
+        let output_root = PathBuf::from(&settings.output_dir);
+        let art_mgr = self.build_artwork_mgr(&settings);
+        let ffmpeg = self.build_ffmpeg(&settings);
+        let folder_type = if mode == DownloadMode::Video {
+            "Videos"
+        } else {
+            "Music"
+        };
+
+        // ── Channel Releases / Playlists Staged Preparation ─────────────────
+        let manifest = if !collection.sub_playlists.is_empty() {
+            let chosen: Vec<DiscoveredPlaylist> = collection
+                .sub_playlists
+                .iter()
+                .filter(|p| {
+                    selected_playlist_ids
+                        .as_ref()
+                        .map(|ids| ids.contains(&p.playlist_id))
+                        .unwrap_or(p.selected)
+                })
+                .cloned()
+                .collect();
+            if chosen.is_empty() {
+                return Err("No playlists or releases were selected.".to_string());
+            }
+
+            let channel_name = collection
+                .channel_name
+                .clone()
+                .or_else(|| collection.owner.clone())
+                .unwrap_or_else(|| "Channel".to_string());
+            let safe_channel =
+                sanitize_filename_component(&clean_topic_author(&channel_name), "Channel", 80);
+            let channel_folder = output_root.join(&safe_channel);
+
+            // Stage 2A & 3 & 4 for Channel Folder FIRST!
+            std::fs::create_dir_all(&channel_folder)
+                .map_err(|e| format!("Failed creating channel folder: {e}"))?;
+
+            let mut channel_icon_status = "disabled".to_string();
+            if settings.create_folder_icons {
+                let mut ch_art_url = collection
+                    .channel_artwork_url
+                    .clone()
+                    .or_else(|| collection.artwork_url.clone());
+                if ch_art_url.is_none() {
+                    if let Some(ref cu) = collection.channel_url {
+                        let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
+                        ch_art_url = scraper.fetch_channel_avatar_html(cu).await;
+                    }
+                }
+                if let Some(ref url) = ch_art_url {
+                    let upgraded = upgrade_ytm_square_artwork_url(url);
+                    let asset = match art_mgr.fetch_and_validate(&upgraded).await {
+                        Some(a) => Some(a),
+                        None if upgraded != *url => art_mgr.fetch_and_validate(url).await,
+                        None => None,
+                    };
+                    if let Some(a) = asset {
+                        match apply_folder_icon_from_bytes(
+                            &channel_folder,
+                            &a.data,
+                            folder_type,
+                            true,
+                        ) {
+                            Ok(st) => {
+                                channel_icon_status = format!("{st} (channel avatar)");
+                                self.logs.info(
+                                    "icon",
+                                    format!("Channel icon set — {}", channel_folder.display()),
+                                    &channel_icon_status,
+                                    None,
+                                );
+                            }
+                            Err(err) => {
+                                channel_icon_status = format!("failed: {err}");
+                                self.logs.warn(
+                                    "icon",
+                                    format!("Channel icon failed — {}", channel_folder.display()),
+                                    err,
+                                    None,
+                                );
+                            }
+                        }
+                    } else {
+                        channel_icon_status = "artwork unavailable".to_string();
+                        self.logs.warn(
+                            "icon",
+                            format!("Channel avatar unavailable for {channel_name}"),
+                            "",
+                            None,
+                        );
+                    }
+                } else {
+                    channel_icon_status = "no channel avatar found".to_string();
+                }
+            }
+
+            collection.folder_icon_status = Some(channel_icon_status);
+
+            let mut combined_manifest = SessionManifest {
+                session_id: crate::models::new_id("ses"),
+                collection: collection.clone(),
+                jobs: Vec::new(),
+                created_at: utc_now_iso(),
+                updated_at: utc_now_iso(),
+                status: "preparing".to_string(),
+                output_dir: channel_folder.to_string_lossy().to_string(),
+                audio_format: settings.audio_format.clone(),
+                bitrate_kbps: effective_bitrate(&settings),
+                quality_mode: serde_json::to_value(settings.quality_mode)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| "best_available".into()),
+                media_mode: mode,
+            };
+
+            // Stage 1–5 concurrently (bounded at 4 releases) BEFORE starting downloads!
+            let prep_sem = Arc::new(Semaphore::new(4));
+            let mut prep_handles = Vec::new();
+            for pl in chosen {
+                let svc = self.clone();
+                let settings_c = settings.clone();
+                let channel_name_c = channel_name.clone();
+                let channel_folder_c = channel_folder.clone();
+                let ses_id = combined_manifest.session_id.clone();
+                let sem_c = prep_sem.clone();
+                prep_handles.push(tokio::spawn(async move {
+                    let _permit = sem_c.acquire_owned().await;
+                    let pl_url =
+                        if mode == DownloadMode::Audio && settings_c.prefer_youtube_music_audio {
+                            pl.music_url.clone()
+                        } else {
+                            pl.url.clone()
+                        };
+                    let parsed_pl = parse_input(&pl_url, mode);
+                    let mut pl_col = match svc
+                        .resolve_youtube_playlist(&parsed_pl, mode, &settings_c)
+                        .await
+                    {
+                        Ok(c) => c,
+                        Err(e) => {
+                            svc.logs.warn(
+                                "youtube",
+                                format!("Could not resolve release/playlist '{}'", pl.title),
+                                e,
+                                None,
+                            );
+                            return Vec::new();
+                        }
+                    };
+                    pl_col.channel_name = Some(channel_name_c.clone());
+                    let release_name = sanitize_filename_component(&pl_col.name, "Release", 90);
+                    let release_dir = channel_folder_c.join(&release_name);
+                    if let Err(e) = std::fs::create_dir_all(&release_dir) {
+                        svc.logs.warn(
+                            "icon",
+                            format!("Failed creating release folder '{}'", release_dir.display()),
+                            e.to_string(),
+                            None,
+                        );
+                        return Vec::new();
+                    }
+
+                    // B. Release folder icon (release playlist art first; fallback: first valid track art; NEVER channel avatar!)
+                    let mut rel_icon_status: Option<String> = None;
+                    if settings_c.create_folder_icons {
+                        let art_mgr_local = svc.build_artwork_mgr(&settings_c);
+                        let ffmpeg_local = svc.build_ffmpeg(&settings_c);
+                        let mut rel_sources: Vec<(String, ArtworkSourceKind)> = Vec::new();
+                        if let Some(ra) = pl_col.artwork_url.as_ref().or(pl.artwork_url.as_ref()) {
+                            rel_sources.push((ra.clone(), ArtworkSourceKind::SquareReleaseArt));
+                        }
+                        if let Some(first_art) =
+                            pl_col.tracks.iter().find_map(|t| t.artwork_url.clone())
+                        {
+                            rel_sources.push((first_art, ArtworkSourceKind::SquareYtmThumbnail));
+                        }
+
+                        if let Some((asset, _kind)) =
+                            art_mgr_local.fetch_best_square(&rel_sources).await
+                        {
+                            match apply_folder_icon_from_bytes(
+                                &release_dir,
+                                &asset.data,
+                                folder_type,
+                                true,
+                            ) {
+                                Ok(st) => {
+                                    rel_icon_status = Some(format!("{st} (release artwork)"));
+                                    svc.logs.info(
+                                        "icon",
+                                        format!("Release icon ready — {}", release_dir.display()),
+                                        &st,
+                                        None,
+                                    );
+                                }
+                                Err(err) => {
+                                    rel_icon_status = Some(format!("failed: {err}"));
+                                    svc.logs.warn(
+                                        "icon",
+                                        format!("Release icon failed — {}", release_dir.display()),
+                                        err,
+                                        None,
+                                    );
+                                }
+                            }
+                        } else if settings_c.icon_first_frame_fallback {
+                            if let Some(first_url) =
+                                pl_col.tracks.iter().find_map(|t| t.source_url.clone())
+                            {
+                                let ytdlp_local = svc.build_ytdlp(&settings_c);
+                                let frame_owned = ytdlp_local
+                                    .inspect_url(&first_url, false)
+                                    .await
+                                    .ok()
+                                    .and_then(|inf| {
+                                        pick_best_frame_stream(
+                                            &inf,
+                                            settings_c.icon_first_frame_max_height,
+                                        )
+                                    });
+                                let frame_ref = frame_owned.as_ref().map(|(u, h)| (u.as_str(), h));
+                                if let Ok(st) = create_folder_icon(
+                                    &release_dir,
+                                    None,
+                                    frame_ref,
+                                    &art_mgr_local,
+                                    &ffmpeg_local,
+                                    true,
+                                    true,
+                                    folder_type,
+                                )
+                                .await
+                                {
+                                    rel_icon_status = Some(st);
+                                }
+                            }
+                        }
+                    }
+
+                    // Stage 5: verify release directory exists & build ordered jobs
+                    let mut jobs = Vec::new();
+                    if release_dir.is_dir() {
+                        for trk in &mut pl_col.tracks {
+                            trk.channel_name = Some(channel_name_c.clone());
+                            trk.playlist_title = Some(pl_col.name.clone());
+                            let mut job = TrackJob::new(ses_id.clone(), trk.clone());
+                            job.collection_name = Some(pl_col.name.clone());
+                            job.target_dir = Some(release_dir.to_string_lossy().to_string());
+                            job.folder_icon_status = rel_icon_status.clone();
+                            job.stages.metadata = StageStatus::Done;
+                            job.provider = if mode == DownloadMode::Audio {
+                                "youtube_music".into()
+                            } else {
+                                "youtube".into()
+                            };
+                            jobs.push(job);
+                        }
+                    }
+                    jobs
+                }));
+            }
+
+            // Preserve original release ordering!
+            for h in prep_handles {
+                if let Ok(rel_jobs) = h.await {
+                    combined_manifest.jobs.extend(rel_jobs);
+                }
+            }
+            if combined_manifest.jobs.is_empty() {
+                return Err(
+                    "No playable tracks were exposed by the selected releases/playlists."
+                        .to_string(),
+                );
+            }
+
+            // Stage 6: Persist ordered queue BEFORE starting downloads!
+            combined_manifest.status = "running".to_string();
+            for (order, job) in combined_manifest.jobs.iter().enumerate() {
+                let _ = self.db.save_queue_job(job, order, "pending");
+            }
+            self.persist_manifest(&mut combined_manifest)?;
+            combined_manifest
+        } else {
+            // Single track, playlist, Spotify album/playlist, or video channel tab
+            if let Some(idxs) = selected_indices {
+                let keep: HashSet<usize> = idxs.into_iter().collect();
+                collection.tracks = collection
+                    .tracks
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| keep.contains(i))
+                    .map(|(_, t)| t)
+                    .collect();
+            }
+            if collection.tracks.is_empty() {
+                return Err("No tracks or videos selected to queue.".to_string());
+            }
+
+            let target_dir = build_collection_folder(
+                &output_root,
+                &collection,
+                &settings.folder_structure,
+                &settings.playlist_folder_template,
+                &settings.release_folder_template,
+                &settings.video_channel_folder_template,
+            );
+
+            // Stage 3 & 4 & 5: Create dirs & folder icon BEFORE downloads!
+            std::fs::create_dir_all(&target_dir)
+                .map_err(|e| format!("Failed creating destination folder: {e}"))?;
+
+            let mut icon_status: Option<String> = None;
+            if settings.create_folder_icons && target_dir != output_root {
+                // If target_dir is Artist/Album and we have channel_artwork_url, icon Artist folder too!
+                if let (Some(parent), Some(ch_art)) =
+                    (target_dir.parent(), collection.channel_artwork_url.as_ref())
+                {
+                    if parent != output_root && parent.starts_with(&output_root) {
+                        if let Some(a) = art_mgr.fetch_and_validate(ch_art).await {
+                            let _ =
+                                apply_folder_icon_from_bytes(parent, &a.data, folder_type, true);
+                        }
+                    }
+                }
+
+                // Collection folder icon (album/release/playlist art first; never playlist collage for single track)
+                let mut col_sources: Vec<(String, ArtworkSourceKind)> = Vec::new();
+                if let Some(ref ca) = collection.artwork_url {
+                    col_sources.push((ca.clone(), ArtworkSourceKind::SquareReleaseArt));
+                }
+                if let Some(first_art) =
+                    collection.tracks.iter().find_map(|t| t.artwork_url.clone())
+                {
+                    col_sources.push((first_art, ArtworkSourceKind::SquareYtmThumbnail));
+                }
+                if let Some((asset, _)) = art_mgr.fetch_best_square(&col_sources).await {
+                    match apply_folder_icon_from_bytes(&target_dir, &asset.data, folder_type, true)
+                    {
+                        Ok(st) => {
+                            icon_status = Some(format!("{st} (artwork)"));
+                            self.logs.info(
+                                "icon",
+                                format!("Folder icon ready — {}", target_dir.display()),
+                                &st,
+                                None,
+                            );
+                        }
+                        Err(e) => {
+                            icon_status = Some(format!("failed: {e}"));
+                        }
+                    }
+                } else if settings.icon_first_frame_fallback {
+                    if let Some(first_url) =
+                        collection.tracks.iter().find_map(|t| t.source_url.clone())
+                    {
+                        let ytdlp = self.build_ytdlp(&settings);
+                        let frame_owned =
+                            ytdlp
+                                .inspect_url(&first_url, false)
+                                .await
+                                .ok()
+                                .and_then(|inf| {
+                                    pick_best_frame_stream(
+                                        &inf,
+                                        settings.icon_first_frame_max_height,
+                                    )
+                                });
+                        let frame_ref = frame_owned.as_ref().map(|(u, h)| (u.as_str(), h));
+                        if let Ok(st) = create_folder_icon(
+                            &target_dir,
+                            None,
+                            frame_ref,
+                            &art_mgr,
+                            &ffmpeg,
+                            true,
+                            true,
+                            folder_type,
+                        )
+                        .await
+                        {
+                            icon_status = Some(st);
+                        }
+                    }
+                }
+            }
+            collection.folder_icon_status = icon_status.clone();
+
+            let mut m = SessionManifest {
+                session_id: crate::models::new_id("ses"),
+                collection: collection.clone(),
+                jobs: Vec::new(),
+                created_at: utc_now_iso(),
+                updated_at: utc_now_iso(),
+                status: "running".to_string(),
+                output_dir: target_dir.to_string_lossy().to_string(),
+                audio_format: settings.audio_format.clone(),
+                bitrate_kbps: effective_bitrate(&settings),
+                quality_mode: serde_json::to_value(settings.quality_mode)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| "best_available".into()),
+                media_mode: mode,
+            };
+            for mut trk in collection.tracks {
+                if selected_format_id.is_some() && mode == DownloadMode::Video {
+                    trk.selected_format_id = selected_format_id.clone();
+                }
+                let mut job = TrackJob::new(m.session_id.clone(), trk);
+                job.collection_name = Some(collection.name.clone());
+                job.target_dir = Some(target_dir.to_string_lossy().to_string());
+                job.folder_icon_status = icon_status.clone();
+                job.stages.metadata = if job.track.title.is_empty() {
+                    StageStatus::Failed
+                } else {
+                    StageStatus::Done
+                };
+                job.provider = collection.source_provider.clone();
+                m.jobs.push(job);
+            }
+
+            // Stage 6: Persist ordered queue
+            for (order, job) in m.jobs.iter().enumerate() {
+                let _ = self.db.save_queue_job(job, order, "pending");
+            }
+            self.persist_manifest(&mut m)?;
+            m
+        };
+
+        // Stage 7: Start media downloads now that folders & icons are ready!
+        let service = self.clone();
+        let manifest_bg = manifest.clone();
+        tokio::spawn(async move {
+            service.run_session(manifest_bg, settings, None).await;
+        });
+        Ok(manifest)
+    }
+
+    pub async fn run_session(
+        &self,
+        manifest: SessionManifest,
+        settings: AppSettings,
+        job_ids: Option<HashSet<String>>,
+    ) {
+        let lock = {
+            let mut map = self.session_locks.lock().await;
+            map.entry(manifest.session_id.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _guard = lock.lock().await;
+
+        let shared_manifest = Arc::new(Mutex::new(manifest.clone()));
+        let concurrency = if manifest.collection.resource_type == ResourceType::Playlist {
+            settings.playlist_concurrency.max(1)
+        } else {
+            settings.concurrency.max(1)
+        };
+        let sem = Arc::new(Semaphore::new(concurrency));
+
+        let targets: Vec<TrackJob> = manifest
+            .jobs
+            .iter()
+            .filter(|j| !j.is_complete && job_ids.as_ref().is_none_or(|s| s.contains(&j.job_id)))
+            .cloned()
+            .collect();
+
+        let mut handles = Vec::new();
+        for (order, job) in targets.into_iter().enumerate() {
+            let _ = self.db.save_queue_job(&job, order, "pending");
+            let (tx, rx) = watch::channel(ControlSignal::Running);
+            {
+                let mut ctrls = self.controls.write().await;
+                ctrls.insert(job.job_id.clone(), tx);
+            }
+
+            let svc = self.clone();
+            let sm = shared_manifest.clone();
+            let sem_c = sem.clone();
+            let settings_c = settings.clone();
+            handles.push(tokio::spawn(async move {
+                let _permit = sem_c.acquire_owned().await;
+                let updated = svc.execute_job(job, &settings_c, rx).await;
+                if updated.is_complete
+                    || matches!(updated.overall_status(), "skipped" | "failed" | "cancelled")
+                {
+                    svc.db.remove_queue_job(&updated.job_id);
+                }
+                {
+                    let mut ctrls = svc.controls.write().await;
+                    ctrls.remove(&updated.job_id);
+                }
+                {
+                    let mut m = sm.lock().await;
+                    if let Some(slot) = m.jobs.iter_mut().find(|x| x.job_id == updated.job_id) {
+                        *slot = updated.clone();
+                    }
+                    let _ = svc.persist_manifest(&mut m);
+                    svc.emit("session-updated", &*m);
+                }
+            }));
+        }
+
+        for h in handles {
+            let _ = h.await;
+        }
+
+        // Emit final session status & notification hook (non-blocking)
+        let mut final_m = shared_manifest.lock().await;
+        let failed_count = final_m
+            .jobs
+            .iter()
+            .filter(|j| j.overall_status() == "failed")
+            .count();
+        let completed_count = final_m
+            .jobs
+            .iter()
+            .filter(|j| j.overall_status() == "completed")
+            .count();
+        if final_m
+            .jobs
+            .iter()
+            .any(|j| j.overall_status() == "cancelled")
+        {
+            final_m.status = "cancelled".into();
+        } else if final_m.jobs.iter().any(|j| {
+            matches!(
+                j.stages.matching,
+                StageStatus::NeedsReview | StageStatus::NeedsAuthorization
+            )
+        }) {
+            final_m.status = "awaiting_review".into();
+        } else if failed_count > 0 {
+            final_m.status = "completed_with_errors".into();
+        } else {
+            final_m.status = "completed".into();
+        }
+        let _ = self.persist_manifest(&mut final_m);
+        self.emit("session-updated", &*final_m);
+        self.emit(
+            "notify-event",
+            &json!({
+                "kind": if failed_count > 0 { "failure" } else if final_m.jobs.len() > 1 { "playlist" } else { "individual" },
+                "title": if failed_count > 0 { "Download finished with errors" } else { "Collection ready" },
+                "body": format!("{} — {} completed, {} failed", final_m.collection.name, completed_count, failed_count),
+                "session_id": final_m.session_id,
+            }),
+        );
+        if settings.auto_open_output_on_complete && final_m.status == "completed" {
+            let _ = crate::paths::open_containing_folder(Path::new(&final_m.output_dir));
+        }
+    }
+
+    async fn execute_job(
+        &self,
+        mut job: TrackJob,
+        settings: &AppSettings,
+        control: watch::Receiver<ControlSignal>,
+    ) -> TrackJob {
+        let base_dir = PathBuf::from(
+            job.target_dir
+                .clone()
+                .unwrap_or_else(|| settings.output_dir.clone()),
+        );
+        let ytdlp = self.build_ytdlp(settings);
+        let ffmpeg = self.build_ffmpeg(settings);
+        let enrichers = self.build_enrichers(settings);
+        let matcher = CandidateMatcher::new(
+            settings.match_auto_threshold,
+            settings.match_review_threshold,
+        );
+        let art_mgr = self.build_artwork_mgr(settings);
+
+        if job.media_mode == DownloadMode::Video {
+            return self
+                .execute_video_job(job, &base_dir, settings, &ytdlp, &ffmpeg, control)
+                .await;
+        }
+
+        // ── AUDIO MODE WORKFLOW ─────────────────────────────────────────────
+        // Stage 1: Metadata enrichment (non-fatal)
+        job.current_stage = "metadata".into();
+        job.stages.metadata = StageStatus::Running;
+        self.emit_job(&job);
+        if settings.enrich_metadata && !job.track.title.is_empty() {
+            enrichers.enrich_track(&mut job.track).await;
+        }
+        if detect_is_likely_playlist_collage(job.track.artwork_url.as_deref()) {
+            job.track.artwork_url = None;
+        }
+        job.stages.metadata = if job.track.title.is_empty() {
+            StageStatus::Failed
+        } else {
+            StageStatus::Done
+        };
+        self.emit_job(&job);
+
+        if check_control(&control).is_err() {
+            return mark_control_exit(job, &control, self);
+        }
+
+        // Stage 2: Official YouTube Music ATV Catalogue Resolution / Spotify Matching
+        job.current_stage = "matching".into();
+        job.stages.matching = StageStatus::Running;
+        self.emit_job(&job);
+        if !self
+            .resolve_audio_match(&mut job, settings, &ytdlp, &matcher)
+            .await
+        {
+            self.emit_job(&job);
+            return job;
+        }
+
+        // Stage 3: Authorization gate
+        let Some(cand) = job.selected_candidate.clone() else {
+            job.stages.matching = StageStatus::Failed;
+            job.error_message = Some("No audio source selected.".into());
+            self.emit_job(&job);
+            return job;
+        };
+        let is_atv = cand
+            .music_video_type
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV"));
+        let auto_ok = job.match_decision == MatchDecision::AutoApproved
+            && (cand.confidence >= settings.match_auto_threshold || is_atv)
+            && settings.authorization_mode != AuthorizationMode::AuthorizedOnly;
+        let is_authorized = job.user_authorized || cand.is_authorized_source || auto_ok;
+        if !is_authorized {
+            job.stages.matching = StageStatus::NeedsAuthorization;
+            job.current_stage = "awaiting authorization".into();
+            job.error_message =
+                Some("Confirm download permission in Candidate Review before queuing.".into());
+            self.emit_job(&job);
+            return job;
+        }
+        job.stages.matching = StageStatus::Done;
+        job.error_message = None;
+        self.emit_job(&job);
+
+        // Duplicate / conflict policy
+        let mut target_path = build_output_path(
+            &base_dir,
+            &job.track,
+            &settings.audio_format,
+            &settings.filename_template,
+            "",
+            false,
+        );
+        if settings.detect_duplicates {
+            if let Some(dup) = self
+                .db
+                .find_completed_job_by_identity(&job.track.canonical_identity())
+            {
+                if let Some(ref dp) = dup.output_path {
+                    if Path::new(dp).is_file() && settings.conflict_policy == ConflictPolicy::Skip {
+                        job.output_path = Some(dp.clone());
+                        job.stages.downloading = StageStatus::Skipped;
+                        job.stages.conversion = StageStatus::Skipped;
+                        job.stages.tagging = StageStatus::Skipped;
+                        job.stages.artwork = StageStatus::Skipped;
+                        job.stages.verification = StageStatus::Done;
+                        job.is_complete = true;
+                        job.current_stage = "skipped (duplicate)".into();
+                        self.emit_job(&job);
+                        return job;
+                    }
+                }
+            }
+        }
+        if target_path.exists() {
+            match settings.conflict_policy {
+                ConflictPolicy::Skip => {
+                    job.output_path = Some(target_path.to_string_lossy().to_string());
+                    job.stages.downloading = StageStatus::Skipped;
+                    job.stages.conversion = StageStatus::Skipped;
+                    job.stages.tagging = StageStatus::Skipped;
+                    job.stages.artwork = StageStatus::Skipped;
+                    job.stages.verification = StageStatus::Done;
+                    job.is_complete = true;
+                    job.current_stage = "skipped (exists)".into();
+                    self.emit_job(&job);
+                    return job;
+                }
+                ConflictPolicy::Rename => {
+                    target_path = build_output_path(
+                        &base_dir,
+                        &job.track,
+                        &settings.audio_format,
+                        &settings.filename_template,
+                        "",
+                        true,
+                    );
+                }
+                ConflictPolicy::Overwrite => {}
+            }
+        }
+
+        // Stage 4: Download audio with retries + partial resume
+        let raw_path = match self
+            .download_audio_with_retries(&mut job, &cand.url, settings, &ytdlp, control.clone())
+            .await
+        {
+            Ok(p) => p,
+            Err(reason) if reason == "__PAUSED__" || reason == "__CANCELLED__" => {
+                return mark_control_exit(job, &control, self);
+            }
+            Err(err) => {
+                job.stages.downloading = StageStatus::Failed;
+                job.current_stage = "download failed".into();
+                job.error_message = Some(err.clone());
+                self.logs.error(
+                    "download",
+                    format!("Audio download failed for '{}'", job.track.title),
+                    err,
+                    Some(job.job_id.clone()),
+                );
+                self.emit_job(&job);
+                return job;
+            }
+        };
+
+        // Stage 5: FFmpeg conversion & honest quality comparison
+        job.current_stage = "converting".into();
+        job.stages.conversion = StageStatus::Running;
+        job.progress_percent = 80.0;
+        self.emit_job(&job);
+
+        let temp_converted =
+            get_work_dir().join(format!("{}.{}", job.job_id, settings.audio_format));
+        match ffmpeg
+            .convert_audio(
+                &raw_path,
+                &temp_converted,
+                &settings.audio_format,
+                effective_bitrate(settings),
+                settings.quality_mode,
+            )
+            .await
+        {
+            Ok((_, comparison)) => {
+                job.quality = Some(comparison);
+                job.stages.conversion = StageStatus::Done;
+            }
+            Err(err) => {
+                job.stages.conversion = StageStatus::Failed;
+                job.error_message = Some(format!("Conversion failed: {err}"));
+                job.current_stage = "conversion failed".into();
+                self.logs.error(
+                    "ffmpeg",
+                    format!("Conversion failed for '{}'", job.track.title),
+                    err,
+                    Some(job.job_id.clone()),
+                );
+                self.emit_job(&job);
+                return job;
+            }
+        }
+
+        // Stage 6: Square 1:1 album artwork (prioritized sources; center-crop 16:9 ONLY as fallback!)
+        let mut art_asset = None;
+        if settings.embed_artwork {
+            job.current_stage = "artwork".into();
+            job.stages.artwork = StageStatus::Running;
+            self.emit_job(&job);
+
+            let mut art_sources: Vec<(String, ArtworkSourceKind)> = Vec::new();
+            let push_art = |list: &mut Vec<(String, ArtworkSourceKind)>, url: &str| {
+                let low = url.to_lowercase();
+                if detect_is_likely_playlist_collage(Some(url)) {
+                    return;
+                }
+                let kind = if low.contains("i.scdn.co")
+                    || low.contains("coverartarchive.org")
+                    || low.contains("mzstatic.com")
+                    || low.contains("yt3.googleusercontent.com")
+                    || low.contains("lh3.googleusercontent.com")
+                {
+                    ArtworkSourceKind::SquareAlbumArt
+                } else if low.contains("i.ytimg.com") || low.contains("img.youtube.com") {
+                    ArtworkSourceKind::VideoThumbnailCropFallback
+                } else {
+                    ArtworkSourceKind::SquareYtmThumbnail
+                };
+                list.push((url.to_string(), kind));
+            };
+
+            if let Some(ref u) = cand.thumbnail_url {
+                push_art(&mut art_sources, u);
+            }
+            if let Some(ref u) = job.track.artwork_url {
+                push_art(&mut art_sources, u);
+            }
+
+            if let Some((asset, kind)) = art_mgr.fetch_best_square(&art_sources).await {
+                let crop_note = if kind == ArtworkSourceKind::VideoThumbnailCropFallback {
+                    "center-cropped 1:1"
+                } else {
+                    "square"
+                };
+                job.artwork_status = format!(
+                    "{}x{} {} ({})",
+                    asset.width, asset.height, crop_note, asset.mime_type
+                );
+                job.stages.artwork = StageStatus::Done;
+                art_asset = Some(asset);
+            } else {
+                job.artwork_status = "missing".into();
+                job.stages.artwork = StageStatus::Failed;
+            }
+        } else {
+            job.stages.artwork = StageStatus::Skipped;
+            job.artwork_status = "disabled".into();
+        }
+
+        // Stage 7: Tagging & read-back verification (including square cover check!)
+        job.current_stage = "tagging".into();
+        job.stages.tagging = StageStatus::Running;
+        job.progress_percent = 92.0;
+        self.emit_job(&job);
+        let tag_res = embed_metadata_and_artwork(
+            &temp_converted,
+            &job.track,
+            art_asset.as_ref(),
+            settings.embed_metadata,
+            settings.embed_artwork,
+        );
+        if tag_res.artwork_verified && tag_res.artwork_is_square {
+            job.artwork_status = format!(
+                "{}x{} square verified ({})",
+                tag_res.artwork_width.unwrap_or(0),
+                tag_res.artwork_height.unwrap_or(0),
+                tag_res.artwork_mime
+            );
+        }
+        job.stages.tagging = if tag_res.ok {
+            if settings.embed_metadata {
+                StageStatus::Done
+            } else {
+                StageStatus::Skipped
+            }
+        } else {
+            StageStatus::Failed
+        };
+
+        // Stage 8: Final FFprobe verification before moving into destination
+        job.current_stage = "verifying".into();
+        job.stages.verification = StageStatus::Running;
+        self.emit_job(&job);
+        let final_probe = ffmpeg.probe_file(&temp_converted).await;
+        let mut errors = tag_res.errors;
+        if let Some(ref e) = final_probe.error {
+            errors.push(format!("FFprobe verification failed: {e}"));
+        }
+        if final_probe.file_size_bytes == 0 {
+            errors.push("Output file is empty.".into());
+        }
+        if !errors.is_empty() {
+            job.verification_errors = errors.clone();
+            job.stages.verification = StageStatus::Failed;
+            job.error_message = Some(errors.join("; "));
+            job.current_stage = "verification failed".into();
+            self.emit_job(&job);
+            return job;
+        }
+
+        if let Some(parent) = target_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::rename(&temp_converted, &target_path).is_err() {
+            if let Err(e) = std::fs::copy(&temp_converted, &target_path) {
+                job.stages.verification = StageStatus::Failed;
+                job.error_message = Some(format!("Failed moving output to destination: {e}"));
+                self.emit_job(&job);
+                return job;
+            }
+            let _ = std::fs::remove_file(&temp_converted);
+        }
+        let _ = std::fs::remove_file(&raw_path);
+
+        job.output_path = Some(target_path.to_string_lossy().to_string());
+        job.temp_path = None;
+        job.stages.verification = StageStatus::Done;
+        job.progress_percent = 100.0;
+        job.speed_text.clear();
+        job.eta_text.clear();
+        job.is_complete = true;
+        job.error_message = None;
+        job.current_stage = "completed".into();
+        self.logs.info(
+            "verify",
+            format!(
+                "Saved '{}'",
+                target_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+            ),
+            final_probe.quality_label(),
+            Some(job.job_id.clone()),
+        );
+        self.emit_job(&job);
+        job
+    }
+
+    async fn execute_video_job(
+        &self,
+        mut job: TrackJob,
+        base_dir: &Path,
+        settings: &AppSettings,
+        ytdlp: &YtDlpProcessEngine,
+        ffmpeg: &FFmpegTools,
+        control: watch::Receiver<ControlSignal>,
+    ) -> TrackJob {
+        let Some(src_url) = job.track.source_url.clone() else {
+            job.stages.downloading = StageStatus::Failed;
+            job.error_message = Some("No video URL available.".into());
+            self.emit_job(&job);
+            return job;
+        };
+        let video_url = extract_video_id_from_url(&src_url)
+            .map(|id| as_youtube_track_url(&id))
+            .unwrap_or(src_url);
+
+        job.stages.matching = StageStatus::Done;
+        job.stages.downloading = StageStatus::Running;
+        job.current_stage = "downloading video".into();
+        self.emit_job(&job);
+
+        let _ = std::fs::create_dir_all(base_dir);
+        let rendered_name = crate::naming::render_track_filename(
+            &job.track,
+            &settings.video_container,
+            &settings.video_filename_template,
+        );
+        let stem = Path::new(&rendered_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video")
+            .to_string();
+        let output_tmpl = base_dir
+            .join(format!("{stem}.%(ext)s"))
+            .to_string_lossy()
+            .to_string();
+
+        let req = VideoDownloadRequest {
+            url: video_url,
+            output_template: output_tmpl,
+            format_id: job.track.selected_format_id.clone(),
+            resolution: settings.video_resolution.clone(),
+            container: settings.video_container.clone(),
+            codec_pref: settings.video_codec_pref.clone(),
+            audio_pref: settings.video_audio_pref.clone(),
+            merge_no_reencode: settings.video_merge_no_reencode,
+            embed_thumbnail: settings.video_embed_thumbnail,
+            resume_partial: settings.resume_partial,
+        };
+
+        let svc = self.clone();
+        let job_snapshot = Arc::new(Mutex::new(job.clone()));
+        let js_cb = job_snapshot.clone();
+        let on_prog: Arc<dyn Fn(ProgressUpdate) + Send + Sync> = Arc::new(move |u| {
+            if let Ok(mut g) = js_cb.try_lock() {
+                g.progress_percent = (u.percent * 0.94).clamp(0.0, 94.0);
+                g.speed_text = u.speed_text;
+                g.eta_text = u.eta_text;
+                g.current_stage = if u.status == "finished" {
+                    "merging streams".into()
+                } else {
+                    "downloading video".into()
+                };
+                svc.emit("job-updated", &*g);
+            }
+        });
+
+        match ytdlp.download_video(req, control.clone(), on_prog).await {
+            Ok(Some(out_path)) => {
+                job.stages.downloading = StageStatus::Done;
+                job.stages.conversion = StageStatus::Done;
+                job.stages.tagging = StageStatus::Done;
+                job.stages.artwork = StageStatus::Skipped;
+                job.current_stage = "verifying".into();
+                self.emit_job(&job);
+                let probe = ffmpeg.probe_file(&out_path).await;
+                if let Some(e) = probe.error {
+                    job.stages.verification = StageStatus::Failed;
+                    job.error_message = Some(format!("Video verification failed: {e}"));
+                } else {
+                    job.output_path = Some(out_path.to_string_lossy().to_string());
+                    job.stages.verification = StageStatus::Done;
+                    job.is_complete = true;
+                    job.progress_percent = 100.0;
+                    job.current_stage = "completed".into();
+                    self.logs.info(
+                        "verify",
+                        format!(
+                            "Saved video '{}'",
+                            out_path.file_name().and_then(|n| n.to_str()).unwrap_or("")
+                        ),
+                        probe.quality_label(),
+                        Some(job.job_id.clone()),
+                    );
+                }
+            }
+            Ok(None) => {
+                job.stages.downloading = StageStatus::Failed;
+                job.error_message =
+                    Some("Video download completed without reporting output file path.".into());
+            }
+            Err(r) if r == "__PAUSED__" || r == "__CANCELLED__" => {
+                return mark_control_exit(job, &control, self);
+            }
+            Err(err) => {
+                job.stages.downloading = StageStatus::Failed;
+                job.current_stage = "download failed".into();
+                job.error_message = Some(err.clone());
+                self.logs.error(
+                    "download",
+                    format!("Video download failed for '{}'", job.track.title),
+                    err,
+                    Some(job.job_id.clone()),
+                );
+            }
+        }
+        job.speed_text.clear();
+        job.eta_text.clear();
+        self.emit_job(&job);
+        job
+    }
+
+    /// Resolve official YouTube Music Art Track (`MUSIC_VIDEO_TYPE_ATV`) for BOTH Spotify AND
+    /// YouTube-native Audio Mode workflows! Never silently substitutes an ordinary video upload.
+    async fn resolve_audio_match(
+        &self,
+        job: &mut TrackJob,
+        settings: &AppSettings,
+        ytdlp: &YtDlpProcessEngine,
+        matcher: &CandidateMatcher,
+    ) -> bool {
+        if job.selected_candidate.is_some() && job.match_decision == MatchDecision::UserApproved {
+            return true;
+        }
+        if let Some((saved_cand, note)) =
+            self.db.get_approved_source(&job.track.canonical_identity())
+        {
+            job.selected_candidate = Some(saved_cand.clone());
+            job.candidates = vec![saved_cand];
+            job.match_decision = MatchDecision::UserApproved;
+            job.user_authorized = true;
+            job.authorization_note = note;
+            return true;
+        }
+
+        let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
+
+        // ── YouTube / YouTube Music URL in Audio Mode ───────────────────────
+        if let Some(ref src_url) = job.track.source_url.clone() {
+            if !src_url.contains("spotify.com") {
+                let is_yt = src_url.contains("youtube.com") || src_url.contains("youtu.be");
+                if !is_yt || !settings.prefer_youtube_music_audio {
+                    // Non-YouTube direct URL or user disabled YTM routing
+                    let cand = MatchCandidate {
+                        url: src_url.clone(),
+                        title: job.track.title.clone(),
+                        uploader: job.track.channel_name.clone().unwrap_or_default(),
+                        channel: job.track.channel_name.clone().unwrap_or_default(),
+                        duration_seconds: job.track.duration_seconds,
+                        provider: job.provider.clone(),
+                        thumbnail_url: job.track.artwork_url.clone(),
+                        is_authorized_source: true,
+                        authorization_basis: "user_supplied_url".into(),
+                        confidence: 1.0,
+                        ..Default::default()
+                    };
+                    job.selected_candidate = Some(cand.clone());
+                    job.candidates = vec![cand];
+                    job.match_decision = MatchDecision::AutoApproved;
+                    job.user_authorized = true;
+                    job.source_kind = Some("direct".into());
+                    return true;
+                }
+
+                // Step 1: Check true `musicVideoType` of this video ID via YTM InnerTube `next`!
+                let orig_vid = extract_video_id_from_url(src_url);
+                let mut orig_mvt = job.track.video_type.clone().unwrap_or_default();
+                let mut orig_thumb = job.track.artwork_url.clone();
+                if let Some(ref vid) = orig_vid {
+                    if let Ok(ytm_info) = scraper.inspect_music_track(vid).await {
+                        if !ytm_info.music_video_type.is_empty() {
+                            orig_mvt = ytm_info.music_video_type.clone();
+                            job.track.video_type = Some(ytm_info.music_video_type.clone());
+                        }
+                        if ytm_info.is_atv() {
+                            // Already a genuine YouTube Music Art Track!
+                            if let Some(sq_art) = ytm_info.artwork_url.clone() {
+                                job.track.artwork_url = Some(sq_art.clone());
+                                orig_thumb = Some(sq_art);
+                            }
+                            if let Some(ref alb) = ytm_info.album {
+                                job.track.album = Some(alb.clone());
+                            }
+                            if let Some(ref art) = ytm_info.artist {
+                                job.track.primary_artist = clean_topic_author(art);
+                                job.track.artists = vec![job.track.primary_artist.clone()];
+                            }
+                            if job.track.duration_seconds.is_none() {
+                                job.track.duration_seconds = ytm_info.duration_seconds;
+                            }
+                            let music_url = as_music_track_url(vid);
+                            let cand = MatchCandidate {
+                                url: music_url,
+                                title: job.track.title.clone(),
+                                artist: Some(job.track.primary_artist.clone()),
+                                uploader: format!("{} - Topic", job.track.primary_artist),
+                                channel: format!("{} - Topic", job.track.primary_artist),
+                                album: job.track.album.clone(),
+                                duration_seconds: job.track.duration_seconds,
+                                provider: "ytmusic_catalogue".into(),
+                                thumbnail_url: orig_thumb,
+                                is_authorized_source: true,
+                                authorization_basis: "ytmusic_atv_catalogue".into(),
+                                confidence: 1.0,
+                                music_video_type: Some("MUSIC_VIDEO_TYPE_ATV".into()),
+                                is_fallback_source: false,
+                                selection_note: Some(
+                                    "Official YouTube Music Art Track (ATV)".into(),
+                                ),
+                                ..Default::default()
+                            };
+                            job.selected_candidate = Some(cand.clone());
+                            job.candidates = vec![cand];
+                            job.match_decision = MatchDecision::AutoApproved;
+                            job.user_authorized = true;
+                            job.source_kind = Some("ytm_atv".into());
+                            job.is_fallback_source = false;
+                            job.selection_note = Some("Official YouTube Music Art Track".into());
+                            return true;
+                        }
+                    }
+                }
+
+                // Step 2: Entry is OMV/UGC/unknown -> reproduce Spotify-to-YTM Songs ATV search!
+                let (parsed_artist, parsed_title) = split_artist_title(
+                    &job.track.title,
+                    job.track
+                        .channel_name
+                        .as_deref()
+                        .unwrap_or(&job.track.primary_artist),
+                );
+                let query = build_ytm_song_query(&parsed_artist, &parsed_title);
+                let mut match_track = job.track.clone();
+                if !parsed_artist.is_empty() {
+                    match_track.primary_artist = parsed_artist.clone();
+                    match_track.artists = vec![parsed_artist.clone()];
+                }
+                match_track.title = parsed_title.clone();
+
+                let search_limit = settings.search_result_limit.max(8);
+                let song_candidates = scraper
+                    .search_songs(&query, search_limit)
+                    .await
+                    .unwrap_or_default();
+
+                let (mut scored, selected_atv, decision) =
+                    matcher.evaluate_ytm_catalogue_upgrade(&match_track, song_candidates);
+
+                // Always keep the original video entry in candidates labeled clearly as a fallback!
+                let orig_music_url = orig_vid
+                    .as_deref()
+                    .map(as_music_track_url)
+                    .unwrap_or_else(|| src_url.clone());
+                let fallback_cand = MatchCandidate {
+                    url: orig_music_url,
+                    title: format!("{} [Fallback: YouTube Video]", job.track.title),
+                    artist: (!parsed_artist.is_empty()).then_some(parsed_artist.clone()),
+                    uploader: job.track.channel_name.clone().unwrap_or_default(),
+                    channel: job.track.channel_name.clone().unwrap_or_default(),
+                    duration_seconds: job.track.duration_seconds,
+                    provider: "youtube_fallback".into(),
+                    thumbnail_url: orig_thumb,
+                    is_authorized_source: false,
+                    authorization_basis: "fallback_youtube_video".into(),
+                    confidence: 0.45,
+                    music_video_type: (!orig_mvt.is_empty()).then_some(orig_mvt.clone()),
+                    is_fallback_source: true,
+                    selection_note: Some(
+                        "Original YouTube video upload (not an official Music catalogue track)"
+                            .into(),
+                    ),
+                    ..Default::default()
+                };
+
+                if decision == MatchDecision::AutoApproved {
+                    if let Some(mut atv) = selected_atv {
+                        let note = format!(
+                            "Upgraded from {} to official YouTube Music Art Track ({})",
+                            if orig_mvt.is_empty() {
+                                "video upload"
+                            } else {
+                                &orig_mvt
+                            },
+                            atv.url
+                        );
+                        self.logs.info(
+                            "matcher",
+                            format!("Selected ATV Art Track for '{}'", parsed_title),
+                            &note,
+                            Some(job.job_id.clone()),
+                        );
+                        atv.is_authorized_source = true;
+                        atv.is_fallback_source = false;
+                        atv.selection_note = Some(note.clone());
+
+                        // Apply clean official ATV metadata & square album cover!
+                        if !atv.title.is_empty() {
+                            job.track.title = atv.title.clone();
+                        }
+                        if let Some(ref a) = atv.artist {
+                            let ca = clean_topic_author(a);
+                            if !ca.is_empty() {
+                                job.track.primary_artist = ca.clone();
+                                job.track.artists = vec![ca];
+                            }
+                        }
+                        if let Some(ref alb) = atv.album {
+                            if job.track.album.is_none() {
+                                job.track.album = Some(alb.clone());
+                            }
+                        }
+                        if let Some(ref art) = atv.thumbnail_url {
+                            job.track.artwork_url = Some(upgrade_ytm_square_artwork_url(art));
+                        }
+                        if let Some(vid) = extract_video_id_from_url(&atv.url) {
+                            job.track.source_ids.insert("youtube".into(), vid);
+                        }
+                        job.track.video_type = Some("MUSIC_VIDEO_TYPE_ATV".into());
+
+                        scored.push(fallback_cand);
+                        job.candidates = scored;
+                        job.selected_candidate = Some(atv);
+                        job.match_decision = MatchDecision::AutoApproved;
+                        job.user_authorized = true;
+                        job.source_kind = Some("ytm_atv".into());
+                        job.is_fallback_source = false;
+                        job.selection_note = Some(note);
+                        return true;
+                    }
+                }
+
+                // Step 3: No valid ATV catalogue track found — explicit fallback decision (NEVER silent default!)
+                scored.push(fallback_cand.clone());
+                job.candidates = scored;
+                job.is_fallback_source = true;
+                let msg = "No official YouTube Music Art Track (ATV) found. Normal YouTube video upload is available only as an explicit fallback.".to_string();
+                if settings.allow_youtube_video_fallback {
+                    self.logs.warn(
+                        "matcher",
+                        format!(
+                            "Fallback video used for '{}' (setting enabled)",
+                            job.track.title
+                        ),
+                        &msg,
+                        Some(job.job_id.clone()),
+                    );
+                    let mut fb = fallback_cand;
+                    fb.is_authorized_source = true;
+                    job.selected_candidate = Some(fb);
+                    job.match_decision = MatchDecision::AutoApproved;
+                    job.user_authorized = true;
+                    job.source_kind = Some("fallback_video".into());
+                    job.selection_note = Some(msg);
+                    return true;
+                }
+
+                self.logs.warn(
+                    "matcher",
+                    format!("Held '{}' for review — no ATV track found", job.track.title),
+                    &msg,
+                    Some(job.job_id.clone()),
+                );
+                job.selected_candidate = Some(fallback_cand);
+                job.match_decision = MatchDecision::Ambiguous;
+                job.stages.matching = StageStatus::NeedsReview;
+                job.current_stage = "needs review (no ATV track)".into();
+                job.source_kind = Some("fallback_pending_review".into());
+                job.selection_note = Some(msg.clone());
+                job.error_message = Some(msg);
+                return false;
+            }
+        }
+
+        // ── Spotify / Search discovery via YouTube Music ATV Songs search + fallback ──
+        let query = build_search_query(&job.track.artists, &job.track.title);
+        let ytm_query =
+            build_ytm_song_query(&job.track.effective_primary_artist(), &job.track.title);
+        let mut raw_candidates = Vec::new();
+        if settings.search_provider == "ytmsearch" {
+            if let Ok(mut crawled) = scraper
+                .search(&ytm_query, settings.search_result_limit.max(8))
+                .await
+            {
+                let mut inspected = 0usize;
+                for c in &mut crawled {
+                    if inspected < 3 && (c.duration_seconds.is_none() || c.album.is_none()) {
+                        inspected += 1;
+                        if let Ok(info) = ytdlp.inspect_url(&c.url, false).await {
+                            if let Some(det) = info_json_to_candidate(&info, &c.provider) {
+                                c.duration_seconds = c.duration_seconds.or(det.duration_seconds);
+                                c.album = c.album.clone().or(det.album);
+                                c.license = det.license.or(c.license.clone());
+                                c.source_codec = det.source_codec;
+                                c.source_bitrate_kbps = det.source_bitrate_kbps;
+                                c.source_is_lossless = det.source_is_lossless;
+                            }
+                        }
+                    }
+                }
+                raw_candidates = crawled;
+            }
+        }
+        if raw_candidates.is_empty() {
+            if let Ok(found) = ytdlp.search_yt(&query, settings.search_result_limit).await {
+                raw_candidates = found;
+            }
+        }
+
+        let (scored, selected, decision) = matcher.evaluate_candidates(&job.track, raw_candidates);
+        job.candidates = scored;
+        job.selected_candidate = selected.clone();
+        job.match_decision = decision;
+
+        if let Some(ref sel) = selected {
+            let is_atv = sel
+                .music_video_type
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV"));
+            job.source_kind = Some(if is_atv {
+                "spotify_matched_atv".into()
+            } else {
+                "spotify_matched_other".into()
+            });
+            job.is_fallback_source = !is_atv;
+            job.selection_note = Some(if is_atv {
+                "Matched official YouTube Music Art Track (ATV)".into()
+            } else {
+                "Matched non-ATV discovery source".into()
+            });
+        }
+
+        match decision {
+            MatchDecision::NoMatch | MatchDecision::Rejected => {
+                job.stages.matching = StageStatus::Failed;
+                job.current_stage = "match rejected".into();
+                job.error_message = Some(if decision == MatchDecision::NoMatch {
+                    "No confident matching audio source found.".into()
+                } else {
+                    "Top candidate was rejected due to mismatch or unwanted version markers.".into()
+                });
+                false
+            }
+            MatchDecision::Ambiguous => {
+                job.stages.matching = StageStatus::NeedsReview;
+                job.current_stage = "needs review".into();
+                job.error_message = Some(
+                    "Ambiguous match — open Candidate Review to select an approved source.".into(),
+                );
+                false
+            }
+            _ => {
+                if settings.authorization_mode == AuthorizationMode::AuthorizedOnly
+                    && selected.as_ref().is_some_and(|c| !c.is_authorized_source)
+                {
+                    job.stages.matching = StageStatus::NeedsAuthorization;
+                    job.current_stage = "needs authorization".into();
+                    job.error_message = Some(
+                        "Authorized-only mode: confirm permission in Candidate Review.".into(),
+                    );
+                    false
+                } else {
+                    true
+                }
+            }
+        }
+    }
+
+    async fn download_audio_with_retries(
+        &self,
+        job: &mut TrackJob,
+        url: &str,
+        settings: &AppSettings,
+        ytdlp: &YtDlpProcessEngine,
+        control: watch::Receiver<ControlSignal>,
+    ) -> Result<PathBuf, String> {
+        let temp_dir = get_temp_downloads_dir();
+        let max_attempts = 1 + settings.max_retries;
+        let mut last_err = String::new();
+
+        for attempt in 1..=max_attempts {
+            check_control(&control)?;
+            job.retries_used = attempt - 1;
+            job.stages.downloading = StageStatus::Running;
+            job.current_stage = if attempt == 1 {
+                "downloading".into()
+            } else {
+                format!("retrying ({attempt}/{max_attempts})")
+            };
+            self.emit_job(job);
+
+            let svc = self.clone();
+            let job_snap = Arc::new(Mutex::new(job.clone()));
+            let js_cb = job_snap.clone();
+            let on_prog: Arc<dyn Fn(ProgressUpdate) + Send + Sync> = Arc::new(move |u| {
+                if let Ok(mut g) = js_cb.try_lock() {
+                    g.progress_percent = (u.percent * 0.78).clamp(0.0, 78.0);
+                    g.speed_text = u.speed_text;
+                    g.eta_text = u.eta_text;
+                    g.current_stage = "downloading".into();
+                    svc.emit("job-updated", &*g);
+                }
+            });
+
+            match ytdlp
+                .download_audio(
+                    url,
+                    &temp_dir,
+                    &job.job_id,
+                    settings.quality_mode,
+                    settings.resume_partial,
+                    control.clone(),
+                    on_prog,
+                )
+                .await
+            {
+                Ok(p) => {
+                    job.temp_path = Some(p.to_string_lossy().to_string());
+                    job.stages.downloading = StageStatus::Done;
+                    job.progress_percent = 78.0;
+                    self.emit_job(job);
+                    return Ok(p);
+                }
+                Err(r) if r == "__PAUSED__" || r == "__CANCELLED__" => return Err(r),
+                Err(e) => {
+                    last_err = e;
+                    if attempt < max_attempts {
+                        let delay =
+                            settings.retry_backoff_seconds * 2_f64.powi((attempt - 1) as i32);
+                        tokio::time::sleep(std::time::Duration::from_secs_f64(delay)).await;
+                    }
+                }
+            }
+        }
+        Err(format!(
+            "Failed after {max_attempts} attempt(s): {last_err}"
+        ))
+    }
+
+    pub async fn pause_job(&self, job_id: &str) {
+        if let Some(tx) = self.controls.read().await.get(job_id) {
+            let _ = tx.send(ControlSignal::Paused);
+        }
+    }
+
+    pub async fn cancel_job(&self, job_id: &str) {
+        if let Some(tx) = self.controls.read().await.get(job_id) {
+            let _ = tx.send(ControlSignal::Cancelled);
+        }
+    }
+
+    pub async fn pause_all(&self) {
+        let ctrls = self.controls.read().await;
+        for tx in ctrls.values() {
+            let _ = tx.send(ControlSignal::Paused);
+        }
+    }
+
+    pub async fn cancel_all(&self) {
+        let ctrls = self.controls.read().await;
+        for tx in ctrls.values() {
+            let _ = tx.send(ControlSignal::Cancelled);
+        }
+    }
+
+    /// Remove DB job records ONLY (never deletes files on disk, never terminates active downloads!).
+    pub async fn remove_jobs(&self, job_ids: Vec<String>) -> Result<usize, String> {
+        let active = self.active_job_ids().await;
+        let safe_ids: Vec<String> = job_ids
+            .into_iter()
+            .filter(|id| !active.contains(id))
+            .collect();
+        self.db.remove_jobs_bulk(&safe_ids)
+    }
+
+    pub async fn clear_jobs_by_status(&self, statuses: Vec<String>) -> Result<usize, String> {
+        let active = self.active_job_ids().await;
+        let refs: Vec<&str> = statuses
+            .iter()
+            .map(String::as_str)
+            .filter(|s| *s != "running")
+            .collect();
+        let ids = self.db.list_job_ids_by_status(&refs, &active);
+        self.db.remove_jobs_bulk(&ids)
+    }
+
+    pub async fn delete_sessions(&self, session_ids: Vec<String>) -> Result<usize, String> {
+        let active = self.active_job_ids().await;
+        self.db.delete_sessions_bulk(&session_ids, &active)
+    }
+
+    pub async fn clear_history(&self) -> Result<usize, String> {
+        let active = self.active_job_ids().await;
+        self.db.clear_all_inactive_sessions(&active)
+    }
+
+    /// Explicitly separate operation: delete the downloaded media file on disk for a non-running job.
+    pub async fn delete_downloaded_file(&self, job_id: &str) -> Result<bool, String> {
+        if self.active_job_ids().await.contains(job_id) {
+            return Err("Cancel this active download before deleting its file.".to_string());
+        }
+        let job = self
+            .db
+            .list_recent_jobs(5000)
+            .into_iter()
+            .find(|j| j.job_id == job_id)
+            .ok_or_else(|| "Job record not found.".to_string())?;
+        let Some(ref out_path) = job.output_path else {
+            return Ok(false);
+        };
+        let p = Path::new(out_path);
+        if p.is_file() {
+            std::fs::remove_file(p).map_err(|e| format!("Failed to delete file: {e}"))?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub async fn apply_user_decision(
+        &self,
+        job_id: &str,
+        candidate: MatchCandidate,
+        authorized: bool,
+        remember: bool,
+        settings: AppSettings,
+    ) -> Result<(), String> {
+        let mut target_job: Option<TrackJob> = None;
+        let mut target_session: Option<SessionManifest> = None;
+        for ses in self.db.list_sessions(200) {
+            if let Some(j) = ses.jobs.iter().find(|x| x.job_id == job_id) {
+                target_job = Some(j.clone());
+                target_session = Some(ses);
+                break;
+            }
+        }
+        let (mut job, mut ses) = (
+            target_job.ok_or_else(|| "Job not found.".to_string())?,
+            target_session.ok_or_else(|| "Session not found.".to_string())?,
+        );
+        let mut cand = candidate;
+        if authorized {
+            cand.is_authorized_source = true;
+            cand.authorization_basis = if cand.is_fallback_source {
+                "user_approved_fallback_video".into()
+            } else {
+                "user_authorized".into()
+            };
+        }
+        job.selected_candidate = Some(cand.clone());
+        job.match_decision = MatchDecision::UserApproved;
+        job.user_authorized = authorized;
+        job.is_fallback_source = cand.is_fallback_source;
+        job.authorization_note = if authorized {
+            "User confirmed download permission in Candidate Review".into()
+        } else {
+            String::new()
+        };
+        job.stages.matching = if authorized {
+            StageStatus::Done
+        } else {
+            StageStatus::NeedsAuthorization
+        };
+        job.error_message = None;
+        if remember && authorized {
+            let _ = self.db.save_approved_source(
+                &job.track.canonical_identity(),
+                &cand,
+                &job.authorization_note,
+            );
+        }
+        if let Some(slot) = ses.jobs.iter_mut().find(|x| x.job_id == job.job_id) {
+            *slot = job.clone();
+        }
+        self.persist_manifest(&mut ses)?;
+        self.emit_job(&job);
+        if authorized {
+            let svc = self.clone();
+            let mut ids = HashSet::new();
+            ids.insert(job.job_id.clone());
+            tokio::spawn(async move {
+                svc.run_session(ses, settings, Some(ids)).await;
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn retry_job(&self, job_id: &str, settings: AppSettings) -> Result<(), String> {
+        let count = self
+            .retry_jobs_bulk(vec![job_id.to_string()], settings)
+            .await?;
+        if count == 0 {
+            return Err("Job is already active or its original session was not found.".to_string());
+        }
+        Ok(())
+    }
+
+    /// Retry multiple jobs safely (deduplicates active jobs so no duplicate active runs spawn).
+    pub async fn retry_jobs_bulk(
+        &self,
+        job_ids: Vec<String>,
+        settings: AppSettings,
+    ) -> Result<usize, String> {
+        let active = self.active_job_ids().await;
+        let requested: HashSet<String> = job_ids
+            .into_iter()
+            .filter(|id| !active.contains(id))
+            .collect();
+        if requested.is_empty() {
+            return Ok(0);
+        }
+        let mut by_session: HashMap<String, (SessionManifest, HashSet<String>)> = HashMap::new();
+        for mut ses in self.db.list_sessions(500) {
+            let mut ids_for_ses = HashSet::new();
+            for j in ses.jobs.iter_mut() {
+                if requested.contains(&j.job_id) {
+                    j.is_complete = false;
+                    j.error_message = None;
+                    j.stages.downloading = StageStatus::Pending;
+                    j.stages.conversion = StageStatus::Pending;
+                    j.stages.tagging = StageStatus::Pending;
+                    j.stages.artwork = StageStatus::Pending;
+                    j.stages.verification = StageStatus::Pending;
+                    j.current_stage = "queued".into();
+                    self.emit_job(j);
+                    ids_for_ses.insert(j.job_id.clone());
+                }
+            }
+            if !ids_for_ses.is_empty() {
+                self.persist_manifest(&mut ses)?;
+                by_session.insert(ses.session_id.clone(), (ses, ids_for_ses));
+            }
+        }
+        let mut total = 0usize;
+        for (_, (ses, ids)) in by_session {
+            total += ids.len();
+            let svc = self.clone();
+            let s_cfg = settings.clone();
+            tokio::spawn(async move {
+                svc.run_session(ses, s_cfg, Some(ids)).await;
+            });
+        }
+        Ok(total)
+    }
+
+    pub async fn retry_all_failed(&self, settings: AppSettings) -> Result<usize, String> {
+        let ids: Vec<String> = self
+            .db
+            .list_failed_jobs(2000)
+            .into_iter()
+            .filter(|j| matches!(j.overall_status(), "failed" | "paused" | "cancelled"))
+            .map(|j| j.job_id)
+            .collect();
+        self.retry_jobs_bulk(ids, settings).await
+    }
+
+    fn emit_job(&self, job: &TrackJob) {
+        let _ = self.db.upsert_job(job);
+        self.emit("job-updated", job);
+    }
+
+    fn persist_manifest(&self, manifest: &mut SessionManifest) -> Result<(), String> {
+        manifest.updated_at = utc_now_iso();
+        self.db.save_session(manifest)?;
+        let _ = dump_manifest_to_file(manifest);
+        Ok(())
+    }
+}
+
+fn check_control(control: &watch::Receiver<ControlSignal>) -> Result<(), String> {
+    match control.borrow().clone() {
+        ControlSignal::Paused => Err("__PAUSED__".to_string()),
+        ControlSignal::Cancelled => Err("__CANCELLED__".to_string()),
+        ControlSignal::Running => Ok(()),
+    }
+}
+
+fn mark_control_exit(
+    mut job: TrackJob,
+    control: &watch::Receiver<ControlSignal>,
+    svc: &PipelineService,
+) -> TrackJob {
+    match control.borrow().clone() {
+        ControlSignal::Paused => {
+            job.stages.downloading = StageStatus::Paused;
+            job.current_stage = "paused".into();
+            job.error_message = Some("Paused — partial file preserved for resume.".into());
+        }
+        _ => {
+            job.stages.downloading = StageStatus::Cancelled;
+            job.current_stage = "cancelled".into();
+            job.error_message = Some("Cancelled by user.".into());
+        }
+    }
+    job.speed_text.clear();
+    job.eta_text.clear();
+    svc.emit_job(&job);
+    job
+}
+
+fn effective_bitrate(s: &AppSettings) -> u32 {
+    if s.quality_mode == QualityMode::CustomBitrate {
+        s.custom_bitrate_kbps
+    } else {
+        s.bitrate_kbps
+    }
+}
+
+fn extract_entry_video_id(entry: &Value) -> Option<String> {
+    if let Some(id) = entry.get("id").and_then(|v| v.as_str()) {
+        if is_valid_video_id(id) {
+            return Some(id.to_string());
+        }
+    }
+    for key in ["url", "webpage_url", "original_url"] {
+        if let Some(u) = entry.get(key).and_then(|v| v.as_str()) {
+            if let Some(id) = extract_video_id_from_url(u) {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+fn extract_playlists_from_ytdlp_info(info: &Value) -> Vec<DiscoveredPlaylist> {
+    let Some(entries) = info.get("entries").and_then(|e| e.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for e in entries {
+        if !e.is_object() {
+            continue;
+        }
+        let mut pid = None;
+        for key in ["webpage_url", "original_url", "url"] {
+            if let Some(u) = e.get(key).and_then(|v| v.as_str()) {
+                if let Some(found) = extract_playlist_id_from_url(u) {
+                    pid = Some(found);
+                    break;
+                }
+            }
+        }
+        if pid.is_none() {
+            let ie = e
+                .get("ie_key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let tp = e
+                .get("_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if ie.contains("youtubetab") || tp.contains("playlist") {
+                pid = e.get("id").and_then(|v| v.as_str()).map(str::to_string);
+            }
+        }
+        if let Some(id) = pid {
+            if seen.insert(id.clone()) {
+                let title = e
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.replace("Album - ", "").trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("Release {id}"));
+                let artwork = e
+                    .get("thumbnails")
+                    .and_then(|t| t.as_array())
+                    .and_then(|a| a.last())
+                    .and_then(|x| x.get("url"))
+                    .and_then(|v| v.as_str())
+                    .map(upgrade_ytm_square_artwork_url);
+                out.push(DiscoveredPlaylist {
+                    url: as_youtube_playlist_url(&id),
+                    music_url: as_music_playlist_url(&id),
+                    playlist_id: id,
+                    title,
+                    uploader: e
+                        .get("uploader")
+                        .and_then(|v| v.as_str())
+                        .map(clean_topic_author),
+                    artwork_url: artwork,
+                    track_count: e
+                        .get("playlist_count")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u32),
+                    selected: true,
+                });
+            }
+        }
+    }
+    out
+}

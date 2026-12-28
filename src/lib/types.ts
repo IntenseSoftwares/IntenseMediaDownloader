@@ -1,0 +1,592 @@
+export type DownloadMode = 'audio' | 'video';
+
+export type ResourceType =
+  | 'track'
+  | 'album'
+  | 'playlist'
+  | 'channel'
+  | 'channel_releases'
+  | 'channel_playlists'
+  | 'channel_videos'
+  | 'channel_shorts'
+  | 'channel_streams'
+  | 'artist'
+  | 'episode'
+  | 'show'
+  | 'direct_url'
+  | 'search'
+  | 'local_file'
+  | 'unknown';
+
+export type MetadataFreshness = 'current' | 'cached' | 'stale' | 'partial' | 'imported' | 'unavailable';
+
+export type StageStatus =
+  | 'pending'
+  | 'running'
+  | 'done'
+  | 'skipped'
+  | 'needs_review'
+  | 'needs_authorization'
+  | 'failed'
+  | 'cancelled'
+  | 'paused';
+
+export type MatchDecision =
+  | 'unmatched'
+  | 'auto_approved'
+  | 'user_approved'
+  | 'ambiguous'
+  | 'rejected'
+  | 'no_match';
+
+export type QualityMode =
+  | 'best_available'
+  | 'preserve_original'
+  | 'fixed_bitrate'
+  | 'custom_bitrate'
+  | 'prefer_lossless';
+
+export type ConflictPolicy = 'skip' | 'overwrite' | 'rename';
+export type AuthorizationMode = 'authorized_only' | 'confirm_discovery';
+export type UpdatePolicy = 'auto' | 'notify' | 'manual';
+export type UpdateChannel = 'stable' | 'nightly';
+export type NotificationChannel = 'none' | 'notification' | 'sound' | 'both';
+
+export type AppUpdateState =
+  | 'idle'
+  | 'checking'
+  | 'no_update'
+  | 'update_available'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'restart_required'
+  | 'failed';
+
+export interface AppUpdateStatus {
+  state: AppUpdateState;
+  current_version: string;
+  available_version: string | null;
+  release_notes: string | null;
+  release_date: string | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  progress_percent: number;
+  error_message: string | null;
+  last_checked_at: string | null;
+  updater_configured: boolean;
+}
+
+export type DirectDownloadStatus =
+  | 'pending'
+  | 'inspecting'
+  | 'downloading'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface HlsVariant {
+  index: number;
+  url: string;
+  resolution: string | null;
+  width: number | null;
+  height: number | null;
+  bandwidth: number | null;
+  codecs: string | null;
+  frame_rate: number | null;
+  audio_group: string | null;
+  label: string;
+}
+
+export interface DirectInspectResult {
+  url: string;
+  final_url: string;
+  kind: string;
+  filename: string;
+  content_type: string | null;
+  content_length: number | null;
+  accepts_ranges: boolean;
+  is_live: boolean;
+  is_encrypted: boolean;
+  encryption_note: string | null;
+  total_duration_seconds: number | null;
+  variants: HlsVariant[];
+  audio_renditions: string[];
+  subtitle_renditions: string[];
+  error: string | null;
+  warnings: string[];
+}
+
+export interface DirectDownloadJob {
+  id: string;
+  url: string;
+  final_url: string;
+  kind: string;
+  filename: string;
+  destination_dir: string;
+  output_path: string | null;
+  temp_path: string | null;
+  content_type: string | null;
+  total_bytes: number | null;
+  downloaded_bytes: number;
+  accepts_ranges: boolean;
+  variant_index: number | null;
+  variant_label: string | null;
+  is_live: boolean;
+  progress_percent: number;
+  speed_text: string;
+  eta_text: string;
+  status: DirectDownloadStatus;
+  error_message: string | null;
+  retries_used: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ParsedInput {
+  raw_input: string;
+  provider: string;
+  resource_type: ResourceType;
+  resource_id: string | null;
+  video_id: string | null;
+  playlist_id: string | null;
+  channel_tab: string | null;
+  canonical_url: string | null;
+  audio_mode_url: string | null;
+  video_mode_url: string | null;
+  spotify_uri: string | null;
+  intended_mode: DownloadMode | null;
+  is_valid: boolean;
+  error: string | null;
+  warnings: string[];
+}
+
+export interface TrackMetadata {
+  track_key: string;
+  title: string;
+  primary_artist: string;
+  artists: string[];
+  album: string | null;
+  album_artist: string | null;
+  duration_seconds: number | null;
+  track_number: number | null;
+  total_tracks: number | null;
+  disc_number: number | null;
+  total_discs: number | null;
+  release_year: number | null;
+  release_date: string | null;
+  genre: string | null;
+  isrc: string | null;
+  composer: string | null;
+  publisher: string | null;
+  record_label: string | null;
+  copyright: string | null;
+  artwork_url: string | null;
+  collection_position: number | null;
+  source_ids: Record<string, string>;
+  source_url: string | null;
+  is_explicit: boolean | null;
+  provenance: Record<string, string>;
+  original_metadata: Record<string, unknown>;
+  media_mode: DownloadMode;
+  channel_name: string | null;
+  playlist_title: string | null;
+  selected_format_id: string | null;
+  video_type: string | null;
+}
+
+export interface DiscoveredPlaylist {
+  playlist_id: string;
+  url: string;
+  music_url: string;
+  title: string;
+  uploader: string | null;
+  artwork_url: string | null;
+  track_count: number | null;
+  selected: boolean;
+}
+
+export interface CollectionMetadata {
+  collection_id: string;
+  name: string;
+  description: string | null;
+  owner: string | null;
+  resource_type: ResourceType;
+  source_provider: string;
+  source_id: string | null;
+  source_url: string | null;
+  artwork_url: string | null;
+  total_reported: number | null;
+  tracks: TrackMetadata[];
+  freshness: MetadataFreshness;
+  resolved_at: string;
+  resolver_notes: string[];
+  is_complete: boolean;
+  provenance: string[];
+  media_mode: DownloadMode;
+  channel_name: string | null;
+  channel_url: string | null;
+  channel_artwork_url: string | null;
+  folder_icon_status: string | null;
+  available_tabs: string[];
+  selected_tab: string | null;
+  sub_playlists: DiscoveredPlaylist[];
+}
+
+export interface VideoFormatOption {
+  format_id: string;
+  ext: string;
+  resolution: string;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  vcodec: string | null;
+  acodec: string | null;
+  abr_kbps: number | null;
+  tbr_kbps: number | null;
+  filesize_bytes: number | null;
+  note: string;
+  is_video_only: boolean;
+  is_audio_only: boolean;
+  requires_merge: boolean;
+}
+
+export interface MatchCandidate {
+  candidate_id: string;
+  url: string;
+  title: string;
+  uploader: string;
+  channel: string;
+  duration_seconds: number | null;
+  album: string | null;
+  artist: string | null;
+  release_year: number | null;
+  license: string | null;
+  provider: string;
+  thumbnail_url: string | null;
+  source_codec: string | null;
+  source_bitrate_kbps: number | null;
+  source_sample_rate: number | null;
+  source_channels: number | null;
+  source_is_lossless: boolean;
+  is_authorized_source: boolean;
+  authorization_basis: string;
+  confidence: number;
+  score_breakdown: Record<string, number>;
+  rejection_reasons: string[];
+  warnings: string[];
+  music_video_type?: string | null;
+  is_fallback_source?: boolean;
+  selection_note?: string | null;
+}
+
+export interface QualityComparison {
+  source_codec: string;
+  source_bitrate_kbps: number | null;
+  source_sample_rate: number | null;
+  source_is_lossless: boolean;
+  output_format: string;
+  output_codec: string;
+  output_bitrate_kbps: number | null;
+  output_sample_rate: number | null;
+  output_is_lossless: boolean;
+  is_upscaled_lossy: boolean;
+  is_transcoded_lossy_to_lossless: boolean;
+  honest_note: string;
+}
+
+export interface StageTracker {
+  metadata: StageStatus;
+  matching: StageStatus;
+  downloading: StageStatus;
+  conversion: StageStatus;
+  tagging: StageStatus;
+  artwork: StageStatus;
+  verification: StageStatus;
+}
+
+export interface TrackJob {
+  job_id: string;
+  session_id: string;
+  track: TrackMetadata;
+  stages: StageTracker;
+  match_decision: MatchDecision;
+  selected_candidate: MatchCandidate | null;
+  candidates: MatchCandidate[];
+  user_authorized: boolean;
+  authorization_note: string;
+  progress_percent: number;
+  speed_text: string;
+  eta_text: string;
+  current_stage: string;
+  output_path: string | null;
+  temp_path: string | null;
+  quality: QualityComparison | null;
+  artwork_status: string;
+  verification_errors: string[];
+  error_message: string | null;
+  retries_used: number;
+  is_complete: boolean;
+  updated_at: string;
+  media_mode: DownloadMode;
+  provider: string;
+  collection_name: string | null;
+  target_dir: string | null;
+  folder_icon_status: string | null;
+  source_kind?: string | null;
+  is_fallback_source?: boolean;
+  selection_note?: string | null;
+}
+
+export interface SessionManifest {
+  session_id: string;
+  collection: CollectionMetadata;
+  jobs: TrackJob[];
+  created_at: string;
+  updated_at: string;
+  status: string;
+  output_dir: string;
+  audio_format: string;
+  bitrate_kbps: number;
+  quality_mode: string;
+  media_mode: DownloadMode;
+}
+
+export interface LibraryEntry {
+  entry_id: string;
+  file_path: string;
+  file_name: string;
+  file_size_bytes: number;
+  file_mtime: number;
+  sha256_prefix: string;
+  format: string;
+  codec: string;
+  bitrate_kbps: number | null;
+  sample_rate: number | null;
+  duration_seconds: number | null;
+  is_lossless: boolean;
+  title: string;
+  artist: string;
+  album: string;
+  album_artist: string;
+  track_number: number | null;
+  disc_number: number | null;
+  release_date: string;
+  genre: string;
+  composer: string;
+  publisher: string;
+  isrc: string;
+  has_artwork: boolean;
+  artwork_mime: string;
+  artwork_size_bytes: number;
+  metadata_issues: string[];
+  scanned_at: string;
+}
+
+export interface DuplicateGroup {
+  reason: string;
+  entries: LibraryEntry[];
+}
+
+export interface LogEvent {
+  timestamp: string;
+  level: string;
+  category: string;
+  message: string;
+  details: string;
+  job_id: string | null;
+}
+
+export interface CookieProfile {
+  profile_id: string;
+  label: string;
+  source_type: string;
+  provider_scope: string;
+  file_path: string | null;
+  browser_name: string | null;
+  browser_profile: string | null;
+  cookie_count: number;
+  domains: string[];
+  status: string;
+  last_tested_at: string | null;
+  notes: string;
+}
+
+export interface DependencyStatus {
+  id: string;
+  name: string;
+  installed: boolean;
+  working: boolean;
+  source: string;
+  path: string | null;
+  version: string | null;
+  latest_version: string | null;
+  update_available: boolean;
+  outdated: boolean;
+  status_text: string;
+  detail: string;
+  checked_at: string | null;
+  release_url: string | null;
+  asset_url: string | null;
+  checksum_url: string | null;
+}
+
+export interface DependencyReport {
+  dependencies: DependencyStatus[];
+  checked_at: string;
+  offline: boolean;
+  summary: string;
+}
+
+export interface MigrationReport {
+  legacy_dir_found: boolean;
+  migrated: boolean;
+  sessions_migrated: number;
+  jobs_migrated: number;
+  approved_sources_migrated: number;
+  cached_collections_migrated: number;
+  manifests_copied: number;
+  artwork_files_copied: number;
+  settings_migrated: boolean;
+  backup_path: string | null;
+  notes: string[];
+}
+
+export interface AppInfo {
+  app_name: string;
+  company_name: string;
+  version: string;
+  repo_url: string;
+  website_url: string;
+  data_dir: string;
+  cache_size_bytes: number;
+  db_stats: Record<string, number>;
+  migration_report: MigrationReport | null;
+  incomplete_queue_count: number;
+}
+
+export interface PreviewResult {
+  parsed: ParsedInput;
+  collection: CollectionMetadata;
+  available_formats: VideoFormatOption[];
+  destination_preview: string;
+  mode_mismatch_message: string | null;
+}
+
+export interface NotifyEventPayload {
+  kind: 'individual' | 'playlist' | 'batch' | 'failure';
+  title: string;
+  body: string;
+  session_id?: string;
+}
+
+export interface AppSettings {
+  default_mode: DownloadMode;
+  output_dir: string;
+  check_deps_on_startup: boolean;
+  confirm_before_cancel: boolean;
+  confirm_before_modify_library: boolean;
+  auto_open_output_on_complete: boolean;
+
+  audio_format: string;
+  bitrate_kbps: number;
+  custom_bitrate_kbps: number;
+  quality_mode: QualityMode;
+  embed_metadata: boolean;
+  embed_artwork: boolean;
+  filename_template: string;
+
+  video_container: string;
+  video_resolution: string;
+  video_codec_pref: string;
+  video_audio_pref: string;
+  video_merge_no_reencode: boolean;
+  video_embed_thumbnail: boolean;
+  video_filename_template: string;
+
+  folder_structure: string;
+  playlist_folder_template: string;
+  release_folder_template: string;
+  video_channel_folder_template: string;
+  create_folder_icons: boolean;
+  icon_prefer_artwork_over_frame: boolean;
+  icon_first_frame_fallback: boolean;
+  icon_first_frame_max_height: number;
+  conflict_policy: ConflictPolicy;
+
+  concurrency: number;
+  playlist_concurrency: number;
+  max_retries: number;
+  retry_backoff_seconds: number;
+  network_timeout_seconds: number;
+  resume_partial: boolean;
+  detect_duplicates: boolean;
+
+  enrich_metadata: boolean;
+  enable_musicbrainz: boolean;
+  enable_itunes: boolean;
+  enable_cover_art_archive: boolean;
+  prefer_front_cover: boolean;
+  max_artwork_size_px: number;
+  cache_ttl_hours: number;
+
+  prefer_youtube_music_audio: boolean;
+  allow_youtube_video_fallback: boolean;
+  default_audio_channel_tab: string;
+  default_video_channel_tab: string;
+  active_cookie_profile_id: string | null;
+  cookie_storage_dir: string;
+  ytdlp_extra_notes: string;
+  keep_omv_ugc_in_music_playlists: boolean;
+  use_ytm_html_fallback: boolean;
+
+  enable_public_spotify_fetch: boolean;
+  enable_browser_playlist_fallback: boolean;
+  search_provider: string;
+  search_result_limit: number;
+  match_auto_threshold: number;
+  match_review_threshold: number;
+  authorization_mode: AuthorizationMode;
+
+  dep_update_policy: UpdatePolicy;
+  ytdlp_channel: UpdateChannel;
+  check_updates_interval_hours: number;
+  allow_intense_repo_ffmpeg_fallback: boolean;
+  check_app_updates_on_startup: boolean;
+  dismissed_update_version: string | null;
+
+  notify_individual: NotificationChannel;
+  notify_playlist: NotificationChannel;
+  notify_batch: NotificationChannel;
+  notify_failure: NotificationChannel;
+  sound_enabled: boolean;
+  sound_choice: string;
+  custom_sound_path: string;
+
+  clipboard_watch_enabled: boolean;
+  recent_output_dirs: string[];
+
+  theme: 'system' | 'light' | 'dark';
+  accent: string;
+
+  log_level: string;
+  ffmpeg_dir: string;
+  ytdlp_path: string;
+  deno_path: string;
+  proxy_url: string;
+  user_agent_override: string;
+}
+
+export interface TagVerificationResult {
+  ok: boolean;
+  artwork_verified: boolean;
+  artwork_is_square: boolean;
+  artwork_width: number | null;
+  artwork_height: number | null;
+  artwork_mime: string;
+  artwork_size_bytes: number;
+  errors: string[];
+  warnings: string[];
+  read_tags: Record<string, string>;
+}

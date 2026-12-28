@@ -1,0 +1,1198 @@
+//! Tauri 2 application state, IPC commands, event streaming, updater, direct/HLS downloader, and graceful shutdown.
+
+pub mod artwork;
+pub mod constants;
+pub mod cookies;
+pub mod db;
+pub mod deps;
+pub mod direct_dl;
+pub mod enrichers;
+pub mod ffmpeg;
+pub mod folder_icon;
+pub mod library;
+pub mod logging;
+pub mod matcher;
+pub mod models;
+pub mod naming;
+pub mod notifications;
+pub mod paths;
+pub mod pipeline;
+pub mod settings;
+pub mod spotify;
+pub mod tagger;
+pub mod text;
+pub mod updater;
+pub mod url_parser;
+pub mod ytdlp;
+pub mod ytm_scraper;
+
+use crate::artwork::ArtworkManager;
+use crate::constants::{APP_NAME, APP_VERSION, COMPANY_NAME, REPO_URL, WEBSITE_URL};
+use crate::cookies::CookieManager;
+use crate::db::Database;
+use crate::deps::DependencyManager;
+use crate::direct_dl::DirectDownloadService;
+use crate::enrichers::MetadataEnrichers;
+use crate::ffmpeg::FFmpegTools;
+use crate::library::MusicLibraryManager;
+use crate::logging::{init_tracing, ActivityBus};
+use crate::models::{
+    utc_now_iso, AppUpdateState, AppUpdateStatus, CollectionMetadata, CookieProfile,
+    DependencyReport, DependencyStatus, DirectDownloadJob, DirectInspectResult, DownloadMode,
+    DuplicateGroup, LibraryEntry, LogEvent, MatchCandidate, MigrationReport, ParsedInput,
+    PreviewResult, SessionManifest, TagVerificationResult, TrackJob, TrackMetadata,
+};
+use crate::naming::render_track_filename;
+use crate::notifications::{builtin_sound_data_uri, load_custom_sound_data_uri};
+use crate::paths::{
+    clear_dir_contents, dir_size_bytes, get_app_data_dir, get_artwork_cache_dir, get_cache_dir,
+    get_temp_downloads_dir, get_work_dir, open_containing_folder,
+};
+use crate::pipeline::PipelineService;
+use crate::settings::{AppSettings, SettingsManager};
+use crate::updater::{is_pubkey_configured, AppUpdaterState, UNCONFIGURED_PUBKEY_MARKER};
+use crate::url_parser::parse_multiple_inputs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_updater::UpdaterExt;
+
+const UPDATER_CONFIGURED_PUBKEY: &str = UNCONFIGURED_PUBKEY_MARKER;
+
+pub struct AppState {
+    pub db: Database,
+    pub settings: SettingsManager,
+    pub deps: DependencyManager,
+    pub cookies: CookieManager,
+    pub logs: ActivityBus,
+    pub pipeline: PipelineService,
+    pub direct_dl: DirectDownloadService,
+    pub updater: AppUpdaterState,
+    pub migration_report: Mutex<Option<MigrationReport>>,
+    pub last_dep_report: Mutex<Option<DependencyReport>>,
+}
+
+#[derive(serde::Serialize)]
+pub struct AppInfo {
+    pub app_name: &'static str,
+    pub company_name: &'static str,
+    pub version: &'static str,
+    pub repo_url: &'static str,
+    pub website_url: &'static str,
+    pub data_dir: String,
+    pub cache_size_bytes: u64,
+    pub db_stats: serde_json::Value,
+    pub migration_report: Option<MigrationReport>,
+    pub incomplete_queue_count: usize,
+}
+
+#[tauri::command]
+fn get_app_info(state: State<'_, AppState>) -> AppInfo {
+    AppInfo {
+        app_name: APP_NAME,
+        company_name: COMPANY_NAME,
+        version: APP_VERSION,
+        repo_url: REPO_URL,
+        website_url: WEBSITE_URL,
+        data_dir: get_app_data_dir().to_string_lossy().to_string(),
+        cache_size_bytes: dir_size_bytes(&get_cache_dir()),
+        db_stats: state.db.cache_stats(),
+        migration_report: state.migration_report.lock().ok().and_then(|g| g.clone()),
+        incomplete_queue_count: state.db.load_incomplete_queue_jobs().len(),
+    }
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> AppSettings {
+    state.settings.get()
+}
+
+#[tauri::command]
+fn save_settings(state: State<'_, AppState>, next: AppSettings) -> Result<AppSettings, String> {
+    let saved = state.settings.save(next)?;
+    state.logs.set_level(&saved.log_level);
+    state.logs.info("settings", "Settings saved.", "", None);
+    Ok(saved)
+}
+
+#[tauri::command]
+fn preview_filename(template: String, format: String, mode: DownloadMode) -> String {
+    let sample = TrackMetadata {
+        title: if mode == DownloadMode::Audio {
+            "End Game (Taylor's Version)".into()
+        } else {
+            "Official Gameplay Showcase".into()
+        },
+        primary_artist: "Taylor Swift".into(),
+        artists: vec!["Taylor Swift".into(), "Ed Sheeran".into()],
+        album: Some("reputation".into()),
+        channel_name: Some("Intense Softwares".into()),
+        track_number: Some(2),
+        collection_position: Some(2),
+        release_year: Some(2026),
+        media_mode: mode,
+        ..Default::default()
+    };
+    render_track_filename(&sample, &format, &template)
+}
+
+#[tauri::command]
+fn classify_inputs(raw_text: String, mode: DownloadMode) -> Vec<ParsedInput> {
+    parse_multiple_inputs(&raw_text, mode)
+}
+
+#[tauri::command]
+async fn resolve_preview(
+    state: State<'_, AppState>,
+    raw_input: String,
+    mode: DownloadMode,
+    selected_channel_tab: Option<String>,
+    force_refresh: bool,
+) -> Result<PreviewResult, String> {
+    let settings = state.settings.get();
+    state
+        .pipeline
+        .resolve_preview(
+            &raw_input,
+            mode,
+            &settings,
+            selected_channel_tab,
+            force_refresh,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn queue_collection(
+    state: State<'_, AppState>,
+    collection: CollectionMetadata,
+    selected_indices: Option<Vec<usize>>,
+    selected_playlist_ids: Option<Vec<String>>,
+    selected_format_id: Option<String>,
+) -> Result<SessionManifest, String> {
+    let settings = state.settings.get();
+    state
+        .pipeline
+        .create_and_start_session(
+            collection,
+            settings,
+            selected_indices,
+            selected_playlist_ids,
+            selected_format_id,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn pause_job(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
+    state.pipeline.pause_job(&job_id).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn cancel_job(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
+    state.pipeline.cancel_job(&job_id).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn pause_all(state: State<'_, AppState>) -> Result<(), String> {
+    state.pipeline.pause_all().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn cancel_all(state: State<'_, AppState>) -> Result<(), String> {
+    state.pipeline.cancel_all().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn retry_job(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
+    state
+        .pipeline
+        .retry_job(&job_id, state.settings.get())
+        .await
+}
+
+#[tauri::command]
+async fn retry_jobs_bulk(
+    state: State<'_, AppState>,
+    job_ids: Vec<String>,
+) -> Result<usize, String> {
+    state
+        .pipeline
+        .retry_jobs_bulk(job_ids, state.settings.get())
+        .await
+}
+
+#[tauri::command]
+async fn retry_all_failed(state: State<'_, AppState>) -> Result<usize, String> {
+    state.pipeline.retry_all_failed(state.settings.get()).await
+}
+
+#[tauri::command]
+async fn remove_jobs(state: State<'_, AppState>, job_ids: Vec<String>) -> Result<usize, String> {
+    state.pipeline.remove_jobs(job_ids).await
+}
+
+#[tauri::command]
+async fn clear_jobs_by_status(
+    state: State<'_, AppState>,
+    statuses: Vec<String>,
+) -> Result<usize, String> {
+    state.pipeline.clear_jobs_by_status(statuses).await
+}
+
+#[tauri::command]
+async fn delete_sessions(
+    state: State<'_, AppState>,
+    session_ids: Vec<String>,
+) -> Result<usize, String> {
+    state.pipeline.delete_sessions(session_ids).await
+}
+
+#[tauri::command]
+async fn clear_history(state: State<'_, AppState>) -> Result<usize, String> {
+    state.pipeline.clear_history().await
+}
+
+#[tauri::command]
+async fn delete_downloaded_file(
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<bool, String> {
+    state.pipeline.delete_downloaded_file(&job_id).await
+}
+
+#[tauri::command]
+async fn resume_interrupted_queue(state: State<'_, AppState>) -> Result<usize, String> {
+    let ids: Vec<String> = state
+        .db
+        .load_incomplete_queue_jobs()
+        .into_iter()
+        .map(|j| j.job_id)
+        .collect();
+    state
+        .pipeline
+        .retry_jobs_bulk(ids, state.settings.get())
+        .await
+}
+
+#[tauri::command]
+async fn approve_candidate(
+    state: State<'_, AppState>,
+    job_id: String,
+    candidate: MatchCandidate,
+    authorized: bool,
+    remember: bool,
+) -> Result<(), String> {
+    state
+        .pipeline
+        .apply_user_decision(
+            &job_id,
+            candidate,
+            authorized,
+            remember,
+            state.settings.get(),
+        )
+        .await
+}
+
+#[tauri::command]
+fn list_sessions(state: State<'_, AppState>, limit: Option<usize>) -> Vec<SessionManifest> {
+    state.db.list_sessions(limit.unwrap_or(200))
+}
+
+#[tauri::command]
+fn get_session(state: State<'_, AppState>, session_id: String) -> Option<SessionManifest> {
+    state.db.get_session(&session_id)
+}
+
+#[tauri::command]
+fn list_recent_jobs(state: State<'_, AppState>, limit: Option<usize>) -> Vec<TrackJob> {
+    state.db.list_recent_jobs(limit.unwrap_or(500))
+}
+
+#[tauri::command]
+fn list_failed_jobs(state: State<'_, AppState>, limit: Option<usize>) -> Vec<TrackJob> {
+    state.db.list_failed_jobs(limit.unwrap_or(500))
+}
+
+#[tauri::command]
+fn list_logs(
+    state: State<'_, AppState>,
+    level: Option<String>,
+    category: Option<String>,
+    search: Option<String>,
+    limit: Option<usize>,
+) -> Vec<LogEvent> {
+    state.db.list_logs(
+        level.as_deref(),
+        category.as_deref(),
+        search.as_deref(),
+        limit.unwrap_or(400),
+    )
+}
+
+#[tauri::command]
+fn clear_logs(state: State<'_, AppState>) {
+    state.db.clear_logs();
+}
+
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    open_containing_folder(Path::new(&path))
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Only http:// and https:// URLs can be opened externally.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|e| format!("Failed opening URL: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+// ── Notifications & Sounds ──────────────────────────────────────────────────
+#[tauri::command]
+fn get_sound_data_uri(choice: String, custom_path: Option<String>) -> Result<String, String> {
+    if choice == "custom" {
+        let p = custom_path.unwrap_or_default();
+        return load_custom_sound_data_uri(&p);
+    }
+    Ok(builtin_sound_data_uri(&choice))
+}
+
+// ── Direct / M3U8 Downloads ─────────────────────────────────────────────────
+#[tauri::command]
+async fn direct_inspect_url(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<DirectInspectResult, String> {
+    state.direct_dl.inspect(&url).await
+}
+
+#[tauri::command]
+async fn direct_enqueue(
+    state: State<'_, AppState>,
+    url: String,
+    destination_dir: Option<String>,
+    variant_index: Option<usize>,
+    filename_override: Option<String>,
+) -> Result<DirectDownloadJob, String> {
+    let settings = state.settings.get();
+    let dest = destination_dir
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or_else(|| settings.output_dir.clone());
+    state
+        .direct_dl
+        .enqueue(url, dest, variant_index, filename_override, settings)
+        .await
+}
+
+#[tauri::command]
+fn direct_list_downloads(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Vec<DirectDownloadJob> {
+    state.db.list_direct_downloads(limit.unwrap_or(200))
+}
+
+#[tauri::command]
+async fn direct_pause(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.direct_dl.pause_or_cancel(&id, true).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn direct_cancel(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.direct_dl.pause_or_cancel(&id, false).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn direct_retry(state: State<'_, AppState>, id: String) -> Result<DirectDownloadJob, String> {
+    state.direct_dl.retry(&id, state.settings.get()).await
+}
+
+#[tauri::command]
+async fn direct_remove_bulk(state: State<'_, AppState>, ids: Vec<String>) -> Result<usize, String> {
+    state.direct_dl.remove_bulk(ids).await
+}
+
+#[tauri::command]
+async fn direct_clear_history(state: State<'_, AppState>) -> Result<usize, String> {
+    state.direct_dl.clear_history().await
+}
+
+// ── Music Library ───────────────────────────────────────────────────────────
+#[tauri::command]
+fn list_library(state: State<'_, AppState>) -> Vec<LibraryEntry> {
+    state.db.list_library_entries()
+}
+
+#[tauri::command]
+async fn scan_library(
+    state: State<'_, AppState>,
+    dir: Option<String>,
+) -> Result<Vec<LibraryEntry>, String> {
+    let settings = state.settings.get();
+    let root = dir.unwrap_or(settings.output_dir.clone());
+    let tools = state.deps.resolve_all_paths(&settings);
+    let mgr = MusicLibraryManager::new(
+        state.db.clone(),
+        FFmpegTools::new(tools.ffmpeg, tools.ffprobe),
+        ArtworkManager::new(
+            settings.max_artwork_size_px,
+            settings.network_timeout_seconds,
+            None,
+        ),
+    );
+    let entries = mgr.scan_directory(Path::new(&root)).await;
+    state.logs.info(
+        "library",
+        format!("Scanned {} audio file(s) in {root}", entries.len()),
+        "",
+        None,
+    );
+    Ok(entries)
+}
+
+#[tauri::command]
+fn detect_library_duplicates(state: State<'_, AppState>) -> Vec<DuplicateGroup> {
+    let entries = state.db.list_library_entries();
+    MusicLibraryManager::detect_duplicates(&entries)
+}
+
+#[tauri::command]
+async fn update_library_tags(
+    state: State<'_, AppState>,
+    file_path: String,
+    track: TrackMetadata,
+    artwork_source: Option<String>,
+    confirmed: bool,
+) -> Result<TagVerificationResult, String> {
+    let settings = state.settings.get();
+    let tools = state.deps.resolve_all_paths(&settings);
+    let mgr = MusicLibraryManager::new(
+        state.db.clone(),
+        FFmpegTools::new(tools.ffmpeg, tools.ffprobe),
+        ArtworkManager::new(
+            settings.max_artwork_size_px,
+            settings.network_timeout_seconds,
+            None,
+        ),
+    );
+    mgr.update_tags(
+        Path::new(&file_path),
+        &track,
+        artwork_source.as_deref(),
+        confirmed,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn rename_library_file(
+    state: State<'_, AppState>,
+    entry: LibraryEntry,
+    template: Option<String>,
+    confirmed: bool,
+) -> Result<String, String> {
+    let settings = state.settings.get();
+    let tools = state.deps.resolve_all_paths(&settings);
+    let mgr = MusicLibraryManager::new(
+        state.db.clone(),
+        FFmpegTools::new(tools.ffmpeg, tools.ffprobe),
+        ArtworkManager::new(
+            settings.max_artwork_size_px,
+            settings.network_timeout_seconds,
+            None,
+        ),
+    );
+    let tpl = template.unwrap_or(settings.filename_template);
+    let p = mgr.rename_from_tags(&entry, &tpl, confirmed).await?;
+    Ok(p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn repair_library_entry(
+    state: State<'_, AppState>,
+    entry: LibraryEntry,
+    confirmed: bool,
+) -> Result<TagVerificationResult, String> {
+    let settings = state.settings.get();
+    let tools = state.deps.resolve_all_paths(&settings);
+    let mgr = MusicLibraryManager::new(
+        state.db.clone(),
+        FFmpegTools::new(tools.ffmpeg, tools.ffprobe),
+        ArtworkManager::new(
+            settings.max_artwork_size_px,
+            settings.network_timeout_seconds,
+            None,
+        ),
+    );
+    let enrichers = MetadataEnrichers::new(
+        settings.network_timeout_seconds,
+        settings.enable_musicbrainz,
+        settings.enable_cover_art_archive,
+        settings.enable_itunes,
+    );
+    mgr.repair_metadata(&entry, &enrichers, confirmed).await
+}
+
+// ── Cookies (values never returned!) ────────────────────────────────────────
+#[tauri::command]
+fn list_cookie_profiles(state: State<'_, AppState>) -> Vec<CookieProfile> {
+    state.db.list_cookie_profiles()
+}
+
+#[tauri::command]
+fn import_cookie_file(
+    state: State<'_, AppState>,
+    path: String,
+    label: String,
+) -> Result<CookieProfile, String> {
+    let p = Path::new(&path);
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let prof = if ext == "json" {
+        state.cookies.import_json_export(p, &label)?
+    } else {
+        state.cookies.import_netscape_file(p, &label)?
+    };
+    state.logs.info(
+        "auth",
+        format!(
+            "Imported cookie profile '{}' ({} cookies; values masked)",
+            prof.label, prof.cookie_count
+        ),
+        "",
+        None,
+    );
+    Ok(prof)
+}
+
+#[tauri::command]
+fn test_cookie_profile(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<CookieProfile, String> {
+    state.cookies.test_profile(&profile_id)
+}
+
+#[tauri::command]
+fn remove_cookie_profile(state: State<'_, AppState>, profile_id: String) {
+    state.cookies.remove_profile(&profile_id);
+}
+
+// ── Dependencies & Updates ──────────────────────────────────────────────────
+#[tauri::command]
+fn get_cached_dependencies(state: State<'_, AppState>) -> Option<DependencyReport> {
+    state.last_dep_report.lock().ok().and_then(|g| g.clone())
+}
+
+#[tauri::command]
+async fn check_dependencies(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    force_remote: bool,
+) -> Result<DependencyReport, String> {
+    let rep = state
+        .deps
+        .check_all(&state.settings.get(), force_remote)
+        .await;
+    if let Ok(mut slot) = state.last_dep_report.lock() {
+        *slot = Some(rep.clone());
+    }
+    let _ = app.emit("deps-updated", &rep);
+    Ok(rep)
+}
+
+#[tauri::command]
+async fn install_dependency(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dep_id: String,
+) -> Result<DependencyStatus, String> {
+    state.logs.info(
+        "deps",
+        format!("Installing/updating {dep_id} (verified staging)…"),
+        "",
+        None,
+    );
+    let status = state
+        .deps
+        .install_or_update(&dep_id, &state.settings.get())
+        .await?;
+    let rep = state.deps.check_all(&state.settings.get(), false).await;
+    if let Ok(mut slot) = state.last_dep_report.lock() {
+        *slot = Some(rep.clone());
+    }
+    let _ = app.emit("deps-updated", &rep);
+    state.logs.info(
+        "deps",
+        format!("{dep_id} updated: {}", status.status_text),
+        "",
+        None,
+    );
+    Ok(status)
+}
+
+#[tauri::command]
+fn clear_caches() -> Result<u64, String> {
+    let mut freed = 0u64;
+    freed += clear_dir_contents(&get_artwork_cache_dir())?;
+    freed += clear_dir_contents(&get_work_dir())?;
+    freed += clear_dir_contents(&get_temp_downloads_dir())?;
+    Ok(freed)
+}
+
+// ── Application Updater (GitHub Releases + Tauri 2 signed updater) ──────────
+#[tauri::command]
+async fn get_app_update_status(state: State<'_, AppState>) -> Result<AppUpdateStatus, String> {
+    Ok(state.updater.get_status().await)
+}
+
+#[tauri::command]
+async fn check_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppUpdateStatus, String> {
+    if !state.updater.try_begin().await {
+        return Ok(state.updater.get_status().await);
+    }
+    let emit_status = |s: &AppUpdateStatus| {
+        let _ = app.emit("updater-status", s);
+    };
+
+    let checking = state
+        .updater
+        .set_state(|u| {
+            u.state = AppUpdateState::Checking;
+            u.error_message = None;
+            u.progress_percent = 0.0;
+        })
+        .await;
+    emit_status(&checking);
+
+    let configured_key = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|v| v.get("pubkey"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(UPDATER_CONFIGURED_PUBKEY);
+    if !is_pubkey_configured(configured_key) {
+        let failed = state
+            .updater
+            .set_state(|u| {
+                u.state = AppUpdateState::Failed;
+                u.updater_configured = false;
+                u.last_checked_at = Some(utc_now_iso());
+                u.error_message = Some(
+                    "Automatic signed updates are not configured in this build yet (missing publisher public key). Check GitHub Releases directly to download the latest installer."
+                        .to_string(),
+                );
+            })
+            .await;
+        emit_status(&failed);
+        state.updater.finish().await;
+        return Ok(failed);
+    }
+
+    let result = match app.updater() {
+        Ok(updater) => updater
+            .check()
+            .await
+            .map_err(|e| format!("Update check failed: {e}")),
+        Err(e) => Err(format!("Updater plugin unavailable: {e}")),
+    };
+
+    let final_status = match result {
+        Ok(Some(update)) => {
+            state.logs.info(
+                "updater",
+                format!("Update available: v{}", update.version),
+                "",
+                None,
+            );
+            state
+                .updater
+                .set_state(|u| {
+                    u.state = AppUpdateState::UpdateAvailable;
+                    u.available_version = Some(update.version.clone());
+                    u.release_notes = update.body.clone();
+                    u.release_date = update.date.map(|d| d.to_string());
+                    u.last_checked_at = Some(utc_now_iso());
+                    u.error_message = None;
+                })
+                .await
+        }
+        Ok(None) => {
+            state
+                .updater
+                .set_state(|u| {
+                    u.state = AppUpdateState::NoUpdate;
+                    u.available_version = None;
+                    u.release_notes = None;
+                    u.release_date = None;
+                    u.last_checked_at = Some(utc_now_iso());
+                    u.error_message = None;
+                })
+                .await
+        }
+        Err(err) => {
+            state
+                .logs
+                .warn("updater", "App update check failed", &err, None);
+            state
+                .updater
+                .set_state(|u| {
+                    u.state = AppUpdateState::Failed;
+                    u.last_checked_at = Some(utc_now_iso());
+                    u.error_message = Some(err);
+                })
+                .await
+        }
+    };
+    emit_status(&final_status);
+    state.updater.finish().await;
+    Ok(final_status)
+}
+
+#[tauri::command]
+async fn cancel_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppUpdateStatus, String> {
+    state.updater.request_cancel();
+    let st = state
+        .updater
+        .set_state(|u| {
+            if matches!(
+                u.state,
+                AppUpdateState::Downloading | AppUpdateState::Verifying
+            ) {
+                u.state = AppUpdateState::UpdateAvailable;
+                u.downloaded_bytes = 0;
+                u.progress_percent = 0.0;
+                u.error_message = Some("Update cancelled before installation.".to_string());
+            }
+        })
+        .await;
+    let _ = app.emit("updater-status", &st);
+    Ok(st)
+}
+
+#[tauri::command]
+async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppUpdateStatus, String> {
+    if !state.updater.try_begin().await {
+        return Ok(state.updater.get_status().await);
+    }
+    let emit_status = |s: &AppUpdateStatus| {
+        let _ = app.emit("updater-status", s);
+    };
+
+    let configured_key = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|v| v.get("pubkey"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(UPDATER_CONFIGURED_PUBKEY);
+    if !is_pubkey_configured(configured_key) {
+        let failed = state
+            .updater
+            .set_state(|u| {
+                u.state = AppUpdateState::Failed;
+                u.updater_configured = false;
+                u.error_message = Some(
+                    "Automatic signed updates are not configured in this build yet (missing publisher public key). Check GitHub Releases directly to download the latest installer."
+                        .to_string(),
+                );
+            })
+            .await;
+        emit_status(&failed);
+        state.updater.finish().await;
+        return Ok(failed);
+    }
+
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(e) => {
+            let st = state
+                .updater
+                .set_state(|u| {
+                    u.state = AppUpdateState::Failed;
+                    u.error_message = Some(format!("Updater plugin unavailable: {e}"));
+                })
+                .await;
+            emit_status(&st);
+            state.updater.finish().await;
+            return Ok(st);
+        }
+    };
+
+    let update_opt = match updater.check().await {
+        Ok(opt) => opt,
+        Err(e) => {
+            let st = state
+                .updater
+                .set_state(|u| {
+                    u.state = AppUpdateState::Failed;
+                    u.error_message = Some(format!("Could not fetch update metadata: {e}"));
+                })
+                .await;
+            emit_status(&st);
+            state.updater.finish().await;
+            return Ok(st);
+        }
+    };
+
+    let Some(update) = update_opt else {
+        let st = state
+            .updater
+            .set_state(|u| {
+                u.state = AppUpdateState::NoUpdate;
+                u.available_version = None;
+                u.last_checked_at = Some(utc_now_iso());
+            })
+            .await;
+        emit_status(&st);
+        state.updater.finish().await;
+        return Ok(st);
+    };
+
+    let dl_start = state
+        .updater
+        .set_state(|u| {
+            u.state = AppUpdateState::Downloading;
+            u.downloaded_bytes = 0;
+            u.total_bytes = None;
+            u.progress_percent = 0.0;
+            u.error_message = None;
+        })
+        .await;
+    emit_status(&dl_start);
+
+    let app_prog = app.clone();
+    let upd_state_prog = state.updater.clone();
+    let last_emit = Arc::new(Mutex::new(std::time::Instant::now()));
+    let mut downloaded = 0u64;
+    let bytes_res = update
+        .download(
+            move |chunk_len, content_len| {
+                downloaded += chunk_len as u64;
+                let done = content_len.is_some_and(|t| t > 0 && downloaded >= t);
+                let should_emit = if done {
+                    true
+                } else if let Ok(mut ts) = last_emit.lock() {
+                    if ts.elapsed() >= std::time::Duration::from_millis(120) {
+                        *ts = std::time::Instant::now();
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if should_emit {
+                    if let Some(s) = upd_state_prog.try_update_progress(downloaded, content_len) {
+                        let _ = app_prog.emit("updater-status", &s);
+                    }
+                }
+            },
+            || {},
+        )
+        .await;
+
+    if state.updater.is_cancelled() {
+        let st = state
+            .updater
+            .set_state(|u| {
+                u.state = AppUpdateState::UpdateAvailable;
+                u.downloaded_bytes = 0;
+                u.progress_percent = 0.0;
+                u.error_message = Some("Update cancelled before installation.".to_string());
+            })
+            .await;
+        emit_status(&st);
+        state.updater.finish().await;
+        return Ok(st);
+    }
+
+    let bytes = match bytes_res {
+        Ok(b) => b,
+        Err(e) => {
+            let st = state
+                .updater
+                .set_state(|u| {
+                    u.state = AppUpdateState::Failed;
+                    u.error_message =
+                        Some(format!("Update download or signature check failed: {e}"));
+                })
+                .await;
+            emit_status(&st);
+            state.updater.finish().await;
+            return Ok(st);
+        }
+    };
+
+    let verifying = state
+        .updater
+        .set_state(|u| {
+            u.state = AppUpdateState::Verifying;
+            u.progress_percent = 100.0;
+        })
+        .await;
+    emit_status(&verifying);
+
+    let installing = state
+        .updater
+        .set_state(|u| {
+            u.state = AppUpdateState::Installing;
+        })
+        .await;
+    emit_status(&installing);
+
+    let final_st = match update.install(bytes) {
+        Ok(()) => {
+            state
+                .updater
+                .set_state(|u| {
+                    u.state = AppUpdateState::RestartRequired;
+                    u.error_message = None;
+                })
+                .await
+        }
+        Err(e) => {
+            state
+                .updater
+                .set_state(|u| {
+                    u.state = AppUpdateState::Failed;
+                    u.error_message = Some(format!("Update installation failed: {e}"));
+                })
+                .await
+        }
+    };
+    emit_status(&final_st);
+    state.updater.finish().await;
+    Ok(final_st)
+}
+
+pub fn run() {
+    init_tracing();
+
+    let db = Database::open(None).expect("Failed to initialize SQLite database");
+    let settings = SettingsManager::new(None);
+    let logs = ActivityBus::new();
+    logs.attach_db(db.clone());
+
+    // Idempotent, non-destructive migration of legacy data
+    let mig_report = db.migrate_legacy_spotifyt_if_needed(&settings, None);
+    logs.set_level(&settings.get().log_level);
+    if mig_report.migrated {
+        logs.info(
+            "system",
+            format!(
+                "Migrated existing local data ({} sessions, {} jobs, {} approved sources).",
+                mig_report.sessions_migrated,
+                mig_report.jobs_migrated,
+                mig_report.approved_sources_migrated
+            ),
+            "",
+            None,
+        );
+    }
+
+    let deps = DependencyManager::new(db.clone());
+    let cookies = CookieManager::new(db.clone(), None);
+    let pipeline = PipelineService::new(db.clone(), deps.clone(), cookies.clone(), logs.clone());
+    let direct_dl = DirectDownloadService::new(db.clone(), deps.clone(), logs.clone());
+    let updater = AppUpdaterState::new(is_pubkey_configured(UPDATER_CONFIGURED_PUBKEY));
+
+    let state = AppState {
+        db,
+        settings,
+        deps,
+        cookies,
+        logs: logs.clone(),
+        pipeline: pipeline.clone(),
+        direct_dl: direct_dl.clone(),
+        updater,
+        migration_report: Mutex::new(Some(mig_report)),
+        last_dep_report: Mutex::new(None),
+    };
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(state)
+        .setup(move |app| {
+            let handle: AppHandle = app.handle().clone();
+            // Wire updater configured flag from actual tauri.conf.json pubkey
+            let pubkey_ok = app
+                .config()
+                .plugins
+                .0
+                .get("updater")
+                .and_then(|v| v.get("pubkey"))
+                .and_then(|v| v.as_str())
+                .is_some_and(is_pubkey_configured);
+            let h_upd = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let st = h_upd.state::<AppState>();
+                st.updater
+                    .set_state(|u| {
+                        u.updater_configured = pubkey_ok;
+                    })
+                    .await;
+            });
+
+            let h_pipe = handle.clone();
+            pipeline.set_emitter(Arc::new(move |event, payload| {
+                let _ = h_pipe.emit(event, payload);
+            }));
+
+            let h_dir = handle.clone();
+            direct_dl.set_emitter(Arc::new(move |event, payload| {
+                let _ = h_dir.emit(event, payload);
+            }));
+
+            let mut log_rx = logs.subscribe();
+            let h_log = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(ev) = log_rx.recv().await {
+                    let _ = h_log.emit("log-event", &ev);
+                }
+            });
+
+            let h_deps = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let st = h_deps.state::<AppState>();
+                let cfg = st.settings.get();
+                let local = st.deps.inspect_local_only(&cfg).await;
+                if let Ok(mut slot) = st.last_dep_report.lock() {
+                    *slot = Some(local.clone());
+                }
+                let _ = h_deps.emit("deps-updated", &local);
+                if cfg.check_deps_on_startup {
+                    let full = st.deps.check_all(&cfg, false).await;
+                    if let Ok(mut slot) = st.last_dep_report.lock() {
+                        *slot = Some(full.clone());
+                    }
+                    let _ = h_deps.emit("deps-updated", &full);
+                }
+            });
+
+            logs.info(
+                "system",
+                format!("{APP_NAME} v{APP_VERSION} started ({COMPANY_NAME})."),
+                "",
+                None,
+            );
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                let st = window.state::<AppState>();
+                let p = st.pipeline.clone();
+                tauri::async_runtime::block_on(async move {
+                    p.pause_all().await;
+                });
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_app_info,
+            get_settings,
+            save_settings,
+            preview_filename,
+            classify_inputs,
+            resolve_preview,
+            queue_collection,
+            pause_job,
+            cancel_job,
+            pause_all,
+            cancel_all,
+            retry_job,
+            retry_jobs_bulk,
+            retry_all_failed,
+            remove_jobs,
+            clear_jobs_by_status,
+            delete_sessions,
+            clear_history,
+            delete_downloaded_file,
+            resume_interrupted_queue,
+            approve_candidate,
+            list_sessions,
+            get_session,
+            list_recent_jobs,
+            list_failed_jobs,
+            list_logs,
+            clear_logs,
+            open_folder,
+            open_external_url,
+            get_sound_data_uri,
+            direct_inspect_url,
+            direct_enqueue,
+            direct_list_downloads,
+            direct_pause,
+            direct_cancel,
+            direct_retry,
+            direct_remove_bulk,
+            direct_clear_history,
+            list_library,
+            scan_library,
+            detect_library_duplicates,
+            update_library_tags,
+            rename_library_file,
+            repair_library_entry,
+            list_cookie_profiles,
+            import_cookie_file,
+            test_cookie_profile,
+            remove_cookie_profile,
+            get_cached_dependencies,
+            check_dependencies,
+            install_dependency,
+            clear_caches,
+            get_app_update_status,
+            check_app_update,
+            cancel_app_update,
+            install_app_update,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Intense Media Downloader");
+}

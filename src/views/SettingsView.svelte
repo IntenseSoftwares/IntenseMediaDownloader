@@ -1,0 +1,1016 @@
+<script lang="ts">
+  import { open } from '@tauri-apps/plugin-dialog';
+  import Icon from '../components/Icon.svelte';
+  import UpdaterPanel from '../components/UpdaterPanel.svelte';
+  import imdIcon from '../assets/imd-icon.svg';
+  import { api } from '../lib/api';
+  import { formatBytes } from '../lib/format';
+  import type {
+    AppInfo,
+    AppSettings,
+    AppUpdateStatus,
+    CookieProfile,
+    DependencyReport,
+    LogEvent,
+  } from '../lib/types';
+
+  interface Props {
+    settings: AppSettings;
+    appInfo: AppInfo | null;
+    depReport: DependencyReport | null;
+    updateStatus: AppUpdateStatus | null;
+    onSave: (next: AppSettings) => Promise<void>;
+    onCheckDeps: (force: boolean) => Promise<void>;
+    onUpdateStatusChange: (next: AppUpdateStatus) => void;
+    onThemePreview: (theme: string, accent: string) => void;
+    initialSection?: string;
+  }
+
+  let {
+    settings,
+    appInfo,
+    depReport,
+    updateStatus,
+    onSave,
+    onCheckDeps,
+    onUpdateStatusChange,
+    onThemePreview,
+    initialSection = 'general',
+  }: Props = $props();
+
+  const sections = [
+    { id: 'general', label: 'General' },
+    { id: 'audio', label: 'Audio' },
+    { id: 'video', label: 'Video' },
+    { id: 'folders', label: 'Folder Organization' },
+    { id: 'downloads', label: 'Downloads' },
+    { id: 'metadata', label: 'Metadata & Artwork' },
+    { id: 'youtube', label: 'YouTube & Cookies' },
+    { id: 'spotify', label: 'Spotify' },
+    { id: 'notifications', label: 'Notifications & Sounds' },
+    { id: 'dependencies', label: 'Updates & Dependencies' },
+    { id: 'appearance', label: 'Appearance' },
+    { id: 'advanced', label: 'Advanced & Logs' },
+    { id: 'about', label: 'About & Privacy' },
+  ];
+
+  const themeSwatches = [
+    {
+      id: 'intense',
+      name: 'Intense Indigo',
+      desc: 'Crisp indigo-cobalt brand palette',
+      dark: ['#13161c', '#1c2129', '#5d78ff'],
+      light: ['#f2f4f8', '#ffffff', '#3159cf'],
+    },
+    {
+      id: 'slate',
+      name: 'Neutral Slate',
+      desc: 'Restrained cool architectural gray',
+      dark: ['#14171a', '#1e2328', '#6c829d'],
+      light: ['#f3f4f6', '#ffffff', '#44586e'],
+    },
+    {
+      id: 'emerald',
+      name: 'Emerald',
+      desc: 'Balanced botanical green accent',
+      dark: ['#111716', '#1a2320', '#22a868'],
+      light: ['#f1f6f4', '#ffffff', '#147a49'],
+    },
+  ];
+
+  let activeSection = $state('general');
+  let draft = $state<AppSettings>(JSON.parse(JSON.stringify($state.snapshot(settings))));
+  let saving = $state(false);
+  let feedback = $state('');
+  let feedbackKind = $state<'info' | 'ok' | 'err'>('info');
+  let audioPreview = $state('');
+  let videoPreview = $state('');
+  let checkingDeps = $state(false);
+  let installingDep = $state<string | null>(null);
+  let depErrors = $state<Record<string, string>>({});
+  let depMessages = $state<Record<string, string>>({});
+  let cookies = $state<CookieProfile[]>([]);
+  let logs = $state<LogEvent[]>([]);
+  let logFilter = $state('');
+  let cacheSize = $state(0);
+
+  $effect(() => {
+    if (initialSection) activeSection = initialSection;
+  });
+
+  $effect(() => {
+    draft = JSON.parse(JSON.stringify($state.snapshot(settings)));
+  });
+
+  $effect(() => {
+    api.previewFilename(draft.filename_template, draft.audio_format, 'audio').then((v) => (audioPreview = v)).catch(() => {});
+  });
+  $effect(() => {
+    api.previewFilename(draft.video_filename_template, draft.video_container, 'video').then((v) => (videoPreview = v)).catch(() => {});
+  });
+
+  $effect(() => {
+    if (activeSection === 'youtube') {
+      api.listCookieProfiles().then((r) => (cookies = r)).catch(() => {});
+    }
+    if (activeSection === 'advanced') {
+      refreshLogs();
+      api.getAppInfo().then((i) => (cacheSize = i.cache_size_bytes)).catch(() => {});
+    }
+  });
+
+  function setNote(msg: string, kind: 'info' | 'ok' | 'err' = 'info') {
+    feedback = msg;
+    feedbackKind = kind;
+  }
+
+  async function save() {
+    saving = true;
+    feedback = '';
+    try {
+      await onSave(JSON.parse(JSON.stringify($state.snapshot(draft))));
+      setNote('Settings saved and applied.', 'ok');
+    } catch (e) {
+      setNote(`Failed to save: ${e}`, 'err');
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function applyAppearanceImmediately(theme: 'system' | 'light' | 'dark', accent: string) {
+    draft.theme = theme;
+    draft.accent = accent;
+    onThemePreview(theme, accent);
+    await onSave(JSON.parse(JSON.stringify($state.snapshot(draft))));
+  }
+
+  async function pickDir(field: 'output_dir' | 'ffmpeg_dir') {
+    const selected = await open({ directory: true, defaultPath: draft[field] || undefined });
+    if (typeof selected === 'string') {
+      draft[field] = selected;
+    }
+  }
+
+  async function pickFile(field: 'ytdlp_path' | 'deno_path') {
+    const selected = await open({
+      filters: [{ name: 'Executable', extensions: ['exe'] }],
+    });
+    if (typeof selected === 'string') {
+      draft[field] = selected;
+    }
+  }
+
+  async function pickCustomSound() {
+    const selected = await open({
+      filters: [{ name: 'Audio Sound', extensions: ['wav', 'mp3', 'ogg', 'm4a'] }],
+    });
+    if (typeof selected === 'string') {
+      draft.custom_sound_path = selected;
+      draft.sound_choice = 'custom';
+    }
+  }
+
+  async function previewSound() {
+    try {
+      const uri = await api.getSoundDataUri(
+        draft.sound_choice,
+        draft.sound_choice === 'custom' ? draft.custom_sound_path : null,
+      );
+      const audio = new Audio(uri);
+      await audio.play();
+    } catch (e) {
+      setNote(`Could not preview sound: ${e}`, 'err');
+    }
+  }
+
+  async function runDepCheck() {
+    checkingDeps = true;
+    depErrors = {};
+    try {
+      await onCheckDeps(true);
+      setNote('Dependency check complete.', 'ok');
+    } catch (e) {
+      setNote(`Dependency check failed: ${e}`, 'err');
+    } finally {
+      checkingDeps = false;
+    }
+  }
+
+  async function installDep(id: string) {
+    installingDep = id;
+    const nextErr = { ...depErrors };
+    delete nextErr[id];
+    depErrors = nextErr;
+    const nextMsg = { ...depMessages };
+    nextMsg[id] = 'Downloading and verifying…';
+    depMessages = nextMsg;
+    try {
+      const res = await api.installDependency(id);
+      depMessages = { ...depMessages, [id]: `${res.status_text} (${res.version || 'verified'})` };
+      setNote(`${res.name} updated successfully.`, 'ok');
+    } catch (e) {
+      depErrors = { ...depErrors, [id]: String(e) };
+      const cleaned = { ...depMessages };
+      delete cleaned[id];
+      depMessages = cleaned;
+      setNote(`Update failed for ${id}. See inline details.`, 'err');
+    } finally {
+      installingDep = null;
+    }
+  }
+
+  async function importCookie() {
+    const selected = await open({
+      filters: [{ name: 'Cookie Export', extensions: ['txt', 'json'] }],
+    });
+    if (typeof selected !== 'string') return;
+    try {
+      const prof = await api.importCookieFile(selected, '');
+      cookies = await api.listCookieProfiles();
+      draft.active_cookie_profile_id = prof.profile_id;
+      setNote(`Imported "${prof.label}" (${prof.notes}). Raw values are never shown or logged.`, 'ok');
+    } catch (e) {
+      setNote(`Cookie import failed: ${e}`, 'err');
+    }
+  }
+
+  async function removeCookie(id: string) {
+    await api.removeCookieProfile(id);
+    if (draft.active_cookie_profile_id === id) draft.active_cookie_profile_id = null;
+    cookies = await api.listCookieProfiles();
+  }
+
+  async function testCookie(id: string) {
+    const updated = await api.testCookieProfile(id);
+    cookies = await api.listCookieProfiles();
+    setNote(updated.notes, 'info');
+  }
+
+  async function refreshLogs() {
+    logs = await api.listLogs('ALL', 'all', logFilter || undefined, 250);
+  }
+
+  async function clearCaches() {
+    const freed = await api.clearCaches();
+    cacheSize = 0;
+    setNote(`Cleared ${formatBytes(freed)} of cached artwork and temporary files.`, 'ok');
+  }
+
+  async function handleDismissUpdateVersion(ver: string) {
+    draft.dismissed_update_version = ver;
+    await onSave(JSON.parse(JSON.stringify($state.snapshot(draft))));
+    setNote(`Dismissed prompt for v${ver}. You can still update anytime.`, 'info');
+  }
+</script>
+
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Settings</h1>
+    <p class="page-subtitle">All preferences validate and save persistently without restarting</p>
+  </div>
+  <div class="row">
+    {#if feedback}
+      <span class="badge {feedbackKind === 'ok' ? 'badge-ok' : feedbackKind === 'err' ? 'badge-err' : 'badge-info'}" style="max-width: 340px; overflow: hidden; text-overflow: ellipsis;">
+        {feedback}
+      </span>
+    {/if}
+    <button class="btn btn-primary" onclick={save} disabled={saving}>
+      <Icon name="check" size={14} /> {saving ? 'Saving…' : 'Save Settings'}
+    </button>
+  </div>
+</div>
+
+<div class="settings-layout">
+  <nav class="settings-nav" aria-label="Settings categories">
+    {#each sections as sec}
+      <button class:active={activeSection === sec.id} onclick={() => (activeSection = sec.id)}>
+        {sec.label}
+      </button>
+    {/each}
+  </nav>
+
+  <div class="settings-content">
+    {#if activeSection === 'general'}
+      <div class="panel">
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Default Download Mode</div><div class="desc">Mode selected when Intense Media Downloader launches.</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.default_mode}>
+              <option value="audio">Audio (YouTube Music &amp; Spotify)</option>
+              <option value="video">Video (Regular YouTube)</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Default Output Folder</div><div class="desc">Root folder for downloaded audio, video, channels, and playlists.</div></div>
+          <div class="setting-ctrl" style="width: 340px;">
+            <input class="input" bind:value={draft.output_dir} />
+            <button class="btn" onclick={() => pickDir('output_dir')}>Browse</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Check external tools on startup</div><div class="desc">Non-blocking lightweight version check for yt-dlp, Deno, FFmpeg, FFprobe.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.check_deps_on_startup} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Detect copied supported URLs</div><div class="desc">Offers a non-intrusive paste banner when you focus the app. Never starts downloads automatically.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.clipboard_watch_enabled} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Confirm before modifying library files</div><div class="desc">Never edit tags or rename existing files without explicit confirmation.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.confirm_before_modify_library} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Open output folder when complete</div><div class="desc">Automatically open Explorer after a batch completes cleanly.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.auto_open_output_on_complete} /></div>
+        </div>
+      </div>
+
+    {:else if activeSection === 'audio'}
+      <div class="panel">
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Output Format</div><div class="desc">Audio container/codec written by FFmpeg and verified by FFprobe.</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.audio_format}>
+              <option value="mp3">MP3</option>
+              <option value="m4a">M4A</option>
+              <option value="aac">AAC</option>
+              <option value="opus">OPUS</option>
+              <option value="flac">FLAC</option>
+              <option value="wav">WAV</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Quality Mode</div><div class="desc">Lossy-to-lossless conversions are always disclosed honestly.</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.quality_mode}>
+              <option value="best_available">Best Available</option>
+              <option value="preserve_original">Preserve Original</option>
+              <option value="fixed_bitrate">Fixed Bitrate</option>
+              <option value="custom_bitrate">Custom Bitrate</option>
+              <option value="prefer_lossless">Prefer Lossless Sources</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">MP3 / Fixed Bitrate</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.bitrate_kbps}>
+              <option value={64}>64 kbps</option>
+              <option value={96}>96 kbps</option>
+              <option value={128}>128 kbps</option>
+              <option value={192}>192 kbps</option>
+              <option value={256}>256 kbps</option>
+              <option value={320}>320 kbps</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Custom Bitrate (kbps)</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="32" max="512" bind:value={draft.custom_bitrate_kbps} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Embed Metadata Tags</div><div class="desc">Title, artist, album, track/disc, date, genre, ISRC, composer, publisher, copyright.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.embed_metadata} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Embed Square 1:1 Album Artwork</div><div class="desc">Always prefers official square album covers; center-crops 16:9 thumbnails only as last resort. Verified after embedding.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.embed_artwork} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Audio Filename Template</div>
+            <div class="desc mono">Preview: {audioPreview}</div>
+          </div>
+          <div class="setting-ctrl"><input class="input" bind:value={draft.filename_template} /></div>
+        </div>
+      </div>
+
+    {:else if activeSection === 'video'}
+      <div class="panel">
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Preferred Resolution</div><div class="desc">YouTube video downloads always route through regular www.youtube.com.</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.video_resolution}>
+              <option value="best">Best Available</option>
+              <option value="2160">2160p / 4K</option>
+              <option value="1440">1440p / 2K</option>
+              <option value="1080">1080p Full HD</option>
+              <option value="720">720p HD</option>
+              <option value="480">480p</option>
+              <option value="360">360p</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Output Container</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.video_container}>
+              <option value="mp4">MP4</option>
+              <option value="mkv">MKV</option>
+              <option value="webm">WebM</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Codec Preference</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.video_codec_pref}>
+              <option value="auto">Auto (best compatible)</option>
+              <option value="h264">H.264 / AVC</option>
+              <option value="vp9">VP9</option>
+              <option value="av1">AV1</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Audio Stream Preference</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.video_audio_pref}>
+              <option value="m4a">M4A / AAC (best MP4 compat)</option>
+              <option value="opus">Opus (best efficiency)</option>
+              <option value="best">Best Available</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Merge streams without re-encoding</div><div class="desc">Uses FFmpeg stream copy when container supports selected codecs.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.video_merge_no_reencode} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Embed thumbnail in video file</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.video_embed_thumbnail} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Video Filename Template</div>
+            <div class="desc mono">Preview: {videoPreview}</div>
+          </div>
+          <div class="setting-ctrl"><input class="input" bind:value={draft.video_filename_template} /></div>
+        </div>
+      </div>
+
+    {:else if activeSection === 'folders'}
+      <div class="panel">
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Spotify Folder Template</div><div class="desc">Optional override. Default albums organize as Artist Name / Album Name.</div></div>
+          <div class="setting-ctrl"><input class="input" bind:value={draft.folder_structure} placeholder="Default: Artist/Album" /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Playlist Folder Template</div></div>
+          <div class="setting-ctrl"><input class="input" bind:value={draft.playlist_folder_template} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Channel Release Folder Template</div><div class="desc">Default: {'{channel_name}/{release_title}'}</div></div>
+          <div class="setting-ctrl"><input class="input" bind:value={draft.release_folder_template} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Video Channel Folder Template</div></div>
+          <div class="setting-ctrl"><input class="input" bind:value={draft.video_channel_folder_template} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Generate Windows folder icons early</div><div class="desc">Sets channel avatar on artist folder and release artwork on each release folder BEFORE downloads begin. Reuses unchanged valid icons.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.create_folder_icons} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Prefer release/playlist artwork over video frame</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.icon_prefer_artwork_over_frame} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">First-frame extraction fallback</div><div class="desc">Decodes the first video frame only when square artwork is unavailable.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.icon_first_frame_fallback} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Duplicate File Policy</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.conflict_policy}>
+              <option value="skip">Skip existing verified file</option>
+              <option value="rename">Keep both (rename with (2), (3)…)</option>
+              <option value="overwrite">Overwrite existing file</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+    {:else if activeSection === 'downloads'}
+      <div class="panel">
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Simultaneous Downloads</div><div class="desc">Global concurrency for individual items and Spotify sessions (1–8).</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="1" max="8" bind:value={draft.concurrency} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Playlist Concurrency</div><div class="desc">Concurrent tracks inside a playlist or release (1–6).</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="1" max="6" bind:value={draft.playlist_concurrency} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Retry Attempts</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="0" max="10" bind:value={draft.max_retries} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Retry Backoff Delay (seconds)</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" step="0.5" min="0.5" max="30" bind:value={draft.retry_backoff_seconds} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Connection Timeout (seconds)</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="5" max="120" bind:value={draft.network_timeout_seconds} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Resume partial downloads</div><div class="desc">Preserves .part files when paused or interrupted.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.resume_partial} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Detect duplicate downloads</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.detect_duplicates} /></div>
+        </div>
+      </div>
+
+    {:else if activeSection === 'metadata'}
+      <div class="panel">
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Enrich missing metadata</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.enrich_metadata} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">MusicBrainz WS/2 (rate-limited 1 req/s)</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.enable_musicbrainz} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Cover Art Archive</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.enable_cover_art_archive} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">iTunes Search API (high-resolution square covers)</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.enable_itunes} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Max Artwork Dimension (px)</div><div class="desc">Downscales larger square art without upscaling smaller covers.</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="300" max="3000" step="100" bind:value={draft.max_artwork_size_px} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Collection Cache TTL (hours)</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="1" max="720" bind:value={draft.cache_ttl_hours} /></div>
+        </div>
+      </div>
+
+    {:else if activeSection === 'youtube'}
+      <div class="panel">
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Prioritize official YouTube Music Art Tracks (ATV)</div>
+            <div class="desc">Upgrades music videos / ordinary uploads inside playlists and channel releases to genuine label-distributed Art Tracks with square album covers.</div>
+          </div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.prefer_youtube_music_audio} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Allow automatic fallback to ordinary YouTube videos</div>
+            <div class="desc">Off by default: tracks without an official Art Track pause in Review so you decide explicitly instead of silently downloading video audio.</div>
+          </div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.allow_youtube_video_fallback} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Default Audio Channel Tab</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.default_audio_channel_tab}>
+              <option value="releases">Releases (recommended for music)</option>
+              <option value="playlists">Playlists</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Default Video Channel Tab</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.default_video_channel_tab}>
+              <option value="videos">Videos</option>
+              <option value="shorts">Shorts</option>
+              <option value="streams">Streams</option>
+              <option value="playlists">Playlists</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">YouTube Music InnerTube / HTML fallback</div><div class="desc">Recovers playlist rows and release artwork when yt-dlp omits them.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.use_ytm_html_fallback} /></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="section-head">
+          <div>
+            <h3 class="section-title">Optional Cookie Profiles (Non-Spotify Only)</h3>
+            <p class="muted" style="margin: 2px 0 0;">Spotify domains are stripped automatically. Raw cookie values are never displayed or logged.</p>
+          </div>
+          <button class="btn" onclick={importCookie}>Import cookies.txt / JSON</button>
+        </div>
+        {#if cookies.length === 0}
+          <div class="muted">No optional cookie profiles configured.</div>
+        {:else}
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Active</th><th>Label</th><th>Count</th><th>Domains</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody>
+                {#each cookies as ck (ck.profile_id)}
+                  <tr>
+                    <td>
+                      <input
+                        type="radio"
+                        name="activeCookie"
+                        checked={draft.active_cookie_profile_id === ck.profile_id}
+                        onchange={() => (draft.active_cookie_profile_id = ck.profile_id)}
+                      />
+                    </td>
+                    <td>{ck.label}</td>
+                    <td>{ck.cookie_count}</td>
+                    <td class="muted cell-truncate">{ck.domains.join(', ') || '—'}</td>
+                    <td><span class="badge {ck.status === 'valid' ? 'badge-ok' : 'badge-warn'}">{ck.status}</span></td>
+                    <td>
+                      <div class="row" style="gap: 4px;">
+                        <button class="btn btn-sm" onclick={() => testCookie(ck.profile_id)}>Verify</button>
+                        <button class="btn btn-danger btn-sm" onclick={() => removeCookie(ck.profile_id)}>Remove</button>
+                      </div>
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      </div>
+
+    {:else if activeSection === 'spotify'}
+      <div class="panel">
+        <div class="notice notice-info" style="margin-bottom: 10px;">
+          Zero Spotify Developer Credentials required. Public oEmbed, embed JSON, local cache, and JSON / CSV / M3U imports work with no API keys or login.
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Fetch public Spotify metadata</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.enable_public_spotify_fetch} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Discovery Search Provider</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.search_provider}>
+              <option value="ytmsearch">YouTube Music Songs (ATV catalogue)</option>
+              <option value="ytsearch">YouTube Search (yt-dlp)</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Auto-Match Confidence Threshold</div><div class="desc">Default: 0.90 (90%). Matches below pause in Candidate Review.</div></div>
+          <div class="setting-ctrl">
+            <input class="input" type="number" step="0.01" min="0.50" max="0.99" bind:value={draft.match_auto_threshold} />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Candidate Authorization Mode</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.authorization_mode}>
+              <option value="confirm_discovery">Auto-download ≥ threshold (review below)</option>
+              <option value="authorized_only">Require manual confirmation / authorized only</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+    {:else if activeSection === 'notifications'}
+      <div class="panel">
+        <div class="section-head">
+          <div>
+            <h3 class="section-title">Completion Notifications &amp; Sounds</h3>
+            <p class="muted" style="margin: 2px 0 0;">Notification failures are non-fatal and never block downloads. When focused, quiet in-app toasts are shown unless sound is enabled.</p>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Individual track / video completed</div><div class="desc">Default: Neither (avoids ringing on every track inside a playlist).</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.notify_individual}>
+              <option value="none">Neither</option>
+              <option value="notification">Windows notification</option>
+              <option value="sound">Completion sound</option>
+              <option value="both">Both</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Playlist / release completed</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.notify_playlist}>
+              <option value="none">Neither</option>
+              <option value="notification">Windows notification</option>
+              <option value="sound">Completion sound</option>
+              <option value="both">Both</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Entire batch completed</div><div class="desc">Recommended default for playlists and channel releases.</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.notify_batch}>
+              <option value="none">Neither</option>
+              <option value="notification">Windows notification</option>
+              <option value="sound">Completion sound</option>
+              <option value="both">Both</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Download failure</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.notify_failure}>
+              <option value="none">Neither</option>
+              <option value="notification">Windows notification</option>
+              <option value="sound">Completion sound</option>
+              <option value="both">Both</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Enable notification sounds</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.sound_enabled} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Notification sound</div></div>
+          <div class="setting-ctrl" style="width: 340px;">
+            <select class="select" bind:value={draft.sound_choice}>
+              <option value="soft_chime">Soft Chime (built-in)</option>
+              <option value="crystal_bell">Crystal Bell (built-in)</option>
+              <option value="warm_tone">Warm Tone (built-in)</option>
+              <option value="custom">Custom sound file…</option>
+            </select>
+            <button class="btn" onclick={previewSound} title="Preview sound"><Icon name="volume" size={14} /> Preview</button>
+          </div>
+        </div>
+        {#if draft.sound_choice === 'custom'}
+          <div class="setting-row">
+            <div class="setting-meta"><div class="name">Custom Sound File (.wav, .mp3, .ogg, .m4a)</div><div class="desc mono">{draft.custom_sound_path || 'None selected'}</div></div>
+            <div class="setting-ctrl"><button class="btn" onclick={pickCustomSound}>Choose File…</button></div>
+          </div>
+        {/if}
+      </div>
+
+    {:else if activeSection === 'dependencies'}
+      <UpdaterPanel
+        status={updateStatus}
+        repoUrl={appInfo?.repo_url || 'https://github.com/IntenseSoftwares/IntenseMediaDownloader'}
+        dismissedVersion={draft.dismissed_update_version}
+        onDismissVersion={handleDismissUpdateVersion}
+        onStatusChange={onUpdateStatusChange}
+      />
+
+      <div class="panel">
+        <div class="section-head">
+          <div>
+            <h3 class="section-title">External Media Tools (Managed Separately)</h3>
+            <p class="muted" style="margin: 2px 0 0;">{depReport?.summary || 'Checking local tools…'}</p>
+          </div>
+          <button class="btn btn-sm" onclick={runDepCheck} disabled={checkingDeps}>
+            <Icon name="refresh" size={13} /> {checkingDeps ? 'Checking…' : 'Check Tools'}
+          </button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Tool</th><th>Installed</th><th>Latest</th><th>Source</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+              {#each depReport?.dependencies ?? [] as dep (dep.id)}
+                <tr>
+                  <td>
+                    <div style="font-weight: 600;">{dep.name}</div>
+                    <div class="muted mono" style="font-size: 11px;" title={dep.path || ''}>{dep.path || 'Not found'}</div>
+                  </td>
+                  <td class="mono">{dep.version || '—'}</td>
+                  <td class="mono muted">{dep.latest_version || '—'}</td>
+                  <td><span class="badge">{dep.source}</span></td>
+                  <td>
+                    <span class="badge {!dep.working ? 'badge-err' : dep.update_available || dep.outdated ? 'badge-warn' : 'badge-ok'}">
+                      {dep.status_text}
+                    </span>
+                    {#if depMessages[dep.id]}
+                      <div class="muted" style="font-size: 11px; margin-top: 2px;">{depMessages[dep.id]}</div>
+                    {/if}
+                    {#if depErrors[dep.id]}
+                      <div style="font-size: 11px; color: var(--err); margin-top: 2px;">{depErrors[dep.id]}</div>
+                    {/if}
+                  </td>
+                  <td>
+                    <button
+                      class="btn btn-sm {dep.update_available || !dep.working ? 'btn-primary' : ''}"
+                      disabled={installingDep !== null}
+                      onclick={() => installDep(dep.id)}
+                    >
+                      {installingDep === dep.id ? 'Installing…' : depErrors[dep.id] ? 'Retry' : !dep.working ? 'Install' : dep.update_available ? 'Update' : 'Reinstall'}
+                    </button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Check app updates on startup</div><div class="desc">Checks GitHub Releases silently in the background.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.check_app_updates_on_startup} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">External Tool Update Policy</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.dep_update_policy}>
+              <option value="notify">Notify when updates are available</option>
+              <option value="auto">Automatically update (when idle)</option>
+              <option value="manual">Manual updates only</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">yt-dlp Update Channel</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.ytdlp_channel}>
+              <option value="stable">Stable (recommended)</option>
+              <option value="nightly">Nightly (bleeding edge)</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Allow Intense Softwares FFmpeg fallback</div><div class="desc">Verified with SHA-256 checksums before replacing existing binaries.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.allow_intense_repo_ffmpeg_fallback} /></div>
+        </div>
+      </div>
+
+    {:else if activeSection === 'appearance'}
+      <div class="panel" style="display: flex; flex-direction: column; gap: 14px;">
+        <div class="setting-row" style="padding-top: 0;">
+          <div class="setting-meta">
+            <div class="name">Brightness Mode</div>
+            <div class="desc">Every theme includes dedicated Light and Dark color palettes — switches immediately without restarting.</div>
+          </div>
+          <div class="segmented" role="group" aria-label="Theme mode">
+            <button class:active={draft.theme === 'system'} onclick={() => applyAppearanceImmediately('system', draft.accent)}>System</button>
+            <button class:active={draft.theme === 'light'} onclick={() => applyAppearanceImmediately('light', draft.accent)}>Light</button>
+            <button class:active={draft.theme === 'dark'} onclick={() => applyAppearanceImmediately('dark', draft.accent)}>Dark</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="field-label" style="margin-bottom: 8px;">Color Theme (Light &amp; Dark variants)</div>
+          <div class="swatch-grid">
+            {#each themeSwatches as sw}
+              <button
+                class="swatch-card"
+                class:active={draft.accent === sw.id}
+                onclick={() => applyAppearanceImmediately(draft.theme, sw.id)}
+              >
+                <div style="font-weight: 600; font-size: 13px;">{sw.name}</div>
+                <div class="muted" style="font-size: 11.5px;">{sw.desc}</div>
+                <div style="display: flex; gap: 6px; margin-top: 2px;">
+                  <div style="flex: 1;">
+                    <div class="swatch-bar">
+                      {#each sw.dark as c}<span style="flex: 1; background: {c};"></span>{/each}
+                    </div>
+                    <div class="muted" style="font-size: 10px; margin-top: 2px;">Dark</div>
+                  </div>
+                  <div style="flex: 1;">
+                    <div class="swatch-bar">
+                      {#each sw.light as c}<span style="flex: 1; background: {c};"></span>{/each}
+                    </div>
+                    <div class="muted" style="font-size: 10px; margin-top: 2px;">Light</div>
+                  </div>
+                </div>
+              </button>
+            {/each}
+          </div>
+        </div>
+      </div>
+
+    {:else if activeSection === 'advanced'}
+      <div class="panel">
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Logging Level</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.log_level}>
+              <option value="DEBUG">DEBUG</option>
+              <option value="INFO">INFO</option>
+              <option value="WARNING">WARNING</option>
+              <option value="ERROR">ERROR</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Custom yt-dlp Executable</div></div>
+          <div class="setting-ctrl" style="width: 340px;">
+            <input class="input" bind:value={draft.ytdlp_path} placeholder="Auto-detect" />
+            <button class="btn" onclick={() => pickFile('ytdlp_path')}>File</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Custom Deno Executable</div></div>
+          <div class="setting-ctrl" style="width: 340px;">
+            <input class="input" bind:value={draft.deno_path} placeholder="Auto-detect" />
+            <button class="btn" onclick={() => pickFile('deno_path')}>File</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Custom FFmpeg / FFprobe Directory</div></div>
+          <div class="setting-ctrl" style="width: 340px;">
+            <input class="input" bind:value={draft.ffmpeg_dir} placeholder="Auto-detect" />
+            <button class="btn" onclick={() => pickDir('ffmpeg_dir')}>Folder</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">HTTP/SOCKS Proxy (optional)</div></div>
+          <div class="setting-ctrl"><input class="input" bind:value={draft.proxy_url} placeholder="http://127.0.0.1:8080" /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Application Data Directory</div>
+            <div class="desc mono">{appInfo?.data_dir || '—'}</div>
+          </div>
+          <div class="setting-ctrl">
+            <button class="btn" onclick={() => appInfo && api.openFolder(appInfo.data_dir)}>Open Folder</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Artwork &amp; Temporary Cache</div><div class="desc">{formatBytes(cacheSize)} currently used.</div></div>
+          <div class="setting-ctrl"><button class="btn" onclick={clearCaches}>Clear Cache</button></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="section-head">
+          <h3 class="section-title">Diagnostic Logs</h3>
+          <div class="row">
+            <input class="input" style="width: 180px;" bind:value={logFilter} placeholder="Filter logs…" oninput={refreshLogs} />
+            <button class="btn btn-sm" onclick={refreshLogs}>Refresh</button>
+            <button class="btn btn-danger btn-sm" onclick={async () => { await api.clearLogs(); logs = []; }}>Clear</button>
+          </div>
+        </div>
+        <div class="table-wrap" style="max-height: 280px; overflow-y: auto;">
+          <table class="data-table">
+            <thead><tr><th>Time</th><th>Level</th><th>Category</th><th>Message</th></tr></thead>
+            <tbody>
+              {#each logs.slice().reverse() as ev}
+                <tr>
+                  <td class="mono muted" style="white-space: nowrap; font-size: 11px;">{ev.timestamp.slice(11, 19)}</td>
+                  <td><span class="badge {ev.level === 'ERROR' ? 'badge-err' : ev.level === 'WARNING' ? 'badge-warn' : 'badge-info'}">{ev.level}</span></td>
+                  <td class="muted">{ev.category}</td>
+                  <td class="mono" style="font-size: 11.5px; word-break: break-word;">{ev.message}{ev.details ? ` — ${ev.details}` : ''}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+    {:else if activeSection === 'about'}
+      <div class="panel" style="display: flex; align-items: center; gap: 16px;">
+        <img src={imdIcon} alt="Intense Media Downloader" style="width: 64px; height: 64px; border-radius: 14px;" />
+        <div style="flex: 1;">
+          <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
+          <div class="muted" style="margin-top: 2px;">
+            Version {appInfo?.version || '2.0.0'} · Published by {appInfo?.company_name || 'Intense Softwares'}
+          </div>
+          <div class="row-wrap" style="margin-top: 10px;">
+            <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>
+              <Icon name="external" size={13} /> Official Website
+            </button>
+            <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.repo_url || 'https://github.com/IntenseSoftwares/IntenseMediaDownloader')}>
+              <Icon name="external" size={13} /> GitHub Repository
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <UpdaterPanel
+        status={updateStatus}
+        repoUrl={appInfo?.repo_url || 'https://github.com/IntenseSoftwares/IntenseMediaDownloader'}
+        dismissedVersion={draft.dismissed_update_version}
+        onDismissVersion={handleDismissUpdateVersion}
+        onStatusChange={onUpdateStatusChange}
+      />
+
+      <div class="panel">
+        <div class="section-head"><h3 class="section-title"><Icon name="shield" size={14} /> Privacy &amp; Local Storage</h3></div>
+        <p class="muted" style="margin: 0; line-height: 1.55;">
+          Intense Media Downloader includes <strong>no analytics, no telemetry, and no cloud accounts</strong>.
+          Your download history, settings, artwork cache, logs, and optional sanitized cookie profiles remain strictly
+          local inside <span class="mono">{appInfo?.data_dir || '%APPDATA%\\Intense Media Downloader'}</span>.
+          Cookie values are never sent to Spotify hosts, displayed, logged, or transmitted to Intense Softwares.
+        </p>
+      </div>
+
+      <div class="panel">
+        <div class="section-head"><h3 class="section-title">Third-Party Components &amp; Licenses</h3></div>
+        <div class="muted" style="line-height: 1.6;">
+          • <strong>Tauri 2, Svelte 5, Vite, TypeScript</strong> — MIT / Apache-2.0<br />
+          • <strong>Rust crates</strong> (tokio, reqwest, rusqlite, lofty, image, ico, scraper, tracing) — MIT / Apache-2.0 / ISC<br />
+          • <strong>yt-dlp</strong> (external binary) — The Unlicense<br />
+          • <strong>Deno</strong> (external binary) — MIT<br />
+          • <strong>FFmpeg / FFprobe</strong> (external binary) — LGPL 2.1+ / GPL 2+ depending on build<br />
+          See <span class="mono">THIRD_PARTY_NOTICES.md</span> in the repository for full attribution.
+        </div>
+      </div>
+    {/if}
+  </div>
+</div>

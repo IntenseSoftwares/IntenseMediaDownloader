@@ -1,0 +1,93 @@
+import type { TrackJob } from './types';
+
+export function formatDuration(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '--:--';
+  const total = Math.round(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes <= 0) return '—';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val.toFixed(val >= 100 || idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+export function jobOverallStatus(job: TrackJob): string {
+  if (job.stages.downloading === 'skipped' && job.output_path) return 'skipped';
+  if (job.is_complete && job.stages.verification === 'done') return 'completed';
+  if (job.stages.downloading === 'paused') return 'paused';
+  if (job.stages.downloading === 'cancelled') return 'cancelled';
+  const vals = [
+    job.stages.metadata,
+    job.stages.matching,
+    job.stages.downloading,
+    job.stages.conversion,
+    job.stages.tagging,
+    job.stages.verification,
+  ];
+  if (vals.includes('failed')) return 'failed';
+  if (job.stages.matching === 'needs_review') return 'needs_review';
+  if (job.stages.matching === 'needs_authorization') return 'needs_authorization';
+  if ([...vals, job.stages.artwork].includes('running')) return 'running';
+  return 'pending';
+}
+
+export function providerLabel(provider: string): string {
+  switch (provider) {
+    case 'spotify': return 'Spotify';
+    case 'youtube_music': return 'YouTube Music';
+    case 'youtube': return 'YouTube';
+    case 'soundcloud': return 'SoundCloud';
+    case 'bandcamp': return 'Bandcamp';
+    case 'internet_archive': return 'Internet Archive';
+    case 'jamendo': return 'Jamendo';
+    case 'local_file':
+    case 'legacy_spotdl':
+    case 'local_csv':
+    case 'local_m3u':
+      return 'Local Import';
+    case 'search': return 'Search';
+    default: return provider || 'Unknown';
+  }
+}
+
+export function statusLabel(status: string): string {
+  return status.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export function resourceTypeLabel(rt: string): string {
+  switch (rt) {
+    case 'channel_releases': return 'Channel Releases';
+    case 'channel_playlists': return 'Channel Playlists';
+    case 'channel_videos': return 'Channel Videos';
+    case 'channel_shorts': return 'Channel Shorts';
+    case 'channel_streams': return 'Channel Streams';
+    case 'direct_url': return 'Direct Media URL';
+    case 'local_file': return 'Local Playlist';
+    default: return statusLabel(rt);
+  }
+}
+
+export function formatTimeShort(iso: string): string {
+  try {
+    const d = new Date(iso);
+    return d.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}

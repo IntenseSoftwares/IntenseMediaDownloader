@@ -1,0 +1,62 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Intense Media Downloader",
+  "version": "2.0.0",
+  "identifier": "com.intensesoftwares.mediadownloader",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "title": "Intense Media Downloader",
+        "width": 1340,
+        "height": 860,
+        "minWidth": 1020,
+        "minHeight": 680,
+        "center": true,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' https: http: data: asset: http://asset.localhost; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY",
+      "endpoints": [
+        "https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Intense Softwares",
+    "copyright": "Copyright © Intense Softwares. All rights reserved.",
+    "shortDescription": "Spotify, YouTube Music, YouTube, and M3U8 desktop downloader",
+    "longDescription": "Intense Media Downloader by Intense Softwares unifies zero-credential Spotify resolution, official YouTube Music Art Track audio playlists and channel releases, regular YouTube video downloads, M3U8/HLS and direct HTTP downloads, square album artwork tagging, Windows folder icons, and verified dependency management.",
+    "category": "Utility",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico"
+      }
+    }
+  }
+}

@@ -1,0 +1,1306 @@
+//! Normalized serde-serializable domain models for Intense Media Downloader.
+//! Preserves full backward compatibility with SpotifYT's serialized SQLite manifests and jobs.
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+pub fn utc_now_iso() -> String {
+    Utc::now().format("%Y-%m-%dT%H:%M:%S+00:00").to_string()
+}
+
+pub fn new_id(prefix: &str) -> String {
+    let raw = Uuid::new_v4().simple().to_string();
+    format!("{prefix}_{}", &raw[..12])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadMode {
+    #[default]
+    Audio,
+    Video,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceType {
+    Track,
+    Album,
+    Playlist,
+    Channel,
+    ChannelReleases,
+    ChannelPlaylists,
+    ChannelVideos,
+    ChannelShorts,
+    ChannelStreams,
+    Artist,
+    Episode,
+    Show,
+    DirectUrl,
+    Search,
+    LocalFile,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MetadataFreshness {
+    Current,
+    Cached,
+    Stale,
+    Partial,
+    Imported,
+    #[default]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StageStatus {
+    #[default]
+    Pending,
+    Running,
+    Done,
+    Skipped,
+    NeedsReview,
+    NeedsAuthorization,
+    Failed,
+    Cancelled,
+    Paused,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchDecision {
+    #[default]
+    Unmatched,
+    AutoApproved,
+    UserApproved,
+    Ambiguous,
+    Rejected,
+    NoMatch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityMode {
+    #[default]
+    BestAvailable,
+    PreserveOriginal,
+    FixedBitrate,
+    CustomBitrate,
+    PreferLossless,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictPolicy {
+    #[default]
+    Skip,
+    Overwrite,
+    Rename,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorizationMode {
+    AuthorizedOnly,
+    #[default]
+    ConfirmDiscovery,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePolicy {
+    Auto,
+    #[default]
+    Notify,
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Nightly,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ParsedInput {
+    pub raw_input: String,
+    pub provider: String,
+    pub resource_type: ResourceType,
+    pub resource_id: Option<String>,
+    pub video_id: Option<String>,
+    pub playlist_id: Option<String>,
+    pub channel_tab: Option<String>,
+    pub canonical_url: Option<String>,
+    pub audio_mode_url: Option<String>,
+    pub video_mode_url: Option<String>,
+    pub spotify_uri: Option<String>,
+    pub intended_mode: Option<DownloadMode>,
+    pub is_valid: bool,
+    pub error: Option<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackMetadata {
+    #[serde(default = "default_track_key")]
+    pub track_key: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub primary_artist: String,
+    #[serde(default)]
+    pub artists: Vec<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub duration_seconds: Option<f64>,
+    pub track_number: Option<u32>,
+    pub total_tracks: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub total_discs: Option<u32>,
+    pub release_year: Option<i32>,
+    pub release_date: Option<String>,
+    pub genre: Option<String>,
+    pub isrc: Option<String>,
+    pub composer: Option<String>,
+    pub publisher: Option<String>,
+    pub record_label: Option<String>,
+    pub copyright: Option<String>,
+    pub artwork_url: Option<String>,
+    pub collection_position: Option<u32>,
+    #[serde(default)]
+    pub source_ids: HashMap<String, String>,
+    pub source_url: Option<String>,
+    pub is_explicit: Option<bool>,
+    #[serde(default)]
+    pub provenance: HashMap<String, String>,
+    #[serde(default)]
+    pub original_metadata: HashMap<String, serde_json::Value>,
+    // Extended YouTube / Video fields (defaulted for SpotifYT compatibility)
+    #[serde(default)]
+    pub media_mode: DownloadMode,
+    pub channel_name: Option<String>,
+    pub playlist_title: Option<String>,
+    pub selected_format_id: Option<String>,
+    pub video_type: Option<String>,
+}
+
+fn default_track_key() -> String {
+    new_id("trk")
+}
+
+impl Default for TrackMetadata {
+    fn default() -> Self {
+        Self {
+            track_key: default_track_key(),
+            title: String::new(),
+            primary_artist: String::new(),
+            artists: Vec::new(),
+            album: None,
+            album_artist: None,
+            duration_seconds: None,
+            track_number: None,
+            total_tracks: None,
+            disc_number: None,
+            total_discs: None,
+            release_year: None,
+            release_date: None,
+            genre: None,
+            isrc: None,
+            composer: None,
+            publisher: None,
+            record_label: None,
+            copyright: None,
+            artwork_url: None,
+            collection_position: None,
+            source_ids: HashMap::new(),
+            source_url: None,
+            is_explicit: None,
+            provenance: HashMap::new(),
+            original_metadata: HashMap::new(),
+            media_mode: DownloadMode::Audio,
+            channel_name: None,
+            playlist_title: None,
+            selected_format_id: None,
+            video_type: None,
+        }
+    }
+}
+
+impl TrackMetadata {
+    pub fn display_artists(&self) -> String {
+        let filtered: Vec<&str> = self
+            .artists
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+            .collect();
+        if !filtered.is_empty() {
+            filtered.join(", ")
+        } else {
+            self.primary_artist.trim().to_string()
+        }
+    }
+
+    pub fn effective_primary_artist(&self) -> String {
+        let pa = self.primary_artist.trim();
+        if !pa.is_empty() {
+            return pa.to_string();
+        }
+        if let Some(first) = self.artists.first() {
+            let trimmed = first.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        if let Some(ch) = &self.channel_name {
+            let trimmed = ch.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        "Unknown Artist".to_string()
+    }
+
+    pub fn set_str_field(
+        &mut self,
+        field: &str,
+        value: Option<String>,
+        source: &str,
+        overwrite: bool,
+    ) -> bool {
+        let Some(v) = value
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        let slot = match field {
+            "title" => {
+                if !overwrite && !self.title.is_empty() {
+                    return false;
+                }
+                self.title = v;
+                true
+            }
+            "primary_artist" => {
+                if !overwrite && !self.primary_artist.is_empty() {
+                    return false;
+                }
+                self.primary_artist = v;
+                true
+            }
+            "album" => {
+                if !overwrite && self.album.is_some() {
+                    return false;
+                }
+                self.album = Some(v);
+                true
+            }
+            "album_artist" => {
+                if !overwrite && self.album_artist.is_some() {
+                    return false;
+                }
+                self.album_artist = Some(v);
+                true
+            }
+            "release_date" => {
+                if !overwrite && self.release_date.is_some() {
+                    return false;
+                }
+                self.release_date = Some(v);
+                true
+            }
+            "genre" => {
+                if !overwrite && self.genre.is_some() {
+                    return false;
+                }
+                self.genre = Some(v);
+                true
+            }
+            "isrc" => {
+                if !overwrite && self.isrc.is_some() {
+                    return false;
+                }
+                self.isrc = Some(v);
+                true
+            }
+            "composer" => {
+                if !overwrite && self.composer.is_some() {
+                    return false;
+                }
+                self.composer = Some(v);
+                true
+            }
+            "publisher" => {
+                if !overwrite && self.publisher.is_some() {
+                    return false;
+                }
+                self.publisher = Some(v);
+                true
+            }
+            "record_label" => {
+                if !overwrite && self.record_label.is_some() {
+                    return false;
+                }
+                self.record_label = Some(v);
+                true
+            }
+            "copyright" => {
+                if !overwrite && self.copyright.is_some() {
+                    return false;
+                }
+                self.copyright = Some(v);
+                true
+            }
+            "artwork_url" => {
+                if !overwrite && self.artwork_url.is_some() {
+                    return false;
+                }
+                self.artwork_url = Some(v);
+                true
+            }
+            _ => false,
+        };
+        if slot {
+            self.provenance
+                .insert(field.to_string(), source.to_string());
+        }
+        slot
+    }
+
+    pub fn canonical_identity(&self) -> String {
+        if let Some(isrc) = &self.isrc {
+            let trimmed = isrc.trim();
+            if !trimmed.is_empty() {
+                return format!("isrc:{}", trimmed.to_uppercase());
+            }
+        }
+        if let Some(sp_id) = self.source_ids.get("spotify") {
+            return format!("spotify:{sp_id}");
+        }
+        if let Some(yt_id) = self.source_ids.get("youtube") {
+            let mode = match self.media_mode {
+                DownloadMode::Audio => "audio",
+                DownloadMode::Video => "video",
+            };
+            return format!("youtube:{mode}:{yt_id}");
+        }
+        if let Some(url) = &self.source_url {
+            if !url.is_empty() && !url.contains("spotify.com") {
+                let mode = match self.media_mode {
+                    DownloadMode::Audio => "audio",
+                    DownloadMode::Video => "video",
+                };
+                return format!("url:{mode}:{url}");
+            }
+        }
+        format!(
+            "meta:{}|{}",
+            self.effective_primary_artist().to_lowercase(),
+            self.title.to_lowercase()
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectionMetadata {
+    #[serde(default = "default_col_id")]
+    pub collection_id: String,
+    #[serde(default = "default_col_name")]
+    pub name: String,
+    pub description: Option<String>,
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub resource_type: ResourceType,
+    #[serde(default = "default_unknown")]
+    pub source_provider: String,
+    pub source_id: Option<String>,
+    pub source_url: Option<String>,
+    pub artwork_url: Option<String>,
+    pub total_reported: Option<u32>,
+    #[serde(default)]
+    pub tracks: Vec<TrackMetadata>,
+    #[serde(default)]
+    pub freshness: MetadataFreshness,
+    #[serde(default = "utc_now_iso")]
+    pub resolved_at: String,
+    #[serde(default)]
+    pub resolver_notes: Vec<String>,
+    #[serde(default)]
+    pub is_complete: bool,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+    // Extended YouTube / Channel fields
+    #[serde(default)]
+    pub media_mode: DownloadMode,
+    pub channel_name: Option<String>,
+    pub channel_url: Option<String>,
+    #[serde(default)]
+    pub channel_artwork_url: Option<String>,
+    #[serde(default)]
+    pub folder_icon_status: Option<String>,
+    #[serde(default)]
+    pub available_tabs: Vec<String>,
+    #[serde(default)]
+    pub selected_tab: Option<String>,
+    #[serde(default)]
+    pub sub_playlists: Vec<DiscoveredPlaylist>,
+}
+
+fn default_col_id() -> String {
+    new_id("col")
+}
+fn default_col_name() -> String {
+    "Untitled Collection".to_string()
+}
+fn default_unknown() -> String {
+    "unknown".to_string()
+}
+
+impl Default for CollectionMetadata {
+    fn default() -> Self {
+        Self {
+            collection_id: default_col_id(),
+            name: default_col_name(),
+            description: None,
+            owner: None,
+            resource_type: ResourceType::Unknown,
+            source_provider: default_unknown(),
+            source_id: None,
+            source_url: None,
+            artwork_url: None,
+            total_reported: None,
+            tracks: Vec::new(),
+            freshness: MetadataFreshness::Unavailable,
+            resolved_at: utc_now_iso(),
+            resolver_notes: Vec::new(),
+            is_complete: false,
+            provenance: Vec::new(),
+            media_mode: DownloadMode::Audio,
+            channel_name: None,
+            channel_url: None,
+            channel_artwork_url: None,
+            folder_icon_status: None,
+            available_tabs: Vec::new(),
+            selected_tab: None,
+            sub_playlists: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveredPlaylist {
+    pub playlist_id: String,
+    pub url: String,
+    pub music_url: String,
+    pub title: String,
+    pub uploader: Option<String>,
+    pub artwork_url: Option<String>,
+    pub track_count: Option<u32>,
+    #[serde(default = "default_true")]
+    pub selected: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoFormatOption {
+    pub format_id: String,
+    pub ext: String,
+    pub resolution: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fps: Option<f64>,
+    pub vcodec: Option<String>,
+    pub acodec: Option<String>,
+    pub abr_kbps: Option<f64>,
+    pub tbr_kbps: Option<f64>,
+    pub filesize_bytes: Option<u64>,
+    pub note: String,
+    pub is_video_only: bool,
+    pub is_audio_only: bool,
+    pub requires_merge: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchCandidate {
+    #[serde(default = "default_cand_id")]
+    pub candidate_id: String,
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub uploader: String,
+    #[serde(default)]
+    pub channel: String,
+    pub duration_seconds: Option<f64>,
+    pub album: Option<String>,
+    pub artist: Option<String>,
+    pub release_year: Option<i32>,
+    pub license: Option<String>,
+    #[serde(default = "default_ytdlp")]
+    pub provider: String,
+    pub thumbnail_url: Option<String>,
+    pub source_codec: Option<String>,
+    pub source_bitrate_kbps: Option<f64>,
+    pub source_sample_rate: Option<u32>,
+    pub source_channels: Option<u32>,
+    #[serde(default)]
+    pub source_is_lossless: bool,
+    #[serde(default)]
+    pub is_authorized_source: bool,
+    #[serde(default = "default_unverified")]
+    pub authorization_basis: String,
+    #[serde(default)]
+    pub confidence: f64,
+    #[serde(default)]
+    pub score_breakdown: HashMap<String, f64>,
+    #[serde(default)]
+    pub rejection_reasons: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub music_video_type: Option<String>,
+    #[serde(default)]
+    pub is_fallback_source: bool,
+    #[serde(default)]
+    pub selection_note: Option<String>,
+}
+
+fn default_cand_id() -> String {
+    new_id("cand")
+}
+fn default_ytdlp() -> String {
+    "yt-dlp".to_string()
+}
+fn default_unverified() -> String {
+    "unverified".to_string()
+}
+
+impl Default for MatchCandidate {
+    fn default() -> Self {
+        Self {
+            candidate_id: default_cand_id(),
+            url: String::new(),
+            title: String::new(),
+            uploader: String::new(),
+            channel: String::new(),
+            duration_seconds: None,
+            album: None,
+            artist: None,
+            release_year: None,
+            license: None,
+            provider: default_ytdlp(),
+            thumbnail_url: None,
+            source_codec: None,
+            source_bitrate_kbps: None,
+            source_sample_rate: None,
+            source_channels: None,
+            source_is_lossless: false,
+            is_authorized_source: false,
+            authorization_basis: default_unverified(),
+            confidence: 0.0,
+            score_breakdown: HashMap::new(),
+            rejection_reasons: Vec::new(),
+            warnings: Vec::new(),
+            music_video_type: None,
+            is_fallback_source: false,
+            selection_note: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AudioProbeInfo {
+    pub file_path: String,
+    #[serde(default)]
+    pub container_format: String,
+    #[serde(default)]
+    pub codec_name: String,
+    #[serde(default)]
+    pub codec_long_name: String,
+    pub bitrate_kbps: Option<f64>,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u32>,
+    pub bits_per_sample: Option<u32>,
+    pub duration_seconds: Option<f64>,
+    #[serde(default)]
+    pub file_size_bytes: u64,
+    #[serde(default)]
+    pub is_lossless: bool,
+    #[serde(default)]
+    pub has_attached_pic: bool,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub video_codec: Option<String>,
+    #[serde(default)]
+    pub tags: HashMap<String, String>,
+    pub error: Option<String>,
+}
+
+impl AudioProbeInfo {
+    pub fn quality_label(&self) -> String {
+        if let Some(vc) = &self.video_codec {
+            let res = match (self.width, self.height) {
+                (Some(w), Some(h)) => format!("{w}x{h}"),
+                _ => "video".to_string(),
+            };
+            let ac = if self.codec_name.is_empty() {
+                "no audio".to_string()
+            } else {
+                self.codec_name.to_uppercase()
+            };
+            return format!("{} · {} · {}", vc.to_uppercase(), res, ac);
+        }
+        let codec = if !self.codec_name.is_empty() {
+            self.codec_name.to_uppercase()
+        } else if !self.container_format.is_empty() {
+            self.container_format.to_uppercase()
+        } else {
+            "UNKNOWN".to_string()
+        };
+        let mut parts = vec![codec];
+        if self.is_lossless {
+            if let (Some(bits), Some(sr)) = (self.bits_per_sample, self.sample_rate) {
+                parts.push(format!("{bits}-bit/{:.1} kHz", sr as f64 / 1000.0));
+            } else if let Some(sr) = self.sample_rate {
+                parts.push(format!("{:.1} kHz", sr as f64 / 1000.0));
+            }
+            parts.push("Lossless".to_string());
+        } else {
+            if let Some(br) = self.bitrate_kbps {
+                parts.push(format!("{} kbps", br.round() as u32));
+            }
+            if let Some(sr) = self.sample_rate {
+                parts.push(format!("{:.1} kHz", sr as f64 / 1000.0));
+            }
+        }
+        parts.join(" · ")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct QualityComparison {
+    #[serde(default)]
+    pub source_codec: String,
+    pub source_bitrate_kbps: Option<f64>,
+    pub source_sample_rate: Option<u32>,
+    #[serde(default)]
+    pub source_is_lossless: bool,
+    #[serde(default)]
+    pub output_format: String,
+    #[serde(default)]
+    pub output_codec: String,
+    pub output_bitrate_kbps: Option<f64>,
+    pub output_sample_rate: Option<u32>,
+    #[serde(default)]
+    pub output_is_lossless: bool,
+    #[serde(default)]
+    pub is_upscaled_lossy: bool,
+    #[serde(default)]
+    pub is_transcoded_lossy_to_lossless: bool,
+    #[serde(default)]
+    pub honest_note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StageTracker {
+    #[serde(default)]
+    pub metadata: StageStatus,
+    #[serde(default)]
+    pub matching: StageStatus,
+    #[serde(default)]
+    pub downloading: StageStatus,
+    #[serde(default)]
+    pub conversion: StageStatus,
+    #[serde(default)]
+    pub tagging: StageStatus,
+    #[serde(default)]
+    pub artwork: StageStatus,
+    #[serde(default)]
+    pub verification: StageStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackJob {
+    #[serde(default = "default_job_id")]
+    pub job_id: String,
+    #[serde(default)]
+    pub session_id: String,
+    pub track: TrackMetadata,
+    #[serde(default)]
+    pub stages: StageTracker,
+    #[serde(default)]
+    pub match_decision: MatchDecision,
+    pub selected_candidate: Option<MatchCandidate>,
+    #[serde(default)]
+    pub candidates: Vec<MatchCandidate>,
+    #[serde(default)]
+    pub user_authorized: bool,
+    #[serde(default)]
+    pub authorization_note: String,
+    #[serde(default)]
+    pub progress_percent: f64,
+    #[serde(default)]
+    pub speed_text: String,
+    #[serde(default)]
+    pub eta_text: String,
+    #[serde(default = "default_queued")]
+    pub current_stage: String,
+    pub output_path: Option<String>,
+    pub temp_path: Option<String>,
+    pub quality: Option<QualityComparison>,
+    #[serde(default = "default_pending_str")]
+    pub artwork_status: String,
+    #[serde(default)]
+    pub verification_errors: Vec<String>,
+    pub error_message: Option<String>,
+    #[serde(default)]
+    pub retries_used: u32,
+    #[serde(default)]
+    pub is_complete: bool,
+    #[serde(default = "utc_now_iso")]
+    pub updated_at: String,
+    // Extended unified downloader fields
+    #[serde(default)]
+    pub media_mode: DownloadMode,
+    #[serde(default)]
+    pub provider: String,
+    pub collection_name: Option<String>,
+    pub target_dir: Option<String>,
+    pub folder_icon_status: Option<String>,
+    #[serde(default)]
+    pub source_kind: Option<String>,
+    #[serde(default)]
+    pub is_fallback_source: bool,
+    #[serde(default)]
+    pub selection_note: Option<String>,
+}
+
+fn default_job_id() -> String {
+    new_id("job")
+}
+fn default_queued() -> String {
+    "queued".to_string()
+}
+fn default_pending_str() -> String {
+    "pending".to_string()
+}
+
+impl TrackJob {
+    pub fn new(session_id: String, track: TrackMetadata) -> Self {
+        let mode = track.media_mode;
+        let provider = if track.source_ids.contains_key("spotify") {
+            "spotify".to_string()
+        } else if track
+            .source_url
+            .as_deref()
+            .unwrap_or("")
+            .contains("music.youtube.com")
+        {
+            "youtube_music".to_string()
+        } else if track
+            .source_url
+            .as_deref()
+            .unwrap_or("")
+            .contains("youtube.com")
+            || track
+                .source_url
+                .as_deref()
+                .unwrap_or("")
+                .contains("youtu.be")
+        {
+            "youtube".to_string()
+        } else {
+            "direct".to_string()
+        };
+        Self {
+            job_id: default_job_id(),
+            session_id,
+            track,
+            stages: StageTracker::default(),
+            match_decision: MatchDecision::Unmatched,
+            selected_candidate: None,
+            candidates: Vec::new(),
+            user_authorized: false,
+            authorization_note: String::new(),
+            progress_percent: 0.0,
+            speed_text: String::new(),
+            eta_text: String::new(),
+            current_stage: default_queued(),
+            output_path: None,
+            temp_path: None,
+            quality: None,
+            artwork_status: default_pending_str(),
+            verification_errors: Vec::new(),
+            error_message: None,
+            retries_used: 0,
+            is_complete: false,
+            updated_at: utc_now_iso(),
+            media_mode: mode,
+            provider,
+            collection_name: None,
+            target_dir: None,
+            folder_icon_status: None,
+            source_kind: None,
+            is_fallback_source: false,
+            selection_note: None,
+        }
+    }
+
+    pub fn overall_status(&self) -> &'static str {
+        if self.stages.downloading == StageStatus::Skipped && self.output_path.is_some() {
+            return "skipped";
+        }
+        if self.is_complete && self.stages.verification == StageStatus::Done {
+            return "completed";
+        }
+        if self.stages.downloading == StageStatus::Paused {
+            return "paused";
+        }
+        if self.stages.downloading == StageStatus::Cancelled {
+            return "cancelled";
+        }
+        let any_failed = [
+            self.stages.metadata,
+            self.stages.matching,
+            self.stages.downloading,
+            self.stages.conversion,
+            self.stages.tagging,
+            self.stages.verification,
+        ]
+        .contains(&StageStatus::Failed);
+        if any_failed {
+            return "failed";
+        }
+        match self.stages.matching {
+            StageStatus::NeedsReview => return "needs_review",
+            StageStatus::NeedsAuthorization => return "needs_authorization",
+            _ => {}
+        }
+        let any_running = [
+            self.stages.metadata,
+            self.stages.matching,
+            self.stages.downloading,
+            self.stages.conversion,
+            self.stages.tagging,
+            self.stages.artwork,
+            self.stages.verification,
+        ]
+        .contains(&StageStatus::Running);
+        if any_running {
+            return "running";
+        }
+        "pending"
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SessionSummary {
+    pub discovered: u32,
+    pub resolved: u32,
+    pub matched: u32,
+    pub completed: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    pub metadata_failures: u32,
+    pub artwork_failures: u32,
+    pub needs_review: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionManifest {
+    #[serde(default = "default_ses_id")]
+    pub session_id: String,
+    pub collection: CollectionMetadata,
+    #[serde(default)]
+    pub jobs: Vec<TrackJob>,
+    #[serde(default = "utc_now_iso")]
+    pub created_at: String,
+    #[serde(default = "utc_now_iso")]
+    pub updated_at: String,
+    #[serde(default = "default_active")]
+    pub status: String,
+    #[serde(default)]
+    pub output_dir: String,
+    #[serde(default = "default_mp3")]
+    pub audio_format: String,
+    #[serde(default = "default_320")]
+    pub bitrate_kbps: u32,
+    #[serde(default = "default_qm")]
+    pub quality_mode: String,
+    #[serde(default)]
+    pub media_mode: DownloadMode,
+}
+
+fn default_ses_id() -> String {
+    new_id("ses")
+}
+fn default_active() -> String {
+    "active".to_string()
+}
+fn default_mp3() -> String {
+    "mp3".to_string()
+}
+fn default_320() -> u32 {
+    320
+}
+fn default_qm() -> String {
+    "best_available".to_string()
+}
+
+impl SessionManifest {
+    pub fn summary(&self) -> SessionSummary {
+        let mut s = SessionSummary {
+            discovered: self
+                .collection
+                .total_reported
+                .unwrap_or(self.collection.tracks.len() as u32),
+            resolved: self.collection.tracks.len() as u32,
+            ..Default::default()
+        };
+        for job in &self.jobs {
+            if job.selected_candidate.is_some()
+                && matches!(
+                    job.match_decision,
+                    MatchDecision::AutoApproved | MatchDecision::UserApproved
+                )
+            {
+                s.matched += 1;
+            }
+            match job.overall_status() {
+                "completed" => s.completed += 1,
+                "failed" => s.failed += 1,
+                "skipped" => s.skipped += 1,
+                _ => {}
+            }
+            if job.stages.metadata == StageStatus::Failed {
+                s.metadata_failures += 1;
+            }
+            if job.stages.artwork == StageStatus::Failed {
+                s.artwork_failures += 1;
+            }
+            if matches!(
+                job.stages.matching,
+                StageStatus::NeedsReview | StageStatus::NeedsAuthorization
+            ) {
+                s.needs_review += 1;
+            }
+        }
+        s
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LibraryEntry {
+    #[serde(default = "default_lib_id")]
+    pub entry_id: String,
+    pub file_path: String,
+    pub file_name: String,
+    #[serde(default)]
+    pub file_size_bytes: u64,
+    #[serde(default)]
+    pub file_mtime: f64,
+    #[serde(default)]
+    pub sha256_prefix: String,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub codec: String,
+    pub bitrate_kbps: Option<f64>,
+    pub sample_rate: Option<u32>,
+    pub duration_seconds: Option<f64>,
+    #[serde(default)]
+    pub is_lossless: bool,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub album_artist: String,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    #[serde(default)]
+    pub release_date: String,
+    #[serde(default)]
+    pub genre: String,
+    #[serde(default)]
+    pub composer: String,
+    #[serde(default)]
+    pub publisher: String,
+    #[serde(default)]
+    pub isrc: String,
+    #[serde(default)]
+    pub has_artwork: bool,
+    #[serde(default)]
+    pub artwork_mime: String,
+    #[serde(default)]
+    pub artwork_size_bytes: usize,
+    #[serde(default)]
+    pub metadata_issues: Vec<String>,
+    #[serde(default = "utc_now_iso")]
+    pub scanned_at: String,
+}
+
+fn default_lib_id() -> String {
+    new_id("lib")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuplicateGroup {
+    pub reason: String,
+    pub entries: Vec<LibraryEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogEvent {
+    #[serde(default = "utc_now_iso")]
+    pub timestamp: String,
+    #[serde(default = "default_info")]
+    pub level: String,
+    #[serde(default = "default_sys")]
+    pub category: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub details: String,
+    pub job_id: Option<String>,
+}
+
+fn default_info() -> String {
+    "INFO".to_string()
+}
+fn default_sys() -> String {
+    "system".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CookieProfile {
+    #[serde(default = "default_ck_id")]
+    pub profile_id: String,
+    pub label: String,
+    pub source_type: String,
+    #[serde(default = "default_scope")]
+    pub provider_scope: String,
+    pub file_path: Option<String>,
+    pub browser_name: Option<String>,
+    pub browser_profile: Option<String>,
+    #[serde(default)]
+    pub cookie_count: usize,
+    #[serde(default)]
+    pub domains: Vec<String>,
+    #[serde(default = "default_untested")]
+    pub status: String,
+    pub last_tested_at: Option<String>,
+    #[serde(default)]
+    pub notes: String,
+}
+
+fn default_ck_id() -> String {
+    new_id("ck")
+}
+fn default_scope() -> String {
+    "compatible_authorized".to_string()
+}
+fn default_untested() -> String {
+    "untested".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DependencyStatus {
+    pub id: String,
+    pub name: String,
+    pub installed: bool,
+    pub working: bool,
+    pub source: String, // "managed", "custom", "system", "winget", "missing"
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    pub outdated: bool,
+    pub status_text: String,
+    pub detail: String,
+    pub checked_at: Option<String>,
+    pub release_url: Option<String>,
+    pub asset_url: Option<String>,
+    pub checksum_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DependencyReport {
+    pub dependencies: Vec<DependencyStatus>,
+    pub checked_at: String,
+    pub offline: bool,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MigrationReport {
+    pub legacy_dir_found: bool,
+    pub migrated: bool,
+    pub sessions_migrated: u32,
+    pub jobs_migrated: u32,
+    pub approved_sources_migrated: u32,
+    pub cached_collections_migrated: u32,
+    pub manifests_copied: u32,
+    pub artwork_files_copied: u32,
+    pub settings_migrated: bool,
+    pub backup_path: Option<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewResult {
+    pub parsed: ParsedInput,
+    pub collection: CollectionMetadata,
+    pub available_formats: Vec<VideoFormatOption>,
+    pub destination_preview: String,
+    pub mode_mismatch_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagVerificationResult {
+    pub ok: bool,
+    pub artwork_verified: bool,
+    #[serde(default)]
+    pub artwork_is_square: bool,
+    #[serde(default)]
+    pub artwork_width: Option<u32>,
+    #[serde(default)]
+    pub artwork_height: Option<u32>,
+    pub artwork_mime: String,
+    pub artwork_size_bytes: usize,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    pub read_tags: HashMap<String, String>,
+}
+
+// ── M3U8 / Direct General Downloads ─────────────────────────────────────────
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectDownloadStatus {
+    #[default]
+    Pending,
+    Inspecting,
+    Downloading,
+    Paused,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HlsVariant {
+    pub index: usize,
+    pub url: String,
+    pub resolution: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub bandwidth: Option<u64>,
+    pub codecs: Option<String>,
+    pub frame_rate: Option<f64>,
+    pub audio_group: Option<String>,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectInspectResult {
+    pub url: String,
+    pub final_url: String,
+    pub kind: String, // "direct" | "hls_master" | "hls_media" | "webpage_unsupported" | "encrypted_unsupported"
+    pub filename: String,
+    pub content_type: Option<String>,
+    pub content_length: Option<u64>,
+    pub accepts_ranges: bool,
+    pub is_live: bool,
+    pub is_encrypted: bool,
+    pub encryption_note: Option<String>,
+    pub total_duration_seconds: Option<f64>,
+    pub variants: Vec<HlsVariant>,
+    pub audio_renditions: Vec<String>,
+    pub subtitle_renditions: Vec<String>,
+    pub error: Option<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectDownloadJob {
+    pub id: String,
+    pub url: String,
+    pub final_url: String,
+    pub kind: String, // "direct" | "hls"
+    pub filename: String,
+    pub destination_dir: String,
+    pub output_path: Option<String>,
+    pub temp_path: Option<String>,
+    pub content_type: Option<String>,
+    pub total_bytes: Option<u64>,
+    pub downloaded_bytes: u64,
+    pub accepts_ranges: bool,
+    pub variant_index: Option<usize>,
+    pub variant_label: Option<String>,
+    pub is_live: bool,
+    pub progress_percent: f64,
+    pub speed_text: String,
+    pub eta_text: String,
+    pub status: DirectDownloadStatus,
+    pub error_message: Option<String>,
+    pub retries_used: u32,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+// ── Notifications & App Updater ─────────────────────────────────────────────
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationChannel {
+    #[default]
+    None,
+    Notification,
+    Sound,
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppUpdateState {
+    #[default]
+    Idle,
+    Checking,
+    NoUpdate,
+    UpdateAvailable,
+    Downloading,
+    Verifying,
+    Installing,
+    RestartRequired,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppUpdateStatus {
+    pub state: AppUpdateState,
+    pub current_version: String,
+    pub available_version: Option<String>,
+    pub release_notes: Option<String>,
+    pub release_date: Option<String>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub progress_percent: f64,
+    pub error_message: Option<String>,
+    pub last_checked_at: Option<String>,
+    pub updater_configured: bool,
+}

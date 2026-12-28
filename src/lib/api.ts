@@ -1,0 +1,195 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type {
+  AppInfo,
+  AppSettings,
+  AppUpdateStatus,
+  CollectionMetadata,
+  CookieProfile,
+  DependencyReport,
+  DependencyStatus,
+  DirectDownloadJob,
+  DirectInspectResult,
+  DownloadMode,
+  DuplicateGroup,
+  LibraryEntry,
+  LogEvent,
+  MatchCandidate,
+  NotifyEventPayload,
+  ParsedInput,
+  PreviewResult,
+  SessionManifest,
+  TagVerificationResult,
+  TrackJob,
+  TrackMetadata,
+} from './types';
+
+export const api = {
+  getAppInfo: () => invoke<AppInfo>('get_app_info'),
+  getSettings: () => invoke<AppSettings>('get_settings'),
+  saveSettings: (next: AppSettings) => invoke<AppSettings>('save_settings', { next }),
+  previewFilename: (template: string, format: string, mode: DownloadMode) =>
+    invoke<string>('preview_filename', { template, format, mode }),
+
+  classifyInputs: (rawText: string, mode: DownloadMode) =>
+    invoke<ParsedInput[]>('classify_inputs', { rawText, mode }),
+
+  resolvePreview: (
+    rawInput: string,
+    mode: DownloadMode,
+    selectedChannelTab?: string | null,
+    forceRefresh = false,
+  ) =>
+    invoke<PreviewResult>('resolve_preview', {
+      rawInput,
+      mode,
+      selectedChannelTab: selectedChannelTab ?? null,
+      forceRefresh,
+    }),
+
+  queueCollection: (
+    collection: CollectionMetadata,
+    selectedIndices?: number[] | null,
+    selectedPlaylistIds?: string[] | null,
+    selectedFormatId?: string | null,
+  ) =>
+    invoke<SessionManifest>('queue_collection', {
+      collection,
+      selectedIndices: selectedIndices ?? null,
+      selectedPlaylistIds: selectedPlaylistIds ?? null,
+      selectedFormatId: selectedFormatId ?? null,
+    }),
+
+  pauseJob: (jobId: string) => invoke<void>('pause_job', { jobId }),
+  cancelJob: (jobId: string) => invoke<void>('cancel_job', { jobId }),
+  pauseAll: () => invoke<void>('pause_all'),
+  cancelAll: () => invoke<void>('cancel_all'),
+  retryJob: (jobId: string) => invoke<void>('retry_job', { jobId }),
+  retryJobsBulk: (jobIds: string[]) => invoke<number>('retry_jobs_bulk', { jobIds }),
+  retryAllFailed: () => invoke<number>('retry_all_failed'),
+  removeJobs: (jobIds: string[]) => invoke<number>('remove_jobs', { jobIds }),
+  clearJobsByStatus: (statuses: string[]) => invoke<number>('clear_jobs_by_status', { statuses }),
+  deleteSessions: (sessionIds: string[]) => invoke<number>('delete_sessions', { sessionIds }),
+  clearHistory: () => invoke<number>('clear_history'),
+  deleteDownloadedFile: (jobId: string) => invoke<boolean>('delete_downloaded_file', { jobId }),
+  resumeInterruptedQueue: () => invoke<number>('resume_interrupted_queue'),
+
+  approveCandidate: (
+    jobId: string,
+    candidate: MatchCandidate,
+    authorized: boolean,
+    remember: boolean,
+  ) => invoke<void>('approve_candidate', { jobId, candidate, authorized, remember }),
+
+  listSessions: (limit = 200) => invoke<SessionManifest[]>('list_sessions', { limit }),
+  getSession: (sessionId: string) => invoke<SessionManifest | null>('get_session', { sessionId }),
+  listRecentJobs: (limit = 500) => invoke<TrackJob[]>('list_recent_jobs', { limit }),
+  listFailedJobs: (limit = 500) => invoke<TrackJob[]>('list_failed_jobs', { limit }),
+
+  listLogs: (level?: string, category?: string, search?: string, limit = 400) =>
+    invoke<LogEvent[]>('list_logs', {
+      level: level ?? null,
+      category: category ?? null,
+      search: search ?? null,
+      limit,
+    }),
+  clearLogs: () => invoke<void>('clear_logs'),
+  openFolder: (path: string) => invoke<void>('open_folder', { path }),
+  openExternalUrl: (url: string) => invoke<void>('open_external_url', { url }),
+  getSoundDataUri: (choice: string, customPath?: string | null) =>
+    invoke<string>('get_sound_data_uri', { choice, customPath: customPath ?? null }),
+
+  // M3U8 / Direct Downloads
+  directInspectUrl: (url: string) => invoke<DirectInspectResult>('direct_inspect_url', { url }),
+  directEnqueue: (
+    url: string,
+    destinationDir?: string | null,
+    variantIndex?: number | null,
+    filenameOverride?: string | null,
+  ) =>
+    invoke<DirectDownloadJob>('direct_enqueue', {
+      url,
+      destinationDir: destinationDir ?? null,
+      variantIndex: variantIndex ?? null,
+      filenameOverride: filenameOverride ?? null,
+    }),
+  directListDownloads: (limit = 200) =>
+    invoke<DirectDownloadJob[]>('direct_list_downloads', { limit }),
+  directPause: (id: string) => invoke<void>('direct_pause', { id }),
+  directCancel: (id: string) => invoke<void>('direct_cancel', { id }),
+  directRetry: (id: string) => invoke<DirectDownloadJob>('direct_retry', { id }),
+  directRemoveBulk: (ids: string[]) => invoke<number>('direct_remove_bulk', { ids }),
+  directClearHistory: () => invoke<number>('direct_clear_history'),
+
+  // Music Library
+  listLibrary: () => invoke<LibraryEntry[]>('list_library'),
+  scanLibrary: (dir?: string) => invoke<LibraryEntry[]>('scan_library', { dir: dir ?? null }),
+  detectLibraryDuplicates: () => invoke<DuplicateGroup[]>('detect_library_duplicates'),
+  updateLibraryTags: (
+    filePath: string,
+    track: TrackMetadata,
+    artworkSource: string | null,
+    confirmed: boolean,
+  ) =>
+    invoke<TagVerificationResult>('update_library_tags', {
+      filePath,
+      track,
+      artworkSource,
+      confirmed,
+    }),
+  renameLibraryFile: (entry: LibraryEntry, template: string | null, confirmed: boolean) =>
+    invoke<string>('rename_library_file', { entry, template, confirmed }),
+  repairLibraryEntry: (entry: LibraryEntry, confirmed: boolean) =>
+    invoke<TagVerificationResult>('repair_library_entry', { entry, confirmed }),
+
+  // Cookies
+  listCookieProfiles: () => invoke<CookieProfile[]>('list_cookie_profiles'),
+  importCookieFile: (path: string, label: string) =>
+    invoke<CookieProfile>('import_cookie_file', { path, label }),
+  testCookieProfile: (profileId: string) =>
+    invoke<CookieProfile>('test_cookie_profile', { profileId }),
+  removeCookieProfile: (profileId: string) =>
+    invoke<void>('remove_cookie_profile', { profileId }),
+
+  // Dependencies
+  getCachedDependencies: () => invoke<DependencyReport | null>('get_cached_dependencies'),
+  checkDependencies: (forceRemote = false) =>
+    invoke<DependencyReport>('check_dependencies', { forceRemote }),
+  installDependency: (depId: string) =>
+    invoke<DependencyStatus>('install_dependency', { depId }),
+  clearCaches: () => invoke<number>('clear_caches'),
+
+  // App Updater (separate from dependency updates!)
+  getAppUpdateStatus: () => invoke<AppUpdateStatus>('get_app_update_status'),
+  checkAppUpdate: () => invoke<AppUpdateStatus>('check_app_update'),
+  cancelAppUpdate: () => invoke<AppUpdateStatus>('cancel_app_update'),
+  installAppUpdate: () => invoke<AppUpdateStatus>('install_app_update'),
+};
+
+export function onJobUpdated(cb: (job: TrackJob) => void): Promise<UnlistenFn> {
+  return listen<TrackJob>('job-updated', (ev) => cb(ev.payload));
+}
+
+export function onSessionUpdated(cb: (manifest: SessionManifest) => void): Promise<UnlistenFn> {
+  return listen<SessionManifest>('session-updated', (ev) => cb(ev.payload));
+}
+
+export function onDirectJobUpdated(cb: (job: DirectDownloadJob) => void): Promise<UnlistenFn> {
+  return listen<DirectDownloadJob>('direct-job-updated', (ev) => cb(ev.payload));
+}
+
+export function onLogEvent(cb: (ev: LogEvent) => void): Promise<UnlistenFn> {
+  return listen<LogEvent>('log-event', (ev) => cb(ev.payload));
+}
+
+export function onDepsUpdated(cb: (rep: DependencyReport) => void): Promise<UnlistenFn> {
+  return listen<DependencyReport>('deps-updated', (ev) => cb(ev.payload));
+}
+
+export function onUpdaterStatus(cb: (status: AppUpdateStatus) => void): Promise<UnlistenFn> {
+  return listen<AppUpdateStatus>('updater-status', (ev) => cb(ev.payload));
+}
+
+export function onNotifyEvent(cb: (ev: NotifyEventPayload) => void): Promise<UnlistenFn> {
+  return listen<NotifyEventPayload>('notify-event', (ev) => cb(ev.payload));
+}

@@ -1,0 +1,38 @@
+# Third-Party Notices
+
+Intense Media Downloader incorporates the open-source libraries listed below. Original application source, branding, and documentation are licensed under the MIT License (see [LICENSE](LICENSE)).
+
+## External Tools (Downloaded & Managed Separately — Not Linked or Bundled in Source)
+
+- **yt-dlp** — The Unlicense — https://github.com/yt-dlp/yt-dlp
+- **Deno** — MIT License — https://github.com/denoland/deno
+- **FFmpeg / FFprobe** — LGPL 2.1+ / GPL 2+ depending on build (e.g., BtbN GPL or Gyan.dev builds) — https://ffmpeg.org
+
+> FFmpeg builds distributed with GPL encoders (such as `libx264`) are governed by the GPL. Users and redistributors should review the license accompanying whichever FFmpeg binary they install or distribute.
+
+## Frontend Libraries
+
+- **Svelte** — MIT License
+- **Vite** — MIT License
+- **TypeScript** — Apache-2.0 License
+- **@tauri-apps/api** — Apache-2.0 / MIT
+- **@tauri-apps/plugin-dialog** — Apache-2.0 / MIT
+- **@tauri-apps/plugin-notification** — Apache-2.0 / MIT
+- **@tauri-apps/plugin-process** — Apache-2.0 / MIT
+- **@tauri-apps/plugin-updater** — Apache-2.0 / MIT
+
+## Core Rust Crates
+
+- **tauri**, **tauri-plugin-dialog**, **tauri-plugin-notification**, **tauri-plugin-process**, **tauri-plugin-updater** — Apache-2.0 / MIT
+- **tokio**, **futures-util**, **async-trait** — MIT / Apache-2.0
+- **reqwest** (with **rustls**) — MIT / Apache-2.0
+- **serde**, **serde_json**, **csv**, **uuid**, **chrono**, **base64** — MIT / Apache-2.0
+- **rusqlite** (bundled SQLite — Public Domain) — MIT
+- **scraper** — ISC License
+- **regex**, **once_cell**, **unicode-normalization**, **strsim** — MIT / Apache-2.0
+- **sha2**, **hex** — MIT / Apache-2.0
+- **image**, **ico** — MIT / Apache-2.0
+- **lofty** — MIT / Apache-2.0
+- **zip**, **walkdir**, **dirs**, **tracing**, **tracing-subscriber**, **thiserror**, **anyhow**, **windows-sys** — MIT / Apache-2.0
+
+© 2026 Intense Softwares.

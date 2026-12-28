@@ -1,0 +1,470 @@
+//! Comprehensive persisted application settings covering all 11 Settings sections.
+//! Automatically validates bounds and migrates compatible SpotifYT settings.json keys.
+
+use crate::constants::{
+    DEFAULT_FILENAME_TEMPLATE, DEFAULT_MATCH_AUTO_THRESHOLD, DEFAULT_MATCH_REVIEW_THRESHOLD,
+    DEFAULT_PLAYLIST_FOLDER_TEMPLATE, DEFAULT_RELEASE_FOLDER_TEMPLATE,
+    DEFAULT_VIDEO_FILENAME_TEMPLATE, HTTP_DEFAULT_TIMEOUT_SECS,
+};
+use crate::models::{
+    AuthorizationMode, ConflictPolicy, DownloadMode, NotificationChannel, QualityMode,
+    UpdateChannel, UpdatePolicy,
+};
+use crate::paths::{get_default_output_dir, get_settings_path};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    // General
+    pub default_mode: DownloadMode,
+    pub output_dir: String,
+    pub check_deps_on_startup: bool,
+    pub confirm_before_cancel: bool,
+    pub confirm_before_modify_library: bool,
+    pub auto_open_output_on_complete: bool,
+
+    // Audio
+    pub audio_format: String,
+    pub bitrate_kbps: u32,
+    pub custom_bitrate_kbps: u32,
+    pub quality_mode: QualityMode,
+    pub embed_metadata: bool,
+    pub embed_artwork: bool,
+    pub filename_template: String,
+
+    // Video
+    pub video_container: String,  // "mp4" | "mkv" | "webm"
+    pub video_resolution: String, // "best" | "2160" | "1440" | "1080" | "720" | "480" | "360"
+    pub video_codec_pref: String, // "auto" | "h264" | "vp9" | "av1"
+    pub video_audio_pref: String, // "best" | "m4a" | "opus"
+    pub video_merge_no_reencode: bool,
+    pub video_embed_thumbnail: bool,
+    pub video_filename_template: String,
+
+    // Folder Organization
+    pub folder_structure: String, // optional Spotify custom template
+    pub playlist_folder_template: String, // "{playlist_title}" or "{playlist_title} - {uploader}"
+    pub release_folder_template: String, // "{channel_name}/{release_title}"
+    pub video_channel_folder_template: String, // "{channel_name}"
+    pub create_folder_icons: bool,
+    pub icon_prefer_artwork_over_frame: bool,
+    pub icon_first_frame_fallback: bool,
+    pub icon_first_frame_max_height: u32,
+    pub conflict_policy: ConflictPolicy,
+
+    // Downloads
+    pub concurrency: usize,
+    pub playlist_concurrency: usize,
+    pub max_retries: u32,
+    pub retry_backoff_seconds: f64,
+    pub network_timeout_seconds: u64,
+    pub resume_partial: bool,
+    pub detect_duplicates: bool,
+
+    // Metadata and Artwork
+    pub enrich_metadata: bool,
+    pub enable_musicbrainz: bool,
+    pub enable_itunes: bool,
+    pub enable_cover_art_archive: bool,
+    pub prefer_front_cover: bool,
+    pub max_artwork_size_px: u32,
+    pub cache_ttl_hours: u64,
+
+    // YouTube
+    pub prefer_youtube_music_audio: bool,
+    pub allow_youtube_video_fallback: bool,
+    pub default_audio_channel_tab: String, // "releases" | "playlists"
+    pub default_video_channel_tab: String, // "videos" | "shorts" | "streams" | "playlists"
+    pub active_cookie_profile_id: Option<String>,
+    pub cookie_storage_dir: String,
+    pub ytdlp_extra_notes: String,
+    pub keep_omv_ugc_in_music_playlists: bool,
+    pub use_ytm_html_fallback: bool,
+
+    // Spotify
+    pub enable_public_spotify_fetch: bool,
+    pub enable_browser_playlist_fallback: bool,
+    pub search_provider: String, // "ytmsearch" | "ytsearch"
+    pub search_result_limit: usize,
+    pub match_auto_threshold: f64,
+    pub match_review_threshold: f64,
+    pub authorization_mode: AuthorizationMode,
+
+    // Dependencies and Updates
+    pub dep_update_policy: UpdatePolicy,
+    pub ytdlp_channel: UpdateChannel,
+    pub check_updates_interval_hours: u64,
+    pub allow_intense_repo_ffmpeg_fallback: bool,
+    pub check_app_updates_on_startup: bool,
+    pub dismissed_update_version: Option<String>,
+
+    // Notifications & Sounds
+    pub notify_individual: NotificationChannel,
+    pub notify_playlist: NotificationChannel,
+    pub notify_batch: NotificationChannel,
+    pub notify_failure: NotificationChannel,
+    pub sound_enabled: bool,
+    pub sound_choice: String, // "soft_chime" | "crystal_bell" | "warm_tone" | "custom"
+    pub custom_sound_path: String,
+
+    // Quality of Life
+    pub clipboard_watch_enabled: bool,
+    pub recent_output_dirs: Vec<String>,
+
+    // Appearance
+    pub theme: String,  // "system" | "light" | "dark"
+    pub accent: String, // "intense" | "slate" | "emerald"
+
+    // Advanced
+    pub log_level: String, // "DEBUG" | "INFO" | "WARNING" | "ERROR"
+    pub ffmpeg_dir: String,
+    pub ytdlp_path: String,
+    pub deno_path: String,
+    pub proxy_url: String,
+    pub user_agent_override: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            default_mode: DownloadMode::Audio,
+            output_dir: get_default_output_dir().to_string_lossy().to_string(),
+            check_deps_on_startup: true,
+            confirm_before_cancel: true,
+            confirm_before_modify_library: true,
+            auto_open_output_on_complete: false,
+
+            audio_format: "mp3".to_string(),
+            bitrate_kbps: 320,
+            custom_bitrate_kbps: 256,
+            quality_mode: QualityMode::BestAvailable,
+            embed_metadata: true,
+            embed_artwork: true,
+            filename_template: DEFAULT_FILENAME_TEMPLATE.to_string(),
+
+            video_container: "mp4".to_string(),
+            video_resolution: "best".to_string(),
+            video_codec_pref: "auto".to_string(),
+            video_audio_pref: "m4a".to_string(),
+            video_merge_no_reencode: true,
+            video_embed_thumbnail: false,
+            video_filename_template: DEFAULT_VIDEO_FILENAME_TEMPLATE.to_string(),
+
+            folder_structure: String::new(),
+            playlist_folder_template: DEFAULT_PLAYLIST_FOLDER_TEMPLATE.to_string(),
+            release_folder_template: DEFAULT_RELEASE_FOLDER_TEMPLATE.to_string(),
+            video_channel_folder_template: "{channel_name}".to_string(),
+            create_folder_icons: true,
+            icon_prefer_artwork_over_frame: true,
+            icon_first_frame_fallback: true,
+            icon_first_frame_max_height: 1080,
+            conflict_policy: ConflictPolicy::Skip,
+
+            concurrency: 3,
+            playlist_concurrency: 2,
+            max_retries: 3,
+            retry_backoff_seconds: 2.0,
+            network_timeout_seconds: HTTP_DEFAULT_TIMEOUT_SECS,
+            resume_partial: true,
+            detect_duplicates: true,
+
+            enrich_metadata: true,
+            enable_musicbrainz: true,
+            enable_itunes: true,
+            enable_cover_art_archive: true,
+            prefer_front_cover: true,
+            max_artwork_size_px: 1200,
+            cache_ttl_hours: 24,
+
+            prefer_youtube_music_audio: true,
+            allow_youtube_video_fallback: false,
+            default_audio_channel_tab: "releases".to_string(),
+            default_video_channel_tab: "videos".to_string(),
+            active_cookie_profile_id: None,
+            cookie_storage_dir: String::new(),
+            ytdlp_extra_notes: String::new(),
+            keep_omv_ugc_in_music_playlists: true,
+            use_ytm_html_fallback: true,
+
+            enable_public_spotify_fetch: true,
+            enable_browser_playlist_fallback: true,
+            search_provider: "ytmsearch".to_string(),
+            search_result_limit: 8,
+            match_auto_threshold: DEFAULT_MATCH_AUTO_THRESHOLD,
+            match_review_threshold: DEFAULT_MATCH_REVIEW_THRESHOLD,
+            authorization_mode: AuthorizationMode::ConfirmDiscovery,
+
+            dep_update_policy: UpdatePolicy::Notify,
+            ytdlp_channel: UpdateChannel::Stable,
+            check_updates_interval_hours: 12,
+            allow_intense_repo_ffmpeg_fallback: true,
+            check_app_updates_on_startup: false,
+            dismissed_update_version: None,
+
+            notify_individual: NotificationChannel::None,
+            notify_playlist: NotificationChannel::None,
+            notify_batch: NotificationChannel::Notification,
+            notify_failure: NotificationChannel::Notification,
+            sound_enabled: true,
+            sound_choice: "soft_chime".to_string(),
+            custom_sound_path: String::new(),
+
+            clipboard_watch_enabled: true,
+            recent_output_dirs: Vec::new(),
+
+            theme: "system".to_string(),
+            accent: "intense".to_string(),
+
+            log_level: "INFO".to_string(),
+            ffmpeg_dir: String::new(),
+            ytdlp_path: String::new(),
+            deno_path: String::new(),
+            proxy_url: String::new(),
+            user_agent_override: String::new(),
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn validate(&mut self) {
+        self.concurrency = self.concurrency.clamp(1, 8);
+        self.playlist_concurrency = self.playlist_concurrency.clamp(1, 6);
+        self.max_retries = self.max_retries.clamp(0, 10);
+        self.retry_backoff_seconds = self.retry_backoff_seconds.clamp(0.5, 30.0);
+        self.network_timeout_seconds = self.network_timeout_seconds.clamp(5, 120);
+        self.max_artwork_size_px = self.max_artwork_size_px.clamp(300, 3000);
+        self.cache_ttl_hours = self.cache_ttl_hours.clamp(1, 720);
+        self.search_result_limit = self.search_result_limit.clamp(3, 15);
+        self.match_auto_threshold = self.match_auto_threshold.clamp(0.50, 0.99);
+        self.match_review_threshold = self.match_review_threshold.clamp(0.30, 0.90);
+        self.custom_bitrate_kbps = self.custom_bitrate_kbps.clamp(32, 512);
+        self.icon_first_frame_max_height = self.icon_first_frame_max_height.clamp(240, 2160);
+        self.check_updates_interval_hours = self.check_updates_interval_hours.clamp(1, 168);
+
+        let af = self.audio_format.to_lowercase();
+        if !["mp3", "m4a", "aac", "opus", "flac", "wav"].contains(&af.as_str()) {
+            self.audio_format = "mp3".to_string();
+        } else {
+            self.audio_format = af;
+        }
+        let vc = self.video_container.to_lowercase();
+        if !["mp4", "mkv", "webm"].contains(&vc.as_str()) {
+            self.video_container = "mp4".to_string();
+        } else {
+            self.video_container = vc;
+        }
+        if self.output_dir.trim().is_empty() {
+            self.output_dir = get_default_output_dir().to_string_lossy().to_string();
+        }
+        if self.filename_template.trim().is_empty() {
+            self.filename_template = DEFAULT_FILENAME_TEMPLATE.to_string();
+        }
+        if self.video_filename_template.trim().is_empty() {
+            self.video_filename_template = DEFAULT_VIDEO_FILENAME_TEMPLATE.to_string();
+        }
+        if !["system", "light", "dark"].contains(&self.theme.as_str()) {
+            self.theme = "system".to_string();
+        }
+        if !["intense", "slate", "emerald"].contains(&self.accent.as_str()) {
+            self.accent = "intense".to_string();
+        }
+        if !["soft_chime", "crystal_bell", "warm_tone", "custom"]
+            .contains(&self.sound_choice.as_str())
+        {
+            self.sound_choice = "soft_chime".to_string();
+        }
+        // Keep recent output dirs unique and capped at 8
+        let mut dedup = Vec::new();
+        for d in std::mem::take(&mut self.recent_output_dirs) {
+            let trimmed = d.trim().to_string();
+            if !trimmed.is_empty() && !dedup.contains(&trimmed) {
+                dedup.push(trimmed);
+            }
+        }
+        let cur = self.output_dir.trim().to_string();
+        if !cur.is_empty() && !dedup.contains(&cur) {
+            dedup.insert(0, cur);
+        }
+        dedup.truncate(8);
+        self.recent_output_dirs = dedup;
+        if self.match_review_threshold >= self.match_auto_threshold {
+            self.match_review_threshold = (self.match_auto_threshold - 0.15).max(0.30);
+        }
+    }
+
+    /// Overlay compatible fields from legacy SpotifYT `settings.json` JSON value.
+    pub fn merge_legacy_spotifyt(&mut self, legacy: &serde_json::Value) {
+        let Some(obj) = legacy.as_object() else {
+            return;
+        };
+        if let Some(v) = obj.get("output_dir").and_then(|x| x.as_str()) {
+            if !v.trim().is_empty() {
+                self.output_dir = v.to_string();
+            }
+        }
+        if let Some(v) = obj.get("audio_format").and_then(|x| x.as_str()) {
+            self.audio_format = v.to_lowercase();
+        }
+        if let Some(v) = obj.get("bitrate_kbps").and_then(|x| x.as_u64()) {
+            self.bitrate_kbps = v as u32;
+        }
+        if let Some(v) = obj.get("custom_bitrate_kbps").and_then(|x| x.as_u64()) {
+            self.custom_bitrate_kbps = v as u32;
+        }
+        if let Some(v) = obj.get("quality_mode").and_then(|x| x.as_str()) {
+            if let Ok(qm) = serde_json::from_value(serde_json::Value::String(v.to_string())) {
+                self.quality_mode = qm;
+            }
+        }
+        if let Some(v) = obj.get("filename_template").and_then(|x| x.as_str()) {
+            self.filename_template = v.to_string();
+        }
+        if let Some(v) = obj.get("folder_structure").and_then(|x| x.as_str()) {
+            self.folder_structure = v.to_string();
+        }
+        if let Some(v) = obj.get("conflict_policy").and_then(|x| x.as_str()) {
+            if let Ok(cp) = serde_json::from_value(serde_json::Value::String(v.to_string())) {
+                self.conflict_policy = cp;
+            }
+        }
+        if let Some(v) = obj.get("concurrency").and_then(|x| x.as_u64()) {
+            self.concurrency = v as usize;
+        }
+        if let Some(v) = obj.get("max_retries").and_then(|x| x.as_u64()) {
+            self.max_retries = v as u32;
+        }
+        if let Some(v) = obj.get("retry_backoff_seconds").and_then(|x| x.as_f64()) {
+            self.retry_backoff_seconds = v;
+        }
+        if let Some(v) = obj.get("network_timeout_seconds").and_then(|x| x.as_u64()) {
+            self.network_timeout_seconds = v;
+        }
+        for (key, dst) in [
+            ("resume_partial", &mut self.resume_partial),
+            ("detect_duplicates", &mut self.detect_duplicates),
+            ("embed_metadata", &mut self.embed_metadata),
+            ("embed_artwork", &mut self.embed_artwork),
+            ("enrich_metadata", &mut self.enrich_metadata),
+            ("enable_musicbrainz", &mut self.enable_musicbrainz),
+            ("enable_itunes", &mut self.enable_itunes),
+            (
+                "enable_cover_art_archive",
+                &mut self.enable_cover_art_archive,
+            ),
+            (
+                "enable_public_spotify_fetch",
+                &mut self.enable_public_spotify_fetch,
+            ),
+            (
+                "enable_browser_playlist_fallback",
+                &mut self.enable_browser_playlist_fallback,
+            ),
+            ("prefer_front_cover", &mut self.prefer_front_cover),
+        ] {
+            if let Some(b) = obj.get(key).and_then(|x| x.as_bool()) {
+                *dst = b;
+            }
+        }
+        if let Some(v) = obj.get("max_artwork_size_px").and_then(|x| x.as_u64()) {
+            self.max_artwork_size_px = v as u32;
+        }
+        if let Some(v) = obj.get("cache_ttl_hours").and_then(|x| x.as_u64()) {
+            self.cache_ttl_hours = v;
+        }
+        if let Some(v) = obj.get("search_provider").and_then(|x| x.as_str()) {
+            self.search_provider = v.to_string();
+        }
+        if let Some(v) = obj.get("search_result_limit").and_then(|x| x.as_u64()) {
+            self.search_result_limit = v as usize;
+        }
+        if let Some(v) = obj.get("match_auto_threshold").and_then(|x| x.as_f64()) {
+            self.match_auto_threshold = v;
+        }
+        if let Some(v) = obj.get("match_review_threshold").and_then(|x| x.as_f64()) {
+            self.match_review_threshold = v;
+        }
+        if let Some(v) = obj.get("authorization_mode").and_then(|x| x.as_str()) {
+            if let Ok(am) = serde_json::from_value(serde_json::Value::String(v.to_string())) {
+                self.authorization_mode = am;
+            }
+        }
+        if let Some(v) = obj.get("ffmpeg_dir").and_then(|x| x.as_str()) {
+            self.ffmpeg_dir = v.to_string();
+        }
+        if let Some(v) = obj.get("active_cookie_profile_id").and_then(|x| x.as_str()) {
+            self.active_cookie_profile_id = Some(v.to_string());
+        }
+        if let Some(v) = obj.get("theme").and_then(|x| x.as_str()) {
+            if ["light", "dark", "system"].contains(&v) {
+                self.theme = v.to_string();
+            }
+        }
+        self.validate();
+    }
+}
+
+#[derive(Clone)]
+pub struct SettingsManager {
+    path: PathBuf,
+    current: Arc<RwLock<AppSettings>>,
+}
+
+impl SettingsManager {
+    pub fn new(path: Option<PathBuf>) -> Self {
+        let p = path.unwrap_or_else(get_settings_path);
+        let settings = Self::load_from(&p);
+        Self {
+            path: p,
+            current: Arc::new(RwLock::new(settings)),
+        }
+    }
+
+    pub fn exists_on_disk(&self) -> bool {
+        self.path.is_file()
+    }
+
+    fn load_from(path: &Path) -> AppSettings {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&raw) {
+                parsed.validate();
+                return parsed;
+            }
+        }
+        AppSettings::default()
+    }
+
+    pub fn get(&self) -> AppSettings {
+        self.current.read().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn save(&self, mut next: AppSettings) -> Result<AppSettings, String> {
+        next.validate();
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create settings dir: {e}"))?;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        let serialized = serde_json::to_string_pretty(&next)
+            .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+        std::fs::write(&tmp, serialized)
+            .map_err(|e| format!("Failed to write temp settings: {e}"))?;
+        std::fs::rename(&tmp, &self.path)
+            .or_else(|_| {
+                std::fs::copy(&tmp, &self.path)?;
+                let _ = std::fs::remove_file(&tmp);
+                Ok::<(), std::io::Error>(())
+            })
+            .map_err(|e| format!("Failed to save settings: {e}"))?;
+        if let Ok(mut slot) = self.current.write() {
+            *slot = next.clone();
+        }
+        Ok(next)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
