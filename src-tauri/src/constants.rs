@@ -4,13 +4,13 @@ pub const APP_NAME: &str = "Intense Media Downloader";
 pub const COMPANY_NAME: &str = "Intense Softwares";
 /// Private compatibility alias for one-time migration of legacy app data.
 pub const LEGACY_APP_NAME: &str = "SpotifYT";
-pub const APP_VERSION: &str = "2.1.0";
+pub const APP_VERSION: &str = "3.0.0";
 pub const REPO_URL: &str = "https://github.com/IntenseSoftwares/IntenseMediaDownloader";
 pub const WEBSITE_URL: &str = "https://intensesoftwares.github.io/IntenseSoftwares/";
 pub const UPDATER_LATEST_JSON_URL: &str =
     "https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/latest.json";
 pub const USER_AGENT: &str =
-    "IntenseMediaDownloader/2.1.0 (https://intensesoftwares.github.io/IntenseSoftwares/; desktop-media-manager)";
+    "IntenseMediaDownloader/3.0.0 (https://intensesoftwares.github.io/IntenseSoftwares/; desktop-media-manager)";
 pub const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 pub const SUPPORTED_OUTPUT_FORMATS: &[&str] = &["mp3", "m4a", "aac", "opus", "flac", "wav"];
@@ -119,7 +119,7 @@ pub const DEFAULT_MATCH_REVIEW_THRESHOLD: f64 = 0.55;
 pub const LOG_CATEGORIES: &[&str] = &[
     "system", "resolver", "cache", "enricher", "matcher", "download", "ytdlp", "youtube", "ffmpeg",
     "tagger", "artwork", "icon", "verify", "library", "auth", "deps", "settings", "updater",
-    "notify", "direct", "import",
+    "notify", "direct", "import", "universal", "converter",
 ];
 
 pub const MUSICBRAINZ_MIN_INTERVAL_MS: u64 = 1050;

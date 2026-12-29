@@ -52,6 +52,49 @@ Paste a channel Releases URL (for example `https://www.youtube.com/@Timecop1983/
 3. **Finishes folder icon setup before starting audio downloads.**
 4. Preserves per-track metadata and enforces square 1:1 album covers (center-cropping 16:9 thumbnails only as a last resort).
 
+## Universal Downloader & Converter
+
+Open **Universal** in the sidebar for general-purpose file downloads and local format conversions. It uses two tabs (**Download** and **Convert**) above a shared **Universal Queue** with separate bounded concurrency controls for downloads and CPU-heavy conversions.
+
+### 1. Download Tab (Direct URLs, Extensionless Files, Webpages, HLS & Generic Media)
+
+1. Paste one or more `http://` or `https://` URLs (no file extension required).
+2. Click **Inspect URL** to classify the link:
+   - **Spotify / YouTube / YouTube Music:** Automatically recognized and offered a one-click jump to **Dashboard** so Art Tracks, playlists, metadata, and square artwork matching stay intact.
+   - **Direct File:** Uses HTTP headers, `Content-Disposition`, MIME type, and leading magic bytes to identify the real file type even without an extension. Supports resumable downloads (`Range`) and any file type (including `.exe`, `.iso`, `.json`, `.csv`, fonts, binaries).
+   - **HLS / `.m3u8`:** Reuses the FFmpeg HLS downloader with variant resolution selection and honest DRM refusal.
+   - **Ordinary HTML Webpage:** Parses the DOM locally to list downloadable `<a>`, `download`, `<video>`, `<audio>`, `<source>`, and `<img>` resources (relative links and redirects resolved, scripts and tracking pixels ignored). Select the items you want and click **Download Selected**.
+   - **Generic Media Extractor:** Checks `yt-dlp` when a webpage appears to host supported media; reports unsupported sites clearly rather than retrying indefinitely.
+3. Choose **Download original** or **Download & convert**, optionally pick a valid output format (filtered strictly by installed tools), toggle **Keep original** if desired, and click **Download**. Originals are never removed until converted outputs pass verification.
+
+### 2. Convert Tab (Local Files & Folder Batch Conversion)
+
+1. Click **Add Files**, **Add Folder**, or drag and drop files directly onto the Universal window.
+2. Each file's **real format** is detected using file signatures and container probes (flagging mismatches such as a PNG renamed `.jpg`).
+3. Pick a **Quick Preset** (only presets whose required engine is installed are shown) or choose a valid output format per file or in bulk.
+4. Expand **Quality Options** to adjust only settings relevant to that category (image dimensions/quality/background/transparency, video remux-vs-transcode/codec/CRF/resolution/subtitles/chapters, audio bitrate/sample rate/metadata, Markdown HTML sanitization, archive compression level/structure/optional 7Z password).
+5. All conversions run **100% locally** with zero cloud uploads.
+
+### 3. Supported Conversion Categories & Optional Engines
+
+| Category | Built-in / Core Tools | Optional Engines (Settings → Updates & Dependencies) |
+| :--- | :--- | :--- |
+| **Images** | `JPG`, `PNG`, `WebP`, `GIF`, `BMP`, `TIFF`, `ICO`, `SVG → PNG/WebP/JPG/BMP/TIFF/ICO` (`resvg`), `SVG → PDF` vector (`svg2pdf`) | **libvips** for `AVIF`, `HEIC/HEIF`, `JPEG XL`, and custom lossy WebP |
+| **Video** | **FFmpeg / FFprobe** (`MP4`, `MKV`, `MOV`, `WebM`, `AVI`, `M4V`, `MPG`, `TS`, `FLV`, `3GP`, `WMV`, `OGV`, Video → Audio, Video → GIF) | — |
+| **Audio** | **FFmpeg / FFprobe** (`MP3`, `M4A`, `AAC`, `FLAC`, `WAV`, `OPUS`, `OGG`, `WMA`, `AIFF`, `ALAC`) | — |
+| **Documents** | Built-in **Markdown → sanitized HTML** | **LibreOffice** (`DOCX/DOC/ODT/RTF/HTML/TXT → PDF/DOCX/ODT/RTF/TXT`) & **Pandoc** (`EPUB/MD/LaTeX/HTML/DOCX/ODT/RTF/TXT`) |
+| **Archives** | Built-in safe repacking (`ZIP`, `TAR`, `TAR.GZ`, `GZ`, `TAR.BZ2`, `BZ2`, `TAR.XZ`, `XZ`) | **7-Zip** (`7Z` creation, `7Z`/`RAR` extraction, optional password protection) |
+
+### 4. Limitations & Security
+
+- Impossible pairs (e.g., `EXE → PNG`, `ZIP → MP3`) and unavailable optional conversions are never offered as valid choices.
+- Built-in WebP encodes lossless WebP; install **libvips** or use JPG for lossy compression.
+- Animated GIFs converted to static formats keep only the first frame (clearly warned).
+- SVG external links and embedded `<script>` blocks are blocked; Markdown raw HTML is escaped by default.
+- Local/private-network URLs (`localhost`, `127.0.0.1`, LAN IPs) are blocked by default for SSRF protection; enable **Allow local/private network URLs** in **Settings → Updates & Dependencies** only when accessing your own local servers.
+- Archive conversion repacks containers safely without changing inner file formats, blocks path traversal/zip bombs, never executes extracted files, and never bypasses passwords.
+- **Note:** Conversions with **LibreOffice** or **Pandoc** across complex layouts are marked **best-effort** where visual pagination or styles may differ.
+
 ## M3U8 & Direct Downloads
 
 Open **M3U8 & Direct** in the sidebar for streamed HTTP files (redirects, HTTP Range resume) and HLS `.m3u8` playlists (master/media detection, resolution selector, live recording stop, honest DRM refusal). Direct downloads are tracked with separate IDs and combined accurately with track jobs in the window title count.

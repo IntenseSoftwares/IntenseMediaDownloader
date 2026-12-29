@@ -430,6 +430,7 @@ export interface DependencyStatus {
   checked_at: string | null;
   release_url: string | null;
   asset_url: string | null;
+  asset_sha256?: string | null;
   checksum_url: string | null;
 }
 
@@ -494,6 +495,8 @@ export interface ActivitySummary {
   track_cancelled: number;
   direct_running: number;
   direct_pending: number;
+  universal_running?: number;
+  universal_pending?: number;
   scheduler_running: number;
   scheduler_queued: number;
 }
@@ -594,6 +597,17 @@ export interface AppSettings {
   deno_path: string;
   proxy_url: string;
   user_agent_override: string;
+
+  max_concurrent_conversions: number;
+  universal_keep_original: boolean;
+  universal_delete_temp: boolean;
+  universal_allow_local_network: boolean;
+  universal_max_download_mb: number;
+  universal_default_dest: string;
+  sevenzip_path: string;
+  pandoc_path: string;
+  libreoffice_path: string;
+  libvips_path: string;
 }
 
 export interface TagVerificationResult {
@@ -708,4 +722,245 @@ export interface BulkQueueResult {
   failed_items: number;
   items: BulkImportItem[];
   warnings: string[];
+}
+
+// ── Universal Downloader & Converter ────────────────────────────────────────
+export type FileCategory = 'image' | 'video' | 'audio' | 'document' | 'archive' | 'other';
+
+export type UniversalJobStatus =
+  | 'pending'
+  | 'inspecting_url'
+  | 'resolving_resource'
+  | 'downloading'
+  | 'download_completed'
+  | 'preparing_conversion'
+  | 'converting'
+  | 'verifying_output'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export type UniversalJobKind = 'direct_url' | 'hls' | 'generic_media' | 'local_convert';
+
+export interface DetectedFormat {
+  format: string;
+  category: FileCategory;
+  mime: string;
+  display_name: string;
+  detected_by: string;
+  extension_mismatch: boolean;
+  declared_extension: string | null;
+  is_animated: boolean;
+  notes: string[];
+}
+
+export interface DiscoveredResource {
+  url: string;
+  label: string;
+  filename: string;
+  category: FileCategory;
+  format_hint: string | null;
+  mime_hint: string | null;
+  source_tag: string;
+  is_direct_download: boolean;
+  selected: boolean;
+}
+
+export interface UniversalInspectResult {
+  input_url: string;
+  final_url: string;
+  kind: 'specialized' | 'direct' | 'hls_master' | 'hls_media' | 'webpage' | 'generic_media' | 'encrypted_unsupported' | 'unsupported';
+  specialized: ParsedInput | null;
+  title: string | null;
+  filename: string;
+  detected: DetectedFormat | null;
+  content_type: string | null;
+  content_length: number | null;
+  accepts_ranges: boolean;
+  is_live: boolean;
+  is_encrypted: boolean;
+  variants: HlsVariant[];
+  resources: DiscoveredResource[];
+  extractor_name: string | null;
+  extractor_formats_note: string | null;
+  error: string | null;
+  warnings: string[];
+}
+
+export interface ConversionOptions {
+  image_quality: number | null;
+  image_width: number | null;
+  image_height: number | null;
+  preserve_aspect_ratio: boolean;
+  allow_upscale: boolean;
+  background_color: string | null;
+  preserve_transparency: boolean;
+  lossless: boolean;
+  preserve_animation: boolean;
+  video_codec: string | null;
+  audio_codec: string | null;
+  video_crf: number | null;
+  video_bitrate_kbps: number | null;
+  video_resolution: string | null;
+  video_fps: number | null;
+  remux_if_compatible: boolean;
+  keep_subtitles: boolean;
+  preserve_chapters: boolean;
+  audio_track_index: number | null;
+  subtitle_track_index: number | null;
+  audio_bitrate_kbps: number | null;
+  audio_sample_rate: number | null;
+  audio_channels: number | null;
+  preserve_metadata: boolean;
+  pdf_page_size: string | null;
+  doc_standalone_html: boolean;
+  doc_sanitize_html: boolean;
+  compression_level: number | null;
+  preserve_dir_structure: boolean;
+  archive_password: string | null;
+}
+
+export interface ConversionCapability {
+  input_format: string;
+  output_format: string;
+  output_display_name: string;
+  input_category: FileCategory;
+  output_category: FileCategory;
+  required_tool: string;
+  required_tool_label: string;
+  available: boolean;
+  is_lossless: boolean;
+  requires_reencode: boolean;
+  potentially_lossy: boolean;
+  preserves_vector: boolean;
+  support_level: 'full' | 'best_effort';
+  quality_options: string[];
+  warning: string | null;
+}
+
+export interface ConversionPreset {
+  id: string;
+  label: string;
+  category: FileCategory;
+  input_formats: string[];
+  output_format: string;
+  required_tool: string;
+  description: string;
+  available: boolean;
+  options: ConversionOptions;
+}
+
+export interface MediaStreamSummary {
+  index: number;
+  codec_type: string;
+  codec_name: string;
+  language: string | null;
+  title: string | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  sample_rate: number | null;
+  channels: number | null;
+  bitrate_kbps: number | null;
+  rotation: number | null;
+}
+
+export interface MediaProbeDetails {
+  format_name: string;
+  duration_seconds: number | null;
+  file_size_bytes: number;
+  bitrate_kbps: number | null;
+  video_streams: MediaStreamSummary[];
+  audio_streams: MediaStreamSummary[];
+  subtitle_streams: MediaStreamSummary[];
+  chapters_count: number;
+  error: string | null;
+}
+
+export interface LocalFileInspectResult {
+  path: string;
+  filename: string;
+  size_bytes: number;
+  relative_subpath: string | null;
+  detected: DetectedFormat;
+  valid_outputs: ConversionCapability[];
+  media_probe: MediaProbeDetails | null;
+}
+
+export interface UniversalJob {
+  id: string;
+  kind: UniversalJobKind;
+  source: string;
+  final_url: string | null;
+  filename: string;
+  destination_dir: string;
+  relative_subpath: string | null;
+  detected_format: string | null;
+  detected_category: string | null;
+  detected_mime: string | null;
+  target_format: string | null;
+  convert_after_download: boolean;
+  keep_original: boolean;
+  delete_temp_on_success: boolean;
+  conflict_policy: ConflictPolicy;
+  variant_index: number | null;
+  variant_label: string | null;
+  is_live: boolean;
+  total_bytes: number | null;
+  downloaded_bytes: number;
+  accepts_ranges: boolean;
+  download_progress: number;
+  conversion_progress: number | null;
+  speed_text: string;
+  eta_text: string;
+  status: UniversalJobStatus;
+  tool_used: string | null;
+  mode_note: string | null;
+  temp_path: string | null;
+  original_path: string | null;
+  output_path: string | null;
+  warnings: string[];
+  error_message: string | null;
+  retries_used: number;
+  conversion_options_json: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UniversalDownloadRequest {
+  url: string;
+  destination_dir?: string | null;
+  filename_override?: string | null;
+  target_format?: string | null;
+  convert_after_download: boolean;
+  keep_original?: boolean | null;
+  delete_temp_on_success?: boolean | null;
+  conflict_policy?: ConflictPolicy | null;
+  variant_index?: number | null;
+  conversion_options?: ConversionOptions | null;
+}
+
+export interface LocalConvertRequest {
+  input_path: string;
+  destination_dir?: string | null;
+  relative_subpath?: string | null;
+  target_format: string;
+  keep_original?: boolean | null;
+  conflict_policy?: ConflictPolicy | null;
+  conversion_options?: ConversionOptions | null;
+}
+
+export interface OptionalEngineStatus {
+  id: string;
+  name: string;
+  installed: boolean;
+  working: boolean;
+  source: string;
+  path: string | null;
+  version: string | null;
+  enables: string;
+  license: string;
+  website_url: string;
+  install_hint: string;
 }

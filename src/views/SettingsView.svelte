@@ -12,6 +12,7 @@
     CookieProfile,
     DependencyReport,
     LogEvent,
+    OptionalEngineStatus,
   } from '../lib/types';
 
   interface Props {
@@ -21,6 +22,7 @@
     updateStatus: AppUpdateStatus | null;
     onSave: (next: AppSettings) => Promise<void>;
     onCheckDeps: (force: boolean) => Promise<void>;
+    onDepReportUpdated?: (rep: DependencyReport) => void;
     onUpdateStatusChange: (next: AppUpdateStatus) => void;
     onThemePreview: (theme: string, accent: string) => void;
     onRequestClipboardConsent?: () => void;
@@ -34,6 +36,7 @@
     updateStatus,
     onSave,
     onCheckDeps,
+    onDepReportUpdated,
     onUpdateStatusChange,
     onThemePreview,
     onRequestClipboardConsent,
@@ -89,8 +92,11 @@
   let videoPreview = $state('');
   let checkingDeps = $state(false);
   let installingDep = $state<string | null>(null);
+  let retryingDep = $state(false);
   let depErrors = $state<Record<string, string>>({});
   let depMessages = $state<Record<string, string>>({});
+  let optionalEngines = $state<OptionalEngineStatus[]>([]);
+  let checkingOptional = $state(false);
   let cookies = $state<CookieProfile[]>([]);
   let logs = $state<LogEvent[]>([]);
   let logFilter = $state('');
@@ -119,7 +125,21 @@
       refreshLogs();
       api.getAppInfo().then((i) => (cacheSize = i.cache_size_bytes)).catch(() => {});
     }
+    if (activeSection === 'dependencies') {
+      refreshOptionalEngines();
+    }
   });
+
+  async function refreshOptionalEngines() {
+    checkingOptional = true;
+    try {
+      optionalEngines = await api.universalCheckOptionalEngines();
+    } catch {
+      // Non-fatal
+    } finally {
+      checkingOptional = false;
+    }
+  }
 
   function setNote(msg: string, kind: 'info' | 'ok' | 'err' = 'info') {
     feedback = msg;
@@ -153,9 +173,17 @@
     }
   }
 
-  async function pickFile(field: 'ytdlp_path' | 'deno_path') {
+  async function pickFile(
+    field:
+      | 'ytdlp_path'
+      | 'deno_path'
+      | 'sevenzip_path'
+      | 'pandoc_path'
+      | 'libreoffice_path'
+      | 'libvips_path',
+  ) {
     const selected = await open({
-      filters: [{ name: 'Executable', extensions: ['exe'] }],
+      filters: [{ name: 'Executable', extensions: ['exe', 'com'] }],
     });
     if (typeof selected === 'string') {
       draft[field] = selected;
@@ -188,6 +216,7 @@
   async function runDepCheck() {
     checkingDeps = true;
     depErrors = {};
+    depMessages = {};
     try {
       await onCheckDeps(true);
       setNote('Dependency check complete.', 'ok');
@@ -198,17 +227,31 @@
     }
   }
 
-  async function installDep(id: string) {
-    installingDep = id;
+  function clearDepError(id: string) {
     const nextErr = { ...depErrors };
     delete nextErr[id];
     depErrors = nextErr;
-    const nextMsg = { ...depMessages };
-    nextMsg[id] = 'Downloading and verifying…';
-    depMessages = nextMsg;
+  }
+
+  async function installDep(id: string) {
+    const isRetry = Boolean(depErrors[id]);
+    installingDep = id;
+    retryingDep = isRetry;
+    clearDepError(id);
+    depMessages = {
+      ...depMessages,
+      [id]: isRetry ? 'Retrying with refreshed release metadata…' : 'Downloading and verifying…',
+    };
     try {
       const res = await api.installDependency(id);
-      depMessages = { ...depMessages, [id]: `${res.status_text} (${res.version || 'verified'})` };
+      const fresh = await api.getCachedDependencies().catch(() => null);
+      if (fresh) {
+        onDepReportUpdated?.(fresh);
+      }
+      clearDepError(id);
+      const nextMsg = { ...depMessages };
+      nextMsg[id] = `Updated to ${res.version || 'verified'} (${res.source})`;
+      depMessages = nextMsg;
       setNote(`${res.name} updated successfully.`, 'ok');
     } catch (e) {
       depErrors = { ...depErrors, [id]: String(e) };
@@ -218,6 +261,7 @@
       setNote(`Update failed for ${id}. See inline details.`, 'err');
     } finally {
       installingDep = null;
+      retryingDep = false;
     }
   }
 
@@ -824,10 +868,27 @@
                       <div class="muted mono" style="font-size: 11px; margin-top: 2px;">{dep.version} → {dep.latest_version}</div>
                     {/if}
                     {#if depMessages[dep.id]}
-                      <div class="muted" style="font-size: 11px; margin-top: 2px;">{depMessages[dep.id]}</div>
+                      <div
+                        style="font-size: 11px; margin-top: 2px; color: {installingDep === dep.id ? 'var(--text-muted)' : 'var(--ok)'};"
+                      >
+                        {depMessages[dep.id]}
+                      </div>
                     {/if}
                     {#if depErrors[dep.id]}
-                      <div style="font-size: 11px; color: var(--err); margin-top: 2px;">{depErrors[dep.id]}</div>
+                      <div
+                        role="alert"
+                        style="font-size: 11px; color: var(--err); margin-top: 4px; word-break: break-word; line-height: 1.4;"
+                      >
+                        {depErrors[dep.id]}
+                        <button
+                          class="btn btn-ghost btn-sm"
+                          style="padding: 0 4px; font-size: 10.5px; margin-left: 4px;"
+                          onclick={() => clearDepError(dep.id)}
+                          disabled={installingDep === dep.id}
+                        >
+                          Dismiss
+                        </button>
+                      </div>
                     {/if}
                   </td>
                   <td>
@@ -836,7 +897,15 @@
                       disabled={installingDep !== null}
                       onclick={() => installDep(dep.id)}
                     >
-                      {installingDep === dep.id ? 'Installing…' : depErrors[dep.id] ? 'Retry' : !dep.working ? 'Install' : dep.update_available || dep.outdated ? 'Update' : 'Reinstall'}
+                      {installingDep === dep.id
+                        ? (retryingDep ? 'Retrying…' : 'Installing…')
+                        : depErrors[dep.id]
+                          ? 'Retry'
+                          : !dep.working
+                            ? 'Install'
+                            : dep.update_available || dep.outdated
+                              ? 'Update'
+                              : 'Reinstall'}
                     </button>
                   </td>
                 </tr>
@@ -873,6 +942,71 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Allow Intense Softwares FFmpeg fallback</div><div class="desc">Verified with SHA-256 checksums before replacing existing binaries.</div></div>
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.allow_intense_repo_ffmpeg_fallback} /></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="section-head">
+          <div>
+            <h3 class="section-title">Optional Conversion Engines (Universal Downloader)</h3>
+            <p class="muted" style="margin: 2px 0 0;">Optional tools are never downloaded automatically at startup. Existing system or WinGet installs are detected automatically.</p>
+          </div>
+          <button class="btn btn-sm" onclick={refreshOptionalEngines} disabled={checkingOptional}>
+            <Icon name="refresh" size={13} /> {checkingOptional ? 'Checking…' : 'Detect Engines'}
+          </button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Engine</th><th>Version</th><th>Source</th><th>Status</th><th>What it enables</th></tr></thead>
+            <tbody>
+              {#each optionalEngines as eng (eng.id)}
+                <tr>
+                  <td>
+                    <div style="font-weight: 600;">{eng.name}</div>
+                    <div class="muted mono" style="font-size: 10.5px;" title={eng.path || eng.install_hint}>{eng.path || 'Not installed'}</div>
+                  </td>
+                  <td class="mono">{eng.version || '—'}</td>
+                  <td><span class="badge">{eng.source}</span></td>
+                  <td>
+                    <span class="badge {eng.working ? 'badge-ok' : 'badge-warn'}">{eng.working ? 'Ready' : eng.installed ? 'Error' : 'Optional'}</span>
+                  </td>
+                  <td style="font-size: 11.5px;">
+                    <div>{eng.enables}</div>
+                    <div class="muted" style="font-size: 10.5px; margin-top: 2px;">
+                      License: {eng.license} ·
+                      <button class="btn btn-ghost btn-sm" style="padding: 0 3px; font-size: 10.5px;" onclick={() => api.openExternalUrl(eng.website_url)}>Official site</button>
+                      {#if !eng.working} · {eng.install_hint}{/if}
+                    </div>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="section-head"><h3 class="section-title">Universal Downloader &amp; Converter Settings</h3></div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Max concurrent conversions</div><div class="desc">Separate from download concurrency to keep CPU/memory responsive (1–4).</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="1" max="4" style="width: 90px;" bind:value={draft.max_concurrent_conversions} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Keep original file after Download &amp; Convert</div><div class="desc">Originals are never removed until converted outputs pass verification.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.universal_keep_original} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Clean up temporary staging files on success</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.universal_delete_temp} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Max direct download size (MB, 0 = unlimited)</div><div class="desc">Abort downloads larger than this safety cap.</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="0" max="102400" style="width: 120px;" bind:value={draft.universal_max_download_mb} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Allow local/private network URLs</div><div class="desc">Off by default for SSRF protection. Enable only to access your own localhost/LAN servers.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.universal_allow_local_network} /></div>
         </div>
       </div>
 
@@ -956,6 +1090,34 @@
           </div>
         </div>
         <div class="setting-row">
+          <div class="setting-meta"><div class="name">Custom 7-Zip Executable (optional)</div></div>
+          <div class="setting-ctrl" style="width: 340px;">
+            <input class="input" bind:value={draft.sevenzip_path} placeholder="Auto-detect" />
+            <button class="btn" onclick={() => pickFile('sevenzip_path')}>File</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Custom Pandoc Executable (optional)</div></div>
+          <div class="setting-ctrl" style="width: 340px;">
+            <input class="input" bind:value={draft.pandoc_path} placeholder="Auto-detect" />
+            <button class="btn" onclick={() => pickFile('pandoc_path')}>File</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Custom LibreOffice soffice.exe (optional)</div></div>
+          <div class="setting-ctrl" style="width: 340px;">
+            <input class="input" bind:value={draft.libreoffice_path} placeholder="Auto-detect" />
+            <button class="btn" onclick={() => pickFile('libreoffice_path')}>File</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Custom libvips vips.exe (optional)</div></div>
+          <div class="setting-ctrl" style="width: 340px;">
+            <input class="input" bind:value={draft.libvips_path} placeholder="Auto-detect" />
+            <button class="btn" onclick={() => pickFile('libvips_path')}>File</button>
+          </div>
+        </div>
+        <div class="setting-row">
           <div class="setting-meta"><div class="name">HTTP/SOCKS Proxy (optional)</div></div>
           <div class="setting-ctrl"><input class="input" bind:value={draft.proxy_url} placeholder="http://127.0.0.1:8080" /></div>
         </div>
@@ -1006,7 +1168,7 @@
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '2.1.0'} · Published by {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '3.0.0'} · Published by {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>

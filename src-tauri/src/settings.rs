@@ -126,6 +126,18 @@ pub struct AppSettings {
     pub deno_path: String,
     pub proxy_url: String,
     pub user_agent_override: String,
+
+    // Universal Downloader & Converter
+    pub max_concurrent_conversions: usize,
+    pub universal_keep_original: bool,
+    pub universal_delete_temp: bool,
+    pub universal_allow_local_network: bool,
+    pub universal_max_download_mb: u64,
+    pub universal_default_dest: String,
+    pub sevenzip_path: String,
+    pub pandoc_path: String,
+    pub libreoffice_path: String,
+    pub libvips_path: String,
 }
 
 impl Default for AppSettings {
@@ -226,6 +238,17 @@ impl Default for AppSettings {
             deno_path: String::new(),
             proxy_url: String::new(),
             user_agent_override: String::new(),
+
+            max_concurrent_conversions: 2,
+            universal_keep_original: false,
+            universal_delete_temp: true,
+            universal_allow_local_network: false,
+            universal_max_download_mb: 0,
+            universal_default_dest: String::new(),
+            sevenzip_path: String::new(),
+            pandoc_path: String::new(),
+            libreoffice_path: String::new(),
+            libvips_path: String::new(),
         }
     }
 }
@@ -234,6 +257,8 @@ impl AppSettings {
     pub fn validate(&mut self) {
         self.concurrency = self.concurrency.clamp(1, 8);
         self.playlist_concurrency = self.playlist_concurrency.clamp(1, 6);
+        self.max_concurrent_conversions = self.max_concurrent_conversions.clamp(1, 4);
+        self.universal_max_download_mb = self.universal_max_download_mb.min(102_400);
         self.max_retries = self.max_retries.clamp(0, 10);
         self.retry_backoff_seconds = self.retry_backoff_seconds.clamp(0.5, 30.0);
         self.network_timeout_seconds = self.network_timeout_seconds.clamp(5, 120);

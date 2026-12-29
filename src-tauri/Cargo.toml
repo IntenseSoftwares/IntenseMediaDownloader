@@ -1,6 +1,6 @@
 [package]
 name = "intense-media-downloader"
-version = "2.1.0"
+version = "3.0.0"
 description = "Intense Media Downloader by Intense Softwares — unified Spotify and YouTube audio and video downloader"
 authors = ["Intense Softwares"]
 license = "MIT"
@@ -36,10 +36,17 @@ hex = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 csv = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico", "gif", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico", "gif", "bmp", "tiff"] }
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts"] }
+svg2pdf = { version = "0.13", default-features = false, features = ["text"] }
 ico = "0.4"
 lofty = "0.22"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+tar = "0.4"
+flate2 = "1"
+bzip2 = "0.6"
+lzma-rs = "0.3"
+pulldown-cmark = "0.13"
 futures-util = "0.3"
 walkdir = "2"
 tracing = "0.1"
@@ -49,6 +56,7 @@ anyhow = "1"
 once_cell = "1"
 dirs = "5"
 async-trait = "0.1"
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -58,9 +66,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Memory",
     "Win32_UI_Shell",
 ] }
-
-[dev-dependencies]
-tempfile = "3"
 
 [profile.release]
 codegen-units = 1

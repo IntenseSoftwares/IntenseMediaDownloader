@@ -32,7 +32,17 @@ Intense Media Downloader incorporates the open-source libraries listed below. Or
 - **regex**, **once_cell**, **unicode-normalization**, **strsim** — MIT / Apache-2.0
 - **sha2**, **hex** — MIT / Apache-2.0
 - **image**, **ico** — MIT / Apache-2.0
+- **resvg**, **usvg**, **tiny-skia**, **svg2pdf** — Apache-2.0 / MIT
+- **tar**, **flate2**, **bzip2** (`libbz2-rs-sys`), **lzma-rs** — MIT / Apache-2.0
+- **pulldown-cmark** — MIT
 - **lofty** — MIT / Apache-2.0
-- **zip**, **walkdir**, **dirs**, **tracing**, **tracing-subscriber**, **thiserror**, **anyhow**, **windows-sys** — MIT / Apache-2.0
+- **zip**, **walkdir**, **dirs**, **tracing**, **tracing-subscriber**, **thiserror**, **anyhow**, **tempfile**, **windows-sys** — MIT / Apache-2.0
+
+## Optional External Conversion Engines (Detected Only — Never Bundled or Auto-Installed)
+
+- **libvips** — LGPL-2.1+ — https://www.libvips.org/
+- **Pandoc** — GPL-2.0+ — https://pandoc.org/
+- **LibreOffice** — MPL-2.0 — https://www.libreoffice.org/
+- **7-Zip** — LGPL-2.1+ (with unRAR restriction) — https://www.7-zip.org/
 
 © 2026 Intense Softwares.

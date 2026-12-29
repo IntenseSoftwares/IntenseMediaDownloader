@@ -128,7 +128,12 @@ export function formatDepSidebarLabel(report: DependencyReport | null): string {
   if (broken.length === 1) {
     return `${broken[0].name} ${broken[0].installed ? 'broken' : 'missing'}`;
   }
-  if (broken.length > 1) return `${broken.length} tools missing`;
+  if (broken.length > 1) {
+    const allMissing = broken.every((d) => !d.installed);
+    const allBroken = broken.every((d) => d.installed);
+    const suffix = allMissing ? 'missing' : allBroken ? 'broken' : 'missing/broken';
+    return `${broken.length} tools ${suffix}`;
+  }
 
   const outdated = report.dependencies.filter((d) => d.working && d.outdated);
   if (outdated.length === 1) return `${outdated[0].name} outdated`;

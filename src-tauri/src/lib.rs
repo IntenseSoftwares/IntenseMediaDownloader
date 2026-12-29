@@ -4,12 +4,14 @@ pub mod artwork;
 pub mod bulk_import;
 pub mod clipboard;
 pub mod constants;
+pub mod converter;
 pub mod cookies;
 pub mod db;
 pub mod deps;
 pub mod direct_dl;
 pub mod enrichers;
 pub mod ffmpeg;
+pub mod file_detect;
 pub mod folder_icon;
 pub mod library;
 pub mod logging;
@@ -24,6 +26,8 @@ pub mod settings;
 pub mod spotify;
 pub mod tagger;
 pub mod text;
+pub mod universal_resolver;
+pub mod universal_service;
 pub mod updater;
 pub mod url_parser;
 pub mod ytdlp;
@@ -44,8 +48,8 @@ use crate::models::{
     BulkImportDetail, BulkImportItem, BulkImportRecord, BulkQueueRequest, BulkQueueResult,
     CollectionMetadata, CookieProfile, DependencyReport, DependencyStatus, DirectDownloadJob,
     DirectInspectResult, DownloadMode, DuplicateGroup, LibraryEntry, LogEvent, MatchCandidate,
-    MigrationReport, ParsedInput, PreviewResult, SessionManifest, TagVerificationResult, TrackJob,
-    TrackMetadata,
+    MigrationReport, OptionalEngineStatus, ParsedInput, PreviewResult, SessionManifest,
+    TagVerificationResult, TrackJob, TrackMetadata, UniversalJob,
 };
 use crate::naming::render_track_filename;
 use crate::notifications::{builtin_sound_data_uri, load_custom_sound_data_uri};
@@ -55,6 +59,7 @@ use crate::paths::{
 };
 use crate::pipeline::PipelineService;
 use crate::settings::{AppSettings, SettingsManager};
+use crate::universal_service::{LocalConvertRequest, UniversalDownloadRequest, UniversalService};
 use crate::updater::{
     is_pubkey_configured, is_valid_app_update, AppUpdaterState, UNCONFIGURED_PUBKEY_MARKER,
 };
@@ -74,6 +79,7 @@ pub struct AppState {
     pub logs: ActivityBus,
     pub pipeline: PipelineService,
     pub direct_dl: DirectDownloadService,
+    pub universal: UniversalService,
     pub updater: AppUpdaterState,
     pub migration_report: Mutex<Option<MigrationReport>>,
     pub last_dep_report: Mutex<Option<DependencyReport>>,
@@ -115,9 +121,10 @@ fn get_settings(state: State<'_, AppState>) -> AppSettings {
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, next: AppSettings) -> Result<AppSettings, String> {
+async fn save_settings(state: State<'_, AppState>, next: AppSettings) -> Result<AppSettings, String> {
     let saved = state.settings.save(next)?;
     state.pipeline.sync_settings(&saved);
+    state.universal.sync_limits(&saved).await;
     state.logs.set_level(&saved.log_level);
     state.logs.info("settings", "Settings saved.", "", None);
     Ok(saved)
@@ -580,6 +587,197 @@ async fn direct_clear_history(state: State<'_, AppState>) -> Result<usize, Strin
     state.direct_dl.clear_history().await
 }
 
+// ── Universal Downloader & Converter ────────────────────────────────────────
+#[derive(serde::Serialize)]
+struct LocalFileInspectResult {
+    path: String,
+    filename: String,
+    size_bytes: u64,
+    relative_subpath: Option<String>,
+    detected: crate::file_detect::DetectedFormat,
+    valid_outputs: Vec<crate::converter::registry::ConversionCapability>,
+    media_probe: Option<crate::converter::media_conv::MediaProbeDetails>,
+}
+
+#[tauri::command]
+async fn universal_inspect_url(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<crate::universal_resolver::UniversalInspectResult, String> {
+    let cfg = state.settings.get();
+    let tools = state.deps.resolve_all_paths(&cfg);
+    crate::universal_resolver::inspect_universal_url(
+        &url,
+        &tools,
+        cfg.network_timeout_seconds,
+        cfg.universal_allow_local_network,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn universal_inspect_local_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<LocalFileInspectResult, String> {
+    let cfg = state.settings.get();
+    let p = Path::new(path.trim());
+    let detected = crate::file_detect::detect_file_format(p, None)?;
+    let tools = state.deps.resolve_converter_tools(&cfg);
+    let valid_outputs = crate::converter::registry::list_valid_outputs(&detected.format, &tools, false);
+    let media_probe = if matches!(
+        detected.category,
+        crate::file_detect::FileCategory::Video | crate::file_detect::FileCategory::Audio
+    ) && tools.ffprobe.is_some()
+    {
+        Some(crate::converter::media_conv::probe_media_details(p, &tools).await)
+    } else {
+        None
+    };
+    Ok(LocalFileInspectResult {
+        path: p.to_string_lossy().to_string(),
+        filename: p.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string(),
+        size_bytes: std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+        relative_subpath: None,
+        detected,
+        valid_outputs,
+        media_probe,
+    })
+}
+
+#[tauri::command]
+async fn universal_scan_local_folder(
+    state: State<'_, AppState>,
+    folder: String,
+) -> Result<Vec<LocalFileInspectResult>, String> {
+    let cfg = state.settings.get();
+    let root = Path::new(folder.trim());
+    if !root.is_dir() {
+        return Err(format!("Folder does not exist: {}", root.display()));
+    }
+    let tools = state.deps.resolve_converter_tools(&cfg);
+    let mut results = Vec::new();
+    for entry in walkdir::WalkDir::new(root)
+        .max_depth(8)
+        .into_iter()
+        .flatten()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        if results.len() >= 500 {
+            break;
+        }
+        let p = entry.path();
+        let Ok(detected) = crate::file_detect::detect_file_format(p, None) else {
+            continue;
+        };
+        let valid_outputs =
+            crate::converter::registry::list_valid_outputs(&detected.format, &tools, false);
+        let rel_sub = p
+            .parent()
+            .and_then(|par| par.strip_prefix(root).ok())
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .filter(|s| !s.is_empty());
+        results.push(LocalFileInspectResult {
+            path: p.to_string_lossy().to_string(),
+            filename: p.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string(),
+            size_bytes: entry.metadata().map(|m| m.len()).unwrap_or(0),
+            relative_subpath: rel_sub,
+            detected,
+            valid_outputs,
+            media_probe: None,
+        });
+    }
+    Ok(results)
+}
+
+#[tauri::command]
+fn universal_list_presets(
+    state: State<'_, AppState>,
+) -> Vec<crate::converter::registry::ConversionPreset> {
+    let cfg = state.settings.get();
+    let tools = state.deps.resolve_converter_tools(&cfg);
+    crate::converter::registry::list_available_presets(&tools, true)
+}
+
+#[tauri::command]
+fn universal_list_valid_outputs(
+    state: State<'_, AppState>,
+    input_format: String,
+    include_unavailable: Option<bool>,
+) -> Vec<crate::converter::registry::ConversionCapability> {
+    let cfg = state.settings.get();
+    let tools = state.deps.resolve_converter_tools(&cfg);
+    crate::converter::registry::list_valid_outputs(
+        &input_format,
+        &tools,
+        include_unavailable.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+async fn universal_check_optional_engines(
+    state: State<'_, AppState>,
+) -> Result<Vec<OptionalEngineStatus>, String> {
+    let cfg = state.settings.get();
+    Ok(state.deps.inspect_optional_engines(&cfg).await)
+}
+
+#[tauri::command]
+async fn universal_enqueue_download(
+    state: State<'_, AppState>,
+    request: UniversalDownloadRequest,
+) -> Result<UniversalJob, String> {
+    let cfg = state.settings.get();
+    state.universal.enqueue_download(request, cfg).await
+}
+
+#[tauri::command]
+async fn universal_enqueue_local_convert(
+    state: State<'_, AppState>,
+    request: LocalConvertRequest,
+) -> Result<UniversalJob, String> {
+    let cfg = state.settings.get();
+    state.universal.enqueue_local_convert(request, cfg).await
+}
+
+#[tauri::command]
+fn universal_list_jobs(state: State<'_, AppState>, limit: Option<usize>) -> Vec<UniversalJob> {
+    state.db.list_universal_jobs(limit.unwrap_or(300))
+}
+
+#[tauri::command]
+async fn universal_pause(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.universal.pause_or_cancel(&id, true).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn universal_cancel(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.universal.pause_or_cancel(&id, false).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn universal_retry(state: State<'_, AppState>, id: String) -> Result<UniversalJob, String> {
+    let cfg = state.settings.get();
+    state.universal.retry(&id, cfg).await
+}
+
+#[tauri::command]
+async fn universal_remove_bulk(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<usize, String> {
+    state.universal.remove_bulk(ids).await
+}
+
+#[tauri::command]
+async fn universal_clear_history(state: State<'_, AppState>) -> Result<usize, String> {
+    state.universal.clear_history().await
+}
+
 // ── Music Library ───────────────────────────────────────────────────────────
 #[tauri::command]
 fn list_library(state: State<'_, AppState>) -> Vec<LibraryEntry> {
@@ -779,22 +977,40 @@ async fn install_dependency(
         "",
         None,
     );
-    let status = state
-        .deps
-        .install_or_update(&dep_id, &state.settings.get())
-        .await?;
-    let rep = state.deps.check_all(&state.settings.get(), false).await;
+    let settings = state.settings.get();
+    let status = match state.deps.install_or_update(&dep_id, &settings).await {
+        Ok(st) => st,
+        Err(err) => {
+            state
+                .logs
+                .error("deps", format!("{dep_id} update failed"), &err, None);
+            return Err(err);
+        }
+    };
+    let rep = state.deps.check_all(&settings, false).await;
     if let Ok(mut slot) = state.last_dep_report.lock() {
         *slot = Some(rep.clone());
     }
     let _ = app.emit("deps-updated", &rep);
+    let refreshed = rep
+        .dependencies
+        .iter()
+        .find(|d| d.id == dep_id)
+        .cloned()
+        .unwrap_or(status);
     state.logs.info(
         "deps",
-        format!("{dep_id} updated: {}", status.status_text),
+        format!(
+            "{} updated to {} ({}): {}",
+            refreshed.name,
+            refreshed.version.as_deref().unwrap_or("verified"),
+            refreshed.source,
+            refreshed.status_text
+        ),
         "",
         None,
     );
-    Ok(status)
+    Ok(refreshed)
 }
 
 #[tauri::command]
@@ -1200,6 +1416,15 @@ pub fn run() {
             None,
         );
     }
+    let universal = UniversalService::new(db.clone(), deps.clone(), logs.clone());
+    if let Err(e) = universal.reconcile_on_startup() {
+        logs.warn(
+            "system",
+            "Failed reconciling interrupted universal jobs on startup",
+            e,
+            None,
+        );
+    }
     let updater = AppUpdaterState::new(is_pubkey_configured(UPDATER_CONFIGURED_PUBKEY));
 
     let state = AppState {
@@ -1210,6 +1435,7 @@ pub fn run() {
         logs: logs.clone(),
         pipeline: pipeline.clone(),
         direct_dl: direct_dl.clone(),
+        universal: universal.clone(),
         updater,
         migration_report: Mutex::new(Some(mig_report)),
         last_dep_report: Mutex::new(None),
@@ -1251,6 +1477,16 @@ pub fn run() {
             direct_dl.set_emitter(Arc::new(move |event, payload| {
                 let _ = h_dir.emit(event, payload);
             }));
+
+            let h_uni = handle.clone();
+            universal.set_emitter(Arc::new(move |event, payload| {
+                let _ = h_uni.emit(event, payload);
+            }));
+            let u_lim = universal.clone();
+            let lim_cfg = initial_cfg.clone();
+            tauri::async_runtime::spawn(async move {
+                u_lim.sync_limits(&lim_cfg).await;
+            });
 
             let h_sched = handle.clone();
             let p_sched = pipeline.clone();
@@ -1298,8 +1534,10 @@ pub fn run() {
                 let st = window.state::<AppState>();
                 let p = st.pipeline.clone();
                 let d = st.direct_dl.clone();
+                let u = st.universal.clone();
                 tauri::async_runtime::block_on(async move {
                     d.pause_all().await;
+                    u.pause_all().await;
                     p.shutdown().await;
                 });
             }
@@ -1355,6 +1593,20 @@ pub fn run() {
             direct_retry,
             direct_remove_bulk,
             direct_clear_history,
+            universal_inspect_url,
+            universal_inspect_local_file,
+            universal_scan_local_folder,
+            universal_list_presets,
+            universal_list_valid_outputs,
+            universal_check_optional_engines,
+            universal_enqueue_download,
+            universal_enqueue_local_convert,
+            universal_list_jobs,
+            universal_pause,
+            universal_cancel,
+            universal_retry,
+            universal_remove_bulk,
+            universal_clear_history,
             list_library,
             scan_library,
             detect_library_duplicates,

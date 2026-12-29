@@ -14,6 +14,7 @@
   import BulkImportView from './views/BulkImportView.svelte';
   import DownloadsView from './views/DownloadsView.svelte';
   import M3u8View from './views/M3u8View.svelte';
+  import UniversalView from './views/UniversalView.svelte';
   import LibraryView from './views/LibraryView.svelte';
   import HistoryView from './views/HistoryView.svelte';
   import FailedView from './views/FailedView.svelte';
@@ -26,6 +27,7 @@
     onLogEvent,
     onNotifyEvent,
     onSessionUpdated,
+    onUniversalJobUpdated,
     onUpdaterStatus,
   } from './lib/api';
   import { formatDepSidebarLabel, isNewerStableSemver, jobOverallStatus } from './lib/format';
@@ -41,9 +43,10 @@
     NotifyEventPayload,
     SessionManifest,
     TrackJob,
+    UniversalJob,
   } from './lib/types';
 
-  type Page = 'dashboard' | 'bulk' | 'downloads' | 'm3u8' | 'library' | 'history' | 'failed' | 'settings';
+  type Page = 'dashboard' | 'bulk' | 'downloads' | 'universal' | 'm3u8' | 'library' | 'history' | 'failed' | 'settings';
   interface ToastItem {
     id: number;
     title: string;
@@ -59,6 +62,7 @@
   let updateStatus = $state<AppUpdateStatus | null>(null);
   let jobs = $state<TrackJob[]>([]);
   let directDownloads = $state<DirectDownloadJob[]>([]);
+  let universalJobs = $state<UniversalJob[]>([]);
   let sessions = $state<SessionManifest[]>([]);
   let failedJobs = $state<TrackJob[]>([]);
   let reviewJob = $state<TrackJob | null>(null);
@@ -74,6 +78,8 @@
   let incomingDashboardInput = $state('');
   let incomingBulkFilePath = $state('');
   let incomingM3u8Url = $state('');
+  let incomingUniversalUrl = $state('');
+  let incomingUniversalPaths = $state<string[]>([]);
   let isDragOver = $state(false);
   let dragOverlayLabel = $state('Drop URL or Telegram export file to import');
 
@@ -158,16 +164,18 @@
   }
 
   async function refreshAll() {
-    const [sesList, recJobs, failJobs, directList] = await Promise.all([
+    const [sesList, recJobs, failJobs, directList, uniList] = await Promise.all([
       api.listSessions(200),
       api.listRecentJobs(500),
       api.listFailedJobs(500),
       api.directListDownloads(200),
+      api.universalListJobs(300),
     ]);
     sessions = sesList;
     jobs = recJobs;
     failedJobs = failJobs;
     directDownloads = directList;
+    universalJobs = uniList;
   }
 
   function upsertJob(updated: TrackJob) {
@@ -193,6 +201,15 @@
       directDownloads = directDownloads.map((d, i) => (i === idx ? updated : d));
     } else {
       directDownloads = [updated, ...directDownloads];
+    }
+  }
+
+  function upsertUniversalJob(updated: UniversalJob) {
+    const idx = universalJobs.findIndex((u) => u.id === updated.id);
+    if (idx >= 0) {
+      universalJobs = universalJobs.map((u, i) => (i === idx ? updated : u));
+    } else {
+      universalJobs = [updated, ...universalJobs];
     }
   }
 
@@ -330,6 +347,20 @@
     resolveWindowTitle(jobs, directDownloads, windowFocused && !windowMinimized, titleBatchSnapshot),
   );
   let activeCount = $derived(titleState.counts.activeDownloading);
+  let activeUniversalCount = $derived(
+    universalJobs.filter((u) =>
+      [
+        'pending',
+        'inspecting_url',
+        'resolving_resource',
+        'downloading',
+        'download_completed',
+        'preparing_conversion',
+        'converting',
+        'verifying_output',
+      ].includes(u.status),
+    ).length,
+  );
   let clipboardMonitoringActive = $derived(
     !!(settings?.clipboard_watch_enabled && settings?.clipboard_consent_granted),
   );
@@ -409,6 +440,7 @@
 
       unlisteners.push(await onJobUpdated((job) => upsertJob(job)));
       unlisteners.push(await onDirectJobUpdated((dj) => upsertDirectJob(dj)));
+      unlisteners.push(await onUniversalJobUpdated((uj) => upsertUniversalJob(uj)));
       unlisteners.push(
         await onSessionUpdated((ses) => {
           const i = sessions.findIndex((x) => x.session_id === ses.session_id);
@@ -470,8 +502,12 @@
               isDragOver = false;
               const paths = event.payload.paths;
               if (paths && paths.length > 0) {
-                incomingBulkFilePath = paths[0];
-                activePage = 'bulk';
+                if (activePage === 'universal') {
+                  incomingUniversalPaths = paths;
+                } else {
+                  incomingBulkFilePath = paths[0];
+                  activePage = 'bulk';
+                }
               }
             }
           }),
@@ -522,6 +558,12 @@
           <span class="nav-badge">{activeCount}</span>
         {/if}
       </button>
+      <button class="nav-item" class:active={activePage === 'universal'} onclick={() => (activePage = 'universal')}>
+        <Icon name="globe" /> <span>Universal</span>
+        {#if activeUniversalCount > 0}
+          <span class="nav-badge">{activeUniversalCount}</span>
+        {/if}
+      </button>
       <button class="nav-item" class:active={activePage === 'm3u8'} onclick={() => (activePage = 'm3u8')}>
         <Icon name="link" /> <span>M3U8 &amp; Direct</span>
       </button>
@@ -555,7 +597,7 @@
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '2.1.0'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '3.0.0'}</div>
     </div>
   </aside>
 
@@ -608,6 +650,20 @@
           onReviewJob={(job) => (reviewJob = job)}
           onRefresh={refreshAll}
         />
+      {:else if activePage === 'universal'}
+        <UniversalView
+          {settings}
+          jobs={universalJobs}
+          incomingUrl={incomingUniversalUrl}
+          incomingPaths={incomingUniversalPaths}
+          onClearIncoming={() => (incomingUniversalUrl = '')}
+          onClearIncomingPaths={() => (incomingUniversalPaths = [])}
+          onSendToDashboard={(url) => {
+            incomingDashboardInput = url;
+            activePage = 'dashboard';
+          }}
+          onRefresh={refreshAll}
+        />
       {:else if activePage === 'm3u8'}
         <M3u8View
           defaultDir={settings.output_dir}
@@ -626,12 +682,16 @@
         <SettingsView
           {settings}
           {appInfo}
-          {depReport}
-          {updateStatus}
-          initialSection={settingsInitialSection}
-          onSave={saveSettings}
-          onCheckDeps={checkDeps}
-          onUpdateStatusChange={(st) => (updateStatus = st)}
+            {depReport}
+            {updateStatus}
+            initialSection={settingsInitialSection}
+            onSave={saveSettings}
+            onCheckDeps={checkDeps}
+            onDepReportUpdated={(rep) => {
+              depReport = rep;
+              statusText = rep.summary;
+            }}
+            onUpdateStatusChange={(st) => (updateStatus = st)}
           onThemePreview={applyTheme}
           onRequestClipboardConsent={() => (showClipboardConsent = true)}
         />

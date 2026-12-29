@@ -4,6 +4,33 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [3.0.0] — Universal Downloader & Converter + Verified Dependency Updater Fixes
+
+### Added
+- **Universal Downloader & Converter workspace (`src/views/UniversalView.svelte`):** Added a dedicated **Universal** navigation section with **Download** and **Convert** tabs and a persistent shared **Universal Queue** keeping the Spotify/YouTube **Dashboard** clean and focused.
+- **Real file-format detection (`src-tauri/src/file_detect.rs`):** Detects true input formats via magic-byte signatures, ZIP container inspection (`DOCX`/`ODT`/`EPUB`/`XLSX`/`PPTX`), animated GIF frame checks, MIME types, and compound extensions (`.tar.gz`, `.tar.bz2`, `.tar.xz`), flagging extension mismatches.
+- **Universal URL resolver (`src-tauri/src/universal_resolver.rs`):** Preserves specialized Spotify/YouTube/YouTube Music routing, validates URLs against SSRF/private-network redirects by default (with opt-in setting), probes extensionless direct files with Range magic-byte inspection, parses HLS `.m3u8` manifests, discovers downloadable webpage resources safely via `scraper` (filtering scripts/tracking pixels), and probes generic `yt-dlp` extractors once without looping.
+- **Central Conversion Capability Registry & Modular Engines (`src-tauri/src/converter/`):**
+  - `registry.rs`: Central `(input, output)` registry with tool requirements, lossless/lossy flags, `full` vs `best_effort` support levels, honest warnings, and dynamically filtered presets.
+  - `image_conv.rs`: Native Rust raster conversions (`JPG`, `PNG`, `WebP`, `GIF`, `BMP`, `TIFF`, `ICO`), secure SVG rasterization (`resvg` with JS/external hrefs blocked), vector-preserving `SVG → PDF` (`svg2pdf`), optional `libvips` adapter (`AVIF`/`HEIC`/`JXL`), and FFmpeg image fallback.
+  - `media_conv.rs`: FFmpeg/FFprobe audio & video conversion with stream probing, lossless remuxing (`stream copy`) when compatible, transcoding fallback, subtitle/chapter/metadata preservation, 2-pass Video → GIF, real `-progress pipe:1` progress tracking, and clean cancellation.
+  - `doc_conv.rs`: Built-in pure-Rust **Markdown → sanitized HTML** (`pulldown-cmark`), plus optional **LibreOffice** headless and **Pandoc** (`--sandbox`) adapters.
+  - `archive_conv.rs`: Safe archive extraction/repacking (`ZIP`, `TAR`, `TAR.GZ`, `GZ`, `TAR.BZ2`, `BZ2`, `TAR.XZ`, `XZ`) with zip-bomb, path-traversal, symlink, and verification guards, plus optional **7-Zip** adapter (`7Z`/`RAR`, password-respecting).
+- **Unified job manager & SQLite schema v6 (`src-tauri/src/universal_service.rs`, `db.rs`):** Separate bounded concurrency semaphores for downloads vs conversions, distinct staged statuses (`Inspecting URL` through `Verifying Output` / `Completed`), temp-staging download-and-convert preserving originals until output verification, restart recovery, and disk-space checks.
+- **Optional conversion engine detection (`src-tauri/src/deps.rs`, `SettingsView.svelte`):** Detects `libvips`, `Pandoc`, `LibreOffice`, and `7-Zip` automatically (custom path, managed dir, PATH, WinGet, standard Windows folders) without auto-installing large runtimes at startup.
+- **End-to-end integration tests (`src-tauri/tests/universal_integration.rs`):** Covers animated GIF detection/warnings, real FFmpeg remux/transcode/audio/GIF/cancellation, ZIP path-traversal guards, optional-engine honesty checks, HTTP extensionless download-and-convert, failed conversion recovery, local batch conversion, SSRF blocking, webpage discovery, and restart recovery.
+- **Website & documentation:** Updated `README.md`, `USER_GUIDE.md`, `THIRD_PARTY_NOTICES.md`, and the Intense Softwares website product & home pages (with live GitHub Releases version fetching so the website stays current automatically).
+
+### Fixed
+- **Dependency manager checksum verification & safe rollback (`src-tauri/src/deps.rs`, `db.rs`, `lib.rs`, `models.rs`):**
+  - Added SQLite schema v5 (`asset_sha256` column in `dependency_cache`) to persist GitHub release asset SHA-256 digests alongside checksum sidecar URLs.
+  - Hardened SHA-256 parsing across BSD/OpenSSL, GNU `sha256sum`, PowerShell `Format-Table`/`Format-List`, and GitHub digest formats; fails closed on missing, invalid, wrong-algorithm, unrelated, or conflicting checksums.
+  - Added HTTPS downgrade checks, safe ZIP extraction limits, executable & expected-version verification (`pick_deno_asset` explicitly rejects `denort`), backup-and-rollback on failed swaps, and automatic post-install status refresh.
+  - Improved inline retry/dismiss error UI and sidebar status label synchronization in `SettingsView.svelte`, `App.svelte`, and `src/lib/format.ts`.
+
+### Changed
+- **Version bumped to `3.0.0`:** Synchronized across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src-tauri/src/constants.rs`, and UI fallbacks.
+
 ## [2.1.0] — Bulk Import, Telegram Export Support & Batch Downloading
 
 ### Added

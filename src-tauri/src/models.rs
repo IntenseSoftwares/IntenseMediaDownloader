@@ -971,6 +971,10 @@ pub struct ActivitySummary {
     pub track_cancelled: usize,
     pub direct_running: usize,
     pub direct_pending: usize,
+    #[serde(default)]
+    pub universal_running: usize,
+    #[serde(default)]
+    pub universal_pending: usize,
     pub scheduler_running: usize,
     pub scheduler_queued: usize,
 }
@@ -1205,6 +1209,8 @@ pub struct DependencyStatus {
     pub checked_at: Option<String>,
     pub release_url: Option<String>,
     pub asset_url: Option<String>,
+    #[serde(default)]
+    pub asset_sha256: Option<String>,
     pub checksum_url: Option<String>,
 }
 
@@ -1499,4 +1505,92 @@ pub struct BulkQueueResult {
     pub failed_items: usize,
     pub items: Vec<BulkImportItem>,
     pub warnings: Vec<String>,
+}
+
+// ── Universal Downloader & Converter ────────────────────────────────────────
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UniversalJobStatus {
+    #[default]
+    Pending,
+    InspectingUrl,
+    ResolvingResource,
+    Downloading,
+    DownloadCompleted,
+    PreparingConversion,
+    Converting,
+    VerifyingOutput,
+    Paused,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UniversalJobKind {
+    #[default]
+    DirectUrl,
+    Hls,
+    GenericMedia,
+    LocalConvert,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UniversalJob {
+    pub id: String,
+    pub kind: UniversalJobKind,
+    /// Original URL or local source file path.
+    pub source: String,
+    pub final_url: Option<String>,
+    pub filename: String,
+    pub destination_dir: String,
+    /// Relative subpath preserved when converting an entire folder.
+    pub relative_subpath: Option<String>,
+    pub detected_format: Option<String>,
+    pub detected_category: Option<String>,
+    pub detected_mime: Option<String>,
+    pub target_format: Option<String>,
+    pub convert_after_download: bool,
+    pub keep_original: bool,
+    pub delete_temp_on_success: bool,
+    pub conflict_policy: ConflictPolicy,
+    pub variant_index: Option<usize>,
+    pub variant_label: Option<String>,
+    pub is_live: bool,
+    pub total_bytes: Option<u64>,
+    pub downloaded_bytes: u64,
+    pub accepts_ranges: bool,
+    pub download_progress: f64,
+    /// Conversion progress 0..=100, or `None` when the underlying engine does not report exact %.
+    pub conversion_progress: Option<f64>,
+    pub speed_text: String,
+    pub eta_text: String,
+    pub status: UniversalJobStatus,
+    pub tool_used: Option<String>,
+    pub mode_note: Option<String>,
+    pub temp_path: Option<String>,
+    pub original_path: Option<String>,
+    pub output_path: Option<String>,
+    pub warnings: Vec<String>,
+    pub error_message: Option<String>,
+    pub retries_used: u32,
+    pub conversion_options_json: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OptionalEngineStatus {
+    pub id: String,
+    pub name: String,
+    pub installed: bool,
+    pub working: bool,
+    pub source: String, // "custom" | "managed" | "winget" | "system" | "missing"
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub enables: String,
+    pub license: String,
+    pub website_url: String,
+    pub install_hint: String,
 }

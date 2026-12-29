@@ -4,7 +4,7 @@ use crate::models::{
     compute_session_status, utc_now_iso, BulkImportDetail, BulkImportItem, BulkImportRecord,
     BulkItemStatus, CollectionMetadata, CookieProfile, DirectDownloadJob, DirectDownloadStatus,
     DownloadMode, LibraryEntry, LogEvent, MatchCandidate, MetadataFreshness, MigrationReport,
-    ResourceType, SessionManifest, StageStatus, TrackJob,
+    ResourceType, SessionManifest, StageStatus, TrackJob, UniversalJob, UniversalJobStatus,
 };
 use crate::paths::{
     get_artwork_cache_dir, get_backups_dir, get_cookies_dir, get_db_path, get_legacy_spotifyt_dir,
@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS dependency_cache (
     channel TEXT NOT NULL,
     latest_version TEXT,
     asset_url TEXT,
+    asset_sha256 TEXT,
     checksum_url TEXT,
     release_url TEXT,
     etag TEXT,
@@ -211,10 +212,27 @@ CREATE INDEX IF NOT EXISTS idx_bulk_import_items_import ON bulk_import_items(imp
 CREATE INDEX IF NOT EXISTS idx_bulk_import_items_key ON bulk_import_items(canonical_key);
 "#;
 
-#[derive(Debug, Clone)]
+const SCHEMA_V6_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS universal_jobs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    source TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    status TEXT NOT NULL,
+    output_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    job_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_universal_jobs_status ON universal_jobs(status);
+"#;
+
+#[derive(Debug, Clone, Default)]
 pub struct CachedReleaseInfo {
     pub latest_version: Option<String>,
     pub asset_url: Option<String>,
+    pub asset_sha256: Option<String>,
     pub checksum_url: Option<String>,
     pub release_url: Option<String>,
     pub etag: Option<String>,
@@ -317,6 +335,56 @@ impl Database {
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at, description) VALUES (4, ?1, ?2)",
                 params![utc_now_iso(), "Bulk import history and duplicate-tracking index"],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        let has_v5: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 5)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !has_v5 {
+            let has_asset_sha256: bool = {
+                let mut stmt = conn
+                    .prepare("PRAGMA table_info(dependency_cache)")
+                    .map_err(|e| format!("Schema v5 inspection failed: {e}"))?;
+                let cols: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| format!("Schema v5 inspection failed: {e}"))?
+                    .filter_map(Result::ok)
+                    .collect();
+                cols.iter().any(|c| c.eq_ignore_ascii_case("asset_sha256"))
+            };
+            if !has_asset_sha256 {
+                conn.execute(
+                    "ALTER TABLE dependency_cache ADD COLUMN asset_sha256 TEXT",
+                    [],
+                )
+                .map_err(|e| format!("Schema v5 migration failed: {e}"))?;
+            }
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (5, ?1, ?2)",
+                params![utc_now_iso(), "Store GitHub release asset SHA-256 digest in dependency_cache"],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        let has_v6: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 6)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !has_v6 {
+            conn.execute_batch(SCHEMA_V6_SQL)
+                .map_err(|e| format!("Schema v6 migration failed: {e}"))?;
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (6, ?1, ?2)",
+                params![utc_now_iso(), "Universal Downloader & Converter persistent job queue"],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -1529,6 +1597,139 @@ impl Database {
             .map_err(|e| e.to_string())
     }
 
+    // ── Universal Downloader & Converter Jobs Persistence ───────────────────
+    pub fn save_universal_job(&self, job: &UniversalJob) -> Result<(), String> {
+        let status = serde_json::to_value(job.status)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "pending".to_string());
+        let kind = serde_json::to_value(job.kind)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "direct_url".to_string());
+        let json = serde_json::to_string(job).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO universal_jobs (id, kind, source, filename, status, output_path, created_at, updated_at, job_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             ON CONFLICT(id) DO UPDATE SET
+                 filename=excluded.filename,
+                 status=excluded.status,
+                 output_path=excluded.output_path,
+                 updated_at=excluded.updated_at,
+                 job_json=excluded.job_json",
+            params![
+                job.id,
+                kind,
+                job.source,
+                job.filename,
+                status,
+                job.output_path,
+                job.created_at,
+                job.updated_at,
+                json
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_universal_jobs(&self, limit: usize) -> Vec<UniversalJob> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) =
+            conn.prepare("SELECT job_json FROM universal_jobs ORDER BY updated_at DESC LIMIT ?1")
+        else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0)) else {
+            return Vec::new();
+        };
+        rows.flatten()
+            .filter_map(|json| serde_json::from_str::<UniversalJob>(&json).ok())
+            .collect()
+    }
+
+    pub fn get_universal_job(&self, id: &str) -> Option<UniversalJob> {
+        let conn = self.conn.lock().ok()?;
+        let json: String = conn
+            .query_row(
+                "SELECT job_json FROM universal_jobs WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        serde_json::from_str(&json).ok()
+    }
+
+    pub fn delete_universal_jobs_bulk(&self, ids: &[String]) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut deleted = 0usize;
+        for id in ids {
+            deleted += tx
+                .execute("DELETE FROM universal_jobs WHERE id = ?1", params![id])
+                .unwrap_or(0);
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(deleted)
+    }
+
+    pub fn clear_universal_jobs_by_status(&self, statuses: &[&str]) -> Result<usize, String> {
+        if statuses.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let placeholders = vec!["?"; statuses.len()].join(",");
+        let sql = format!("DELETE FROM universal_jobs WHERE status IN ({placeholders})");
+        let params_refs: Vec<&dyn rusqlite::ToSql> =
+            statuses.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        conn.execute(&sql, params_refs.as_slice())
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn reconcile_interrupted_universal_jobs(&self) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let now = utc_now_iso();
+        let rows: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT job_json FROM universal_jobs WHERE status IN ('pending','inspecting_url','resolving_resource','downloading','download_completed','preparing_conversion','converting','verifying_output')",
+                )
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            mapped
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+        let mut count = 0usize;
+        for json in rows {
+            if let Ok(mut job) = serde_json::from_str::<UniversalJob>(&json) {
+                job.status = UniversalJobStatus::Paused;
+                job.speed_text.clear();
+                job.eta_text.clear();
+                job.error_message =
+                    Some("Interrupted when application closed — click Retry/Resume to continue.".into());
+                job.updated_at = now.clone();
+                let updated_json = serde_json::to_string(&job).map_err(|e| e.to_string())?;
+                tx.execute(
+                    "UPDATE universal_jobs SET status = 'paused', updated_at = ?1, job_json = ?2 WHERE id = ?3",
+                    params![now, updated_json, &job.id],
+                )
+                .map_err(|e| e.to_string())?;
+                count += 1;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(count)
+    }
+
     // ── Approved Sources ────────────────────────────────────────────────────
     pub fn save_approved_source(
         &self,
@@ -1667,18 +1868,19 @@ impl Database {
     pub fn get_dep_cache(&self, dep_id: &str, channel: &str) -> Option<CachedReleaseInfo> {
         let conn = self.conn.lock().ok()?;
         conn.query_row(
-            "SELECT latest_version, asset_url, checksum_url, release_url, etag, last_modified, checked_at
+            "SELECT latest_version, asset_url, asset_sha256, checksum_url, release_url, etag, last_modified, checked_at
              FROM dependency_cache WHERE dep_id = ?1 AND channel = ?2",
             params![dep_id, channel],
             |r| {
                 Ok(CachedReleaseInfo {
                     latest_version: r.get(0)?,
                     asset_url: r.get(1)?,
-                    checksum_url: r.get(2)?,
-                    release_url: r.get(3)?,
-                    etag: r.get(4)?,
-                    last_modified: r.get(5)?,
-                    checked_at: r.get(6)?,
+                    asset_sha256: r.get(2)?,
+                    checksum_url: r.get(3)?,
+                    release_url: r.get(4)?,
+                    etag: r.get(5)?,
+                    last_modified: r.get(6)?,
+                    checked_at: r.get(7)?,
                 })
             },
         )
@@ -1690,12 +1892,13 @@ impl Database {
     pub fn save_dep_cache(&self, dep_id: &str, channel: &str, info: &CachedReleaseInfo) {
         if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute(
-                "INSERT INTO dependency_cache (dep_id, channel, latest_version, asset_url, checksum_url, release_url, etag, last_modified, checked_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+                "INSERT INTO dependency_cache (dep_id, channel, latest_version, asset_url, asset_sha256, checksum_url, release_url, etag, last_modified, checked_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
                  ON CONFLICT(dep_id) DO UPDATE SET
                      channel=excluded.channel,
                      latest_version=excluded.latest_version,
                      asset_url=excluded.asset_url,
+                     asset_sha256=excluded.asset_sha256,
                      checksum_url=excluded.checksum_url,
                      release_url=excluded.release_url,
                      etag=excluded.etag,
@@ -1706,6 +1909,7 @@ impl Database {
                     channel,
                     info.latest_version,
                     info.asset_url,
+                    info.asset_sha256,
                     info.checksum_url,
                     info.release_url,
                     info.etag,

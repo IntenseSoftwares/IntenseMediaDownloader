@@ -12,6 +12,8 @@ import type {
   BulkQueueRequest,
   BulkQueueResult,
   CollectionMetadata,
+  ConversionCapability,
+  ConversionPreset,
   CookieProfile,
   DependencyReport,
   DependencyStatus,
@@ -20,15 +22,21 @@ import type {
   DownloadMode,
   DuplicateGroup,
   LibraryEntry,
+  LocalConvertRequest,
+  LocalFileInspectResult,
   LogEvent,
   MatchCandidate,
   NotifyEventPayload,
+  OptionalEngineStatus,
   ParsedInput,
   PreviewResult,
   SessionManifest,
   TagVerificationResult,
   TrackJob,
   TrackMetadata,
+  UniversalDownloadRequest,
+  UniversalInspectResult,
+  UniversalJob,
 } from './types';
 
 export const api = {
@@ -153,6 +161,32 @@ export const api = {
   directRemoveBulk: (ids: string[]) => invoke<number>('direct_remove_bulk', { ids }),
   directClearHistory: () => invoke<number>('direct_clear_history'),
 
+  // Universal Downloader & Converter
+  universalInspectUrl: (url: string) =>
+    invoke<UniversalInspectResult>('universal_inspect_url', { url }),
+  universalInspectLocalFile: (path: string) =>
+    invoke<LocalFileInspectResult>('universal_inspect_local_file', { path }),
+  universalScanLocalFolder: (folder: string) =>
+    invoke<LocalFileInspectResult[]>('universal_scan_local_folder', { folder }),
+  universalListPresets: () => invoke<ConversionPreset[]>('universal_list_presets'),
+  universalListValidOutputs: (inputFormat: string, includeUnavailable = false) =>
+    invoke<ConversionCapability[]>('universal_list_valid_outputs', {
+      inputFormat,
+      includeUnavailable,
+    }),
+  universalCheckOptionalEngines: () =>
+    invoke<OptionalEngineStatus[]>('universal_check_optional_engines'),
+  universalEnqueueDownload: (request: UniversalDownloadRequest) =>
+    invoke<UniversalJob>('universal_enqueue_download', { request }),
+  universalEnqueueLocalConvert: (request: LocalConvertRequest) =>
+    invoke<UniversalJob>('universal_enqueue_local_convert', { request }),
+  universalListJobs: (limit = 300) => invoke<UniversalJob[]>('universal_list_jobs', { limit }),
+  universalPause: (id: string) => invoke<void>('universal_pause', { id }),
+  universalCancel: (id: string) => invoke<void>('universal_cancel', { id }),
+  universalRetry: (id: string) => invoke<UniversalJob>('universal_retry', { id }),
+  universalRemoveBulk: (ids: string[]) => invoke<number>('universal_remove_bulk', { ids }),
+  universalClearHistory: () => invoke<number>('universal_clear_history'),
+
   // Music Library
   listLibrary: () => invoke<LibraryEntry[]>('list_library'),
   scanLibrary: (dir?: string) => invoke<LibraryEntry[]>('scan_library', { dir: dir ?? null }),
@@ -228,4 +262,8 @@ export function onNotifyEvent(cb: (ev: NotifyEventPayload) => void): Promise<Unl
 
 export function onBulkImportUpdated(cb: (rec: BulkImportRecord) => void): Promise<UnlistenFn> {
   return listen<BulkImportRecord>('bulk-import-updated', (ev) => cb(ev.payload));
+}
+
+export function onUniversalJobUpdated(cb: (job: UniversalJob) => void): Promise<UnlistenFn> {
+  return listen<UniversalJob>('universal-job-updated', (ev) => cb(ev.payload));
 }

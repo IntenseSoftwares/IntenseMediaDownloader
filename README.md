@@ -1,6 +1,6 @@
 # Intense Media Downloader
 
-**Intense Media Downloader** is a free Windows desktop application by [Intense Softwares](https://intensesoftwares.github.io/IntenseSoftwares/) for downloading Spotify music, YouTube Music songs and releases, YouTube videos, Telegram chat export link lists, HLS (`.m3u8`) streams, and direct files.
+**Intense Media Downloader** is a free Windows desktop application by [Intense Softwares](https://intensesoftwares.github.io/IntenseSoftwares/) for downloading Spotify music, YouTube Music songs and releases, YouTube videos, Telegram chat export link lists, direct files/webpages, HLS (`.m3u8`) streams, and converting media, images, documents, and archives locally.
 
 ## Download for Windows
 
@@ -26,6 +26,24 @@ You do **not** need a GitHub account, source code, Rust, Node.js, or Python to u
 
 - **App updates:** Intense Media Downloader checks GitHub Releases using Tauri's signed updater (`latest.json`). Open **Settings → Updates & Dependencies** to download and install new verified releases automatically.
 - **Media tool updates:** `yt-dlp`, `Deno`, `FFmpeg`, and `FFprobe` are updated separately from the same **Updates & Dependencies** panel.
+
+## What's New in v3.0.0 — Universal Downloader & Converter
+
+The new **Universal** section adds a general-purpose download and local format conversion workspace alongside Spotify and YouTube:
+
+- **Universal URL classification:** Paste direct links (with or without file extensions), HLS `.m3u8` playlists, supported generic media pages (via `yt-dlp`), or ordinary HTML webpages. Spotify, YouTube, and YouTube Music links continue routing cleanly to the specialized **Dashboard** pipeline.
+- **Webpage resource extraction:** Parses HTML safely via `scraper` (never executing scripts), resolves relative links and redirects, blocks private/loopback SSRF targets by default, and lets you preview and select which videos, audio clips, images, documents, or archives to download.
+- **Broad file downloads:** Download any HTTP/HTTPS resource (including `.exe`, `.msi`, `.iso`, `.csv`, `.json`, fonts, firmware, and binaries) even when no converter exists.
+- **Download & Convert in one step:** Stages downloads into a temp directory, verifies the downloaded file signature, converts with a bounded conversion queue, verifies the output, and only then cleans up temporary files (or keeps the original).
+- **Local batch & folder conversion:** Drag and drop files or pick an entire folder (preserving directory structure) on the **Convert** tab. Everything processes 100% locally.
+- **Right tool for each format (Central Capability Registry):**
+  - **Images & SVG (Built-in Rust):** `JPG`, `PNG`, `WebP`, `GIF`, `BMP`, `TIFF`, `ICO`, plus secure `SVG → PNG/WebP/JPG/BMP/TIFF/ICO` (via `resvg`, blocking external references and scripts) and vector-preserving `SVG → PDF` (via `svg2pdf`). Optional **libvips** adds `AVIF`, `HEIC/HEIF`, and `JPEG XL`.
+  - **Audio & Video (FFmpeg / FFprobe):** Probes streams first and remuxes losslessly (`stream copy`) when codecs match the target container; transcodes when required (`MP4`, `MKV`, `MOV`, `WebM`, `AVI`, `M4V`, `MPG`, `TS`, `FLV`, `3GP`, `WMV`, `OGV`, `MP3`, `M4A`, `AAC`, `FLAC`, `WAV`, `OPUS`, `OGG`, `WMA`, `AIFF`, `ALAC`, plus 2-pass Video → GIF).
+  - **Documents:** Built-in pure-Rust **Markdown → sanitized HTML**. Optional **LibreOffice** (`soffice`) enables `DOCX/DOC/ODT/RTF/HTML/TXT → PDF/DOCX/ODT/RTF/TXT`; optional **Pandoc** enables `EPUB/MD/LaTeX/HTML/DOCX/ODT/RTF/TXT` conversions.
+  - **Archives:** Built-in safe repacking across `ZIP`, `TAR`, `TAR.GZ`, `GZ`, `TAR.BZ2`, `BZ2`, `TAR.XZ`, and `XZ` with zip-bomb and path-traversal guards. Optional **7-Zip** adds `7Z` creation and `7Z`/`RAR` extraction (never bypassing archive passwords).
+- **Honest limitations:** Not every format can convert into every other format. Impossible pairs are never shown, optional engines are detected without automatic startup downloads, and presets appear only when the required tool is installed.
+
+See [USER_GUIDE.md](USER_GUIDE.md) for full details and optional engine setup.
 
 ## What's New in v2.1.0 — Bulk Import
 
