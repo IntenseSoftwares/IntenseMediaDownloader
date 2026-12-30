@@ -20,13 +20,26 @@ Use the segmented **Audio / Video** switch in the header:
 - **Import List:** `.json`, `.csv`, `.m3u`, and `.m3u8` files (for larger mixed exports, use [Bulk Import](Bulk-Import)).
 - **Paste button:** Uses native Windows clipboard access (no browser permission prompt) and never auto-starts downloads.
 
-## Official Art Tracks & Matching
+## Official Art Tracks, Catalogue Songs & Matching (v4.3.0)
 
-When Audio Mode matches a YouTube video or Spotify track:
+Intense Media Downloader uses a dynamic YouTube Music InnerTube `WEB_REMIX` client (clean-room design inspired by public protocol behavior studied in Aeri, zero code copied):
 
-1. Queries YouTube Music Songs search (`EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D` fallback supported alongside default params) with a standard consent cookie (`SOCS=CAISAiAD`).
-2. Checks **recording-variant parity** — tokens such as `live`, `acoustic`, `remix`, `cover`, `instrumental`, `karaoke`, `sped`, `slowed`, `reverb`, `nightcore`, `8d`, `demo`, `unplugged`, `orchestral`, `extended`, `mashup`, `rework`, `bootleg`, and `edit` must match so a remix or live version never silently upgrades to the studio track (or vice versa).
-3. Uncertain or non-ATV candidates are placed in **Needs Review** (or **Needs Authorization**) instead of silently downloading the wrong recording.
+1. **Dynamic client context:** Fetches and caches the current published `clientVersion` and anonymous `visitorData` (`__Secure-YEC` cookie or `VISITOR_DATA`) from `https://music.youtube.com` for 24 hours (using `1.20261006.10.00` only as an offline fallback). Sends full desktop `WEB_REMIX` headers (`X-YouTube-Client-Name: 67`, `X-YouTube-Client-Version`, `X-Origin`, `X-Goog-Visitor-Id`) and standard consent cookie (`SOCS=CAISAiAD`).
+2. **Primary Songs-filter search with continuation:** Queries the verified Songs filter (`EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D`) first, with `EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D` as a controlled fallback. Validates shelf category (`Songs` only), deduplicates by video ID, preserves result order, and fetches a continuation page on demand when page 1 lacks a qualifying match.
+3. **Honest media classification & provenance:** Every candidate records its `media_class` and `source_provenance`:
+   - `official_art_track` — explicit `MUSIC_VIDEO_TYPE_ATV` from InnerTube.
+   - `ytm_catalogue_song` — returned by a validated dedicated Songs-filter search with missing `musicVideoType` (never falsely labeled as ATV; must still pass independent `same_song` checks).
+   - `official_music_video` — explicit `MUSIC_VIDEO_TYPE_OMV` or `MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC` (fallback only).
+   - `user_generated_video` — explicit `MUSIC_VIDEO_TYPE_UGC` (fallback only).
+   - `unknown` — unfiltered search or upload lacking explicit MVT (never assumed to be a catalogue song).
+4. **Clean-room `same_song` & `qualifiers_agree` verification:** Normalizes punctuation, whitespace, accents, and curly/trailing apostrophes; checks full-title recording variants (`live`, `acoustic`, `remix`, `cover`, `instrumental`, `karaoke`, `clean`, `explicit`, `slowed`, `sped up`, `nightcore`, `extended`, `demo`, `edit`, etc.) and bracketed qualifier parity (allowing harmless guest credits, `from ...`, remasters, and year tags); verifies primary artist and all credited target artists (preventing guest-only collisions); and applies asymmetric duration tolerance for edited music videos vs. studio tracks.
+5. **Explicit fallback policy:** If no verified `official_art_track` or validated `ytm_catalogue_song` matches, ordinary YouTube videos are **not** silently promoted unless **Allow YouTube video fallback** is explicitly enabled; otherwise items wait cleanly in **Needs Review** with `source_provenance` and `matching_basis` shown in Candidate Review.
+
+### Limitations
+
+- **Counterpart pairs (`paired_song`):** YouTube Music only includes direct `counterpart` links between music videos and songs for signed-in Premium accounts. IMD operates anonymously and uses dedicated Songs-filter matching instead.
+- **No bypasses:** Consent gates, CAPTCHAs, regional unavailability pages, and HTTP 401/403/429 responses are respected and never bypassed.
+- **Unfiltered searches:** Unfiltered HTML/yt-dlp fallback results without verified Songs-filter context always remain `unknown`.
 
 ## Strict Audio Artwork Eligibility (v4.2.0)
 

@@ -54,7 +54,9 @@ use crate::models::{
     SessionManifest, TagVerificationResult, TrackJob, TrackMetadata, TutorialState, UniversalJob,
 };
 use crate::naming::render_track_filename;
-use crate::notifications::{builtin_sound_data_uri, load_custom_sound_data_uri};
+use crate::notifications::{
+    builtin_sound_data_uri, load_custom_sound_data_uri, prepare_unique_notification,
+};
 use crate::paths::{
     clear_dir_contents, dir_size_bytes, get_app_data_dir, get_artwork_cache_dir, get_cache_dir,
     get_temp_downloads_dir, get_work_dir, open_containing_folder,
@@ -2242,7 +2244,7 @@ pub fn run() {
     let updater = AppUpdaterState::new(is_pubkey_configured(UPDATER_CONFIGURED_PUBKEY));
 
     let state = AppState {
-        db,
+        db: db.clone(),
         settings,
         deps,
         cookies,
@@ -2295,25 +2297,131 @@ pub fn run() {
             }));
 
             let h_dir = handle.clone();
+            let db_dir = db.clone();
             direct_dl.set_emitter(Arc::new(move |event, payload| {
                 let _ = h_dir.emit(event, &payload);
                 if event == "direct-job-updated" {
                     if let Ok(dj) = serde_json::from_value::<DirectDownloadJob>(payload) {
                         let _ = h_dir.emit("activity-updated", crate::activity::from_direct_job(&dj));
+                        let is_hls = dj.kind.eq_ignore_ascii_case("hls");
+                        let prov = if is_hls { "hls" } else { "direct" }.to_string();
+                        match dj.status {
+                            crate::models::DirectDownloadStatus::Completed => {
+                                if let Some(ev) = prepare_unique_notification(
+                                    &db_dir,
+                                    format!("direct:{}:completed", dj.id),
+                                    "universal",
+                                    if is_hls {
+                                        "HLS download completed"
+                                    } else {
+                                        "Direct download completed"
+                                    },
+                                    dj.filename.clone(),
+                                    None,
+                                    Some(prov),
+                                ) {
+                                    let _ = h_dir.emit("notify-event", &ev);
+                                }
+                            }
+                            crate::models::DirectDownloadStatus::Failed => {
+                                let err = dj.error_message.as_deref().unwrap_or("Unknown error");
+                                if let Some(ev) = prepare_unique_notification(
+                                    &db_dir,
+                                    format!("direct:{}:failed:{}", dj.id, dj.retries_used),
+                                    "failure",
+                                    if is_hls {
+                                        "HLS download failed"
+                                    } else {
+                                        "Direct download failed"
+                                    },
+                                    format!("{} — {}", dj.filename, err),
+                                    None,
+                                    Some(prov),
+                                ) {
+                                    let _ = h_dir.emit("notify-event", &ev);
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }));
 
             let h_uni = handle.clone();
+            let db_uni = db.clone();
             universal.set_emitter(Arc::new(move |event, payload| {
                 let _ = h_uni.emit(event, &payload);
                 if event == "universal-job-updated" {
                     if let Ok(uj) = serde_json::from_value::<UniversalJob>(payload) {
                         let _ = h_uni.emit("activity-updated", crate::activity::from_universal_job(&uj));
+                        let is_conv = uj.kind == crate::models::UniversalJobKind::LocalConvert;
+                        let prov = if is_conv {
+                            "conversion"
+                        } else if uj.kind == crate::models::UniversalJobKind::Hls {
+                            "hls"
+                        } else {
+                            "universal"
+                        }
+                        .to_string();
+                        match uj.status {
+                            crate::models::UniversalJobStatus::Completed => {
+                                let (kind, title, body) = if is_conv {
+                                    (
+                                        "conversion",
+                                        "Conversion completed",
+                                        format!(
+                                            "{} → {}",
+                                            uj.filename,
+                                            uj.target_format
+                                                .as_deref()
+                                                .unwrap_or("output")
+                                                .to_uppercase()
+                                        ),
+                                    )
+                                } else {
+                                    (
+                                        "universal",
+                                        "Universal download completed",
+                                        uj.filename.clone(),
+                                    )
+                                };
+                                if let Some(ev) = prepare_unique_notification(
+                                    &db_uni,
+                                    format!("universal:{}:completed", uj.id),
+                                    kind,
+                                    title,
+                                    body,
+                                    None,
+                                    Some(prov),
+                                ) {
+                                    let _ = h_uni.emit("notify-event", &ev);
+                                }
+                            }
+                            crate::models::UniversalJobStatus::Failed => {
+                                let err = uj.error_message.as_deref().unwrap_or("Unknown error");
+                                if let Some(ev) = prepare_unique_notification(
+                                    &db_uni,
+                                    format!("universal:{}:failed:{}", uj.id, uj.retries_used),
+                                    "failure",
+                                    if is_conv {
+                                        "Conversion failed"
+                                    } else {
+                                        "Universal download failed"
+                                    },
+                                    format!("{} — {}", uj.filename, err),
+                                    None,
+                                    Some(prov),
+                                ) {
+                                    let _ = h_uni.emit("notify-event", &ev);
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }));
             let h_soc = handle.clone();
+            let db_soc = db.clone();
             social.set_emitter(Arc::new(move |event, payload| {
                 let _ = h_soc.emit(event, &payload);
                 if event == "social-job-updated" {
@@ -2321,6 +2429,75 @@ pub fn run() {
                         serde_json::from_value::<crate::social::SocialDownloadJob>(payload)
                     {
                         let _ = h_soc.emit("activity-updated", crate::activity::from_social_job(&sj));
+                        match sj.status {
+                            crate::social::SocialJobStatus::Completed if sj.batch_id.is_none() => {
+                                if let Some(ev) = prepare_unique_notification(
+                                    &db_soc,
+                                    format!("social_job:{}:completed", sj.job_id),
+                                    "individual",
+                                    format!("{} download completed", sj.platform.display_name()),
+                                    sj.filename_hint.clone(),
+                                    Some(sj.session_id.clone()),
+                                    Some(sj.platform.as_str().to_string()),
+                                ) {
+                                    let _ = h_soc.emit("notify-event", &ev);
+                                }
+                            }
+                            crate::social::SocialJobStatus::Failed => {
+                                let err = sj.error_message.as_deref().unwrap_or("Unknown error");
+                                if let Some(ev) = prepare_unique_notification(
+                                    &db_soc,
+                                    format!("social_job:{}:failed:{}", sj.job_id, sj.retries_used),
+                                    "failure",
+                                    format!("{} download failed", sj.platform.display_name()),
+                                    format!("{} — {}", sj.filename_hint, err),
+                                    Some(sj.session_id.clone()),
+                                    Some(sj.platform.as_str().to_string()),
+                                ) {
+                                    let _ = h_soc.emit("notify-event", &ev);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if event == "social-batch-updated" {
+                    if let Ok(sb) =
+                        serde_json::from_value::<crate::social::SocialBatchRecord>(payload)
+                    {
+                        match sb.status {
+                            crate::social::SocialJobStatus::Completed => {
+                                if let Some(ev) = prepare_unique_notification(
+                                    &db_soc,
+                                    format!("social_batch:{}:completed", sb.batch_id),
+                                    "social_batch",
+                                    "Social media batch completed",
+                                    format!(
+                                        "{} ({} item(s))",
+                                        sb.package_name,
+                                        sb.child_job_ids.len()
+                                    ),
+                                    None,
+                                    Some("social".to_string()),
+                                ) {
+                                    let _ = h_soc.emit("notify-event", &ev);
+                                }
+                            }
+                            crate::social::SocialJobStatus::Failed => {
+                                let err = sb.error_message.as_deref().unwrap_or("Batch failed");
+                                if let Some(ev) = prepare_unique_notification(
+                                    &db_soc,
+                                    format!("social_batch:{}:failed", sb.batch_id),
+                                    "failure",
+                                    "Social media batch failed",
+                                    format!("{} — {}", sb.package_name, err),
+                                    None,
+                                    Some("social".to_string()),
+                                ) {
+                                    let _ = h_soc.emit("notify-event", &ev);
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }));

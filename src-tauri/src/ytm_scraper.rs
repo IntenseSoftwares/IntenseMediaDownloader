@@ -1,17 +1,23 @@
-//! Pure-Rust YouTube Music & Channel scraper + public InnerTube WEB_REMIX helpers.
-//! - Uses `music.youtube.com/youtubei/v1/search` with official **Songs** filter (`MUSIC_VIDEO_TYPE_ATV`)
-//!   to resolve genuine label/distributor Art Tracks instead of official music videos or random uploads.
-//! - Uses `music.youtube.com/youtubei/v1/next` to inspect true `musicVideoType` and extract
-//!   high-resolution square `yt3/lh3.googleusercontent.com` album artwork (`=w1200-h1200-l90-rj`).
-//! - Uses `music.youtube.com/youtubei/v1/browse` + HTML fallback (`initialData.push` AND `ytInitialData`)
-//!   for release/playlist metadata, square release artwork, and ordered track rows.
-//! - Respects consent/verification/rate-limit gates (never bypasses restrictions).
+//! Pure-Rust YouTube Music & Channel scraper + public InnerTube `WEB_REMIX` client.
+//!
+//! Clean-room design informed by public `WEB_REMIX` protocol behavior:
+//! - Dynamically retrieves and caches the current client version and anonymous `visitorData`
+//!   from `https://music.youtube.com` (24-hour TTL, fallback version only when unavailable).
+//! - Sends full desktop `WEB_REMIX` context and headers (`X-YouTube-Client-Name: 67`,
+//!   `X-YouTube-Client-Version`, `X-Origin`, `X-Goog-Visitor-Id`, `platform: "DESKTOP"`,
+//!   UTC offset, SSL flag, and anonymous `SOCS` consent cookie).
+//! - Queries `youtubei/v1/search` using the verified Songs filter first, validates shelf
+//!   category, parses all search and continuation response structures, deduplicates by video ID,
+//!   and preserves exact candidate provenance (`OfficialArtTrack` vs `YtmCatalogueSong` vs
+//!   `OfficialMusicVideo` vs `UserGeneratedVideo` vs `Unknown`).
+//! - Never bypasses CAPTCHAs, consent walls, authentication requirements, or regional blocks.
 
 use crate::artwork::{
     is_ordinary_video_thumbnail_url, is_square_aspect, upgrade_ytm_square_artwork_url,
 };
 use crate::constants::BROWSER_USER_AGENT;
-use crate::models::{DiscoveredPlaylist, MatchCandidate};
+use crate::models::{DiscoveredPlaylist, MatchCandidate, MusicMediaClass};
+use crate::paths::get_cache_dir;
 use crate::text::{normalize_whitespace, parse_duration_text, parse_year};
 use crate::url_parser::{
     as_music_playlist_url, as_music_track_url, as_youtube_playlist_url, is_valid_video_id,
@@ -19,15 +25,26 @@ use crate::url_parser::{
 use once_cell::sync::Lazy;
 use regex::Regex;
 use scraper::{Html, Selector};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::Mutex;
 
-/// Official YouTube Music InnerTube search filter params for **Songs** (official catalogue Art Tracks).
-const YTM_SONGS_FILTER_PARAMS: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D";
-const YTM_SONGS_FILTER_PARAMS_ALT: &str = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D";
-const YTM_INNERTUBE_CLIENT_VER: &str = "1.20261006.10.00";
+const YTM_ORIGIN: &str = "https://music.youtube.com";
+/// Verified YouTube Music InnerTube search filter params for **Songs**.
+pub const YTM_SONGS_FILTER_PARAMS: &str = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D";
+/// Controlled secondary Songs filter fallback.
+pub const YTM_SONGS_FILTER_PARAMS_ALT: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D";
+/// Fallback client version used ONLY when live homepage discovery is unavailable.
+pub const YTM_FALLBACK_CLIENT_VER: &str = "1.20261006.10.00";
 const YTM_CONSENT_COOKIE: &str = "SOCS=CAISAiAD";
+const YTM_CLIENT_CACHE_TTL_SECS: u64 = 24 * 3600;
+const YTM_PAGE_RETRY_BACKOFF_SECS: u64 = 30;
+const YTM_KEPT_VISITOR_RETRY_SECS: u64 = 10 * 60;
+const YTM_MAX_CONTINUATION_PAGES_CAP: usize = 4;
 
 static PUSH_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?s)initialData\.push\(\{\s*path:\s*'([^']+)'\s*,\s*params:\s*JSON\.parse\('(?:\\.|[^'\\])*'\)\s*,\s*data:\s*'((?:\\.|[^'\\])*)'\s*\}\)").unwrap()
@@ -41,8 +58,11 @@ static INITIAL_DATA_START_RE: Lazy<Regex> = Lazy::new(|| {
 static VIEWS_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)^\d[\d.,]*\s*[KMB]?\s*(?:views?|plays?|likes?)$").unwrap());
 static YEAR_ONLY_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(19\d{2}|20\d{2})$").unwrap());
+static JOINER_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^(?:,|&|\+|/|x|×|and|feat\.?|ft\.?|featuring)$").unwrap());
 
 const BLOCKED_MARKERS: &[&str] = &[
+    "google.com/sorry",
     "recaptcha",
     "hcaptcha",
     "cf-turnstile",
@@ -50,16 +70,224 @@ const BLOCKED_MARKERS: &[&str] = &[
     "unusual traffic from your computer",
     "our systems have detected unusual traffic",
 ];
+const REGION_STUB_MARKERS: &[&str] = &["available in your country", "available in your area"];
 const TYPE_TOKENS: &[&str] = &[
     "song", "video", "album", "single", "ep", "artist", "playlist", "podcast", "episode", "profile",
 ];
+const NON_SONG_SHELF_TITLES: &[&str] = &[
+    "videos",
+    "albums",
+    "singles",
+    "artists",
+    "playlists",
+    "community playlists",
+    "featured playlists",
+    "podcasts",
+    "episodes",
+    "profiles",
+];
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn unix_now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn local_utc_offset_minutes() -> i32 {
+    chrono::Local::now().offset().local_minus_utc() / 60
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct YtmClientCache {
+    pub client_version: String,
+    pub visitor_data: String,
+    pub fetched_at_unix: u64,
+}
+
+impl YtmClientCache {
+    pub fn effective_version(&self) -> &str {
+        let v = self.client_version.trim();
+        if v.is_empty() {
+            YTM_FALLBACK_CLIENT_VER
+        } else {
+            v
+        }
+    }
+}
+
+#[derive(Default)]
+struct ClientCacheState {
+    loaded: bool,
+    cached: Option<YtmClientCache>,
+    failed_at_unix: u64,
+    page_failed: bool,
+    region_unavailable: bool,
+}
+
+static SHARED_CLIENT_STATE: Lazy<Arc<Mutex<ClientCacheState>>> =
+    Lazy::new(|| Arc::new(Mutex::new(ClientCacheState::default())));
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum YtmApiError {
+    Unauthorized(u16),
+    Forbidden(String),
+    RateLimited,
+    ConsentOrChallenge(String),
+    RegionUnavailable,
+    InvalidJson(String),
+    UnexpectedStatus(u16, String),
+    BadRequest(String),
+    Network(String),
+}
+
+impl std::fmt::Display for YtmApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unauthorized(code) => {
+                write!(f, "YouTube Music declined request (HTTP {code}).")
+            }
+            Self::Forbidden(msg) if msg.is_empty() => {
+                write!(f, "YouTube Music refused request (HTTP 403).")
+            }
+            Self::Forbidden(msg) => {
+                write!(f, "YouTube Music refused request (HTTP 403: {msg}).")
+            }
+            Self::RateLimited => {
+                write!(f, "YouTube Music rate-limited the request (HTTP 429).")
+            }
+            Self::ConsentOrChallenge(msg) => write!(f, "{msg}"),
+            Self::RegionUnavailable => {
+                write!(f, "YouTube Music is not available in this region.")
+            }
+            Self::InvalidJson(msg) => write!(f, "Invalid YouTube Music JSON response: {msg}"),
+            Self::UnexpectedStatus(code, msg) if msg.is_empty() => {
+                write!(f, "YouTube Music returned HTTP {code}.")
+            }
+            Self::UnexpectedStatus(code, msg) => {
+                write!(f, "YouTube Music returned HTTP {code}: {msg}.")
+            }
+            Self::BadRequest(msg) => write!(f, "YouTube Music rejected request (HTTP 400: {msg})."),
+            Self::Network(msg) => write!(f, "YouTube Music request failed: {msg}"),
+        }
+    }
+}
+
+impl YtmApiError {
+    fn is_retryable(&self) -> bool {
+        match self {
+            Self::BadRequest(_) | Self::RateLimited => true,
+            Self::Forbidden(msg) => !msg.to_ascii_lowercase().contains("permission"),
+            Self::UnexpectedStatus(code, _) => matches!(*code, 502 | 503 | 504),
+            _ => false,
+        }
+    }
+
+    fn wants_fresh_context(&self) -> bool {
+        matches!(self, Self::BadRequest(_))
+    }
+}
 
 fn is_bot_gated(html: &str, final_url: &str) -> bool {
     if final_url.to_lowercase().contains("consent.youtube.com") {
         return true;
     }
-    let sample = &html[..html.len().min(10000)].to_lowercase();
+    let sample = &html[..html.len().min(12000)].to_lowercase();
     BLOCKED_MARKERS.iter().any(|m| sample.contains(m))
+}
+
+fn is_region_stub(html: &str) -> bool {
+    let low = html[..html.len().min(16000)].to_ascii_lowercase();
+    REGION_STUB_MARKERS.iter().any(|m| low.contains(m))
+}
+
+fn extract_quoted_field<'a>(src: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\":\"");
+    let start = src.find(&needle)? + needle.len();
+    let end = src[start..].find('"')?;
+    let val = &src[start..start + end];
+    (!val.is_empty()).then_some(val)
+}
+
+fn extract_response_visitor(data: &Value) -> Option<String> {
+    data.get("responseContext")
+        .and_then(|rc| rc.get("visitorData"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn parse_homepage_context(
+    html: &str,
+    final_url: &str,
+    cookie_visitor: Option<String>,
+) -> Result<YtmClientCache, YtmApiError> {
+    let is_consent_host = final_url.to_lowercase().contains("consent.");
+    if is_bot_gated(html, final_url) {
+        return Err(YtmApiError::ConsentOrChallenge(
+            "YouTube Music presented a consent/verification gate; refusing to bypass.".to_string(),
+        ));
+    }
+    if !html.contains("\"INNERTUBE_CONTEXT_GL\"") && html.len() < 100_000 {
+        if is_consent_host {
+            return Err(YtmApiError::ConsentOrChallenge(
+                "YouTube Music redirected to a cookie consent page.".to_string(),
+            ));
+        }
+        if is_region_stub(html) {
+            return Err(YtmApiError::RegionUnavailable);
+        }
+        return Err(YtmApiError::ConsentOrChallenge(
+            "YouTube Music returned an unexpected short page instead of the web client."
+                .to_string(),
+        ));
+    }
+    let version = extract_quoted_field(html, "INNERTUBE_CLIENT_VERSION")
+        .or_else(|| extract_quoted_field(html, "INNERTUBE_CONTEXT_CLIENT_VERSION"))
+        .unwrap_or(YTM_FALLBACK_CLIENT_VER)
+        .to_string();
+    let visitor_data = cookie_visitor
+        .filter(|s| !s.is_empty())
+        .or_else(|| extract_quoted_field(html, "VISITOR_DATA").map(str::to_string))
+        .unwrap_or_default();
+
+    Ok(YtmClientCache {
+        client_version: version,
+        visitor_data,
+        fetched_at_unix: unix_now_secs(),
+    })
+}
+
+fn load_client_cache(path: &Path) -> Option<YtmClientCache> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let parsed = serde_json::from_str::<YtmClientCache>(&raw).ok()?;
+    if parsed.client_version.trim().is_empty() && parsed.visitor_data.trim().is_empty() {
+        return None;
+    }
+    Some(parsed)
+}
+
+fn save_client_cache(path: &Path, cache: &YtmClientCache) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(cache) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            if std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::copy(&tmp, path);
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
 }
 
 /// Extract a balanced JSON object from `ytInitialData` using serde_json::Deserializer.
@@ -172,6 +400,7 @@ pub struct MusicTrackRow {
     pub artwork_url: Option<String>,
     pub duration_seconds: Option<f64>,
     pub video_type: String,
+    pub media_class: MusicMediaClass,
 }
 
 #[derive(Debug, Clone)]
@@ -179,11 +408,13 @@ pub struct MusicTrackInfo {
     pub video_id: String,
     pub title: String,
     pub artist: Option<String>,
+    pub artists: Vec<String>,
     pub album: Option<String>,
     pub release_year: Option<i32>,
     pub duration_seconds: Option<f64>,
     pub artwork_url: Option<String>,
     pub music_video_type: String,
+    pub media_class: MusicMediaClass,
 }
 
 impl MusicTrackInfo {
@@ -200,11 +431,41 @@ pub struct MusicPlaylistInfo {
     pub tracks: Vec<MusicTrackRow>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SearchPageResult {
+    pub candidates: Vec<MatchCandidate>,
+    pub continuation_token: Option<String>,
+    pub provenance: String,
+    pub pages_fetched: usize,
+}
+
+/// Classify a YouTube Music item from its explicit `musicVideoType` and search context.
+/// - `MUSIC_VIDEO_TYPE_ATV` -> `OfficialArtTrack`
+/// - `MUSIC_VIDEO_TYPE_OMV` / `MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC` -> `OfficialMusicVideo`
+/// - `MUSIC_VIDEO_TYPE_UGC` -> `UserGeneratedVideo`
+/// - Missing MVT inside a validated dedicated Songs-filter search (with title + artist) -> `YtmCatalogueSong`
+/// - Missing MVT anywhere else (unfiltered search, playlist, ordinary upload) -> `Unknown`
+pub fn classify_music_media(
+    mvt: &str,
+    in_songs_filter: bool,
+    has_required_song_meta: bool,
+) -> MusicMediaClass {
+    let up = mvt.trim().to_ascii_uppercase();
+    match up.as_str() {
+        "MUSIC_VIDEO_TYPE_ATV" => MusicMediaClass::OfficialArtTrack,
+        "MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC" => {
+            MusicMediaClass::OfficialMusicVideo
+        }
+        "MUSIC_VIDEO_TYPE_UGC" => MusicMediaClass::UserGeneratedVideo,
+        "" if in_songs_filter && has_required_song_meta => MusicMediaClass::YtmCatalogueSong,
+        _ => MusicMediaClass::Unknown,
+    }
+}
+
 /// Pick the best square avatar image from a `yt-dlp` channel JSON response.
 /// Strictly ignores wide channel banners (`fcrop64` / aspect > 1.35).
 pub fn extract_best_channel_avatar(info: &Value) -> Option<String> {
     let thumbs = info.get("thumbnails")?.as_array()?;
-    // 1. Explicit `avatar_uncropped` id from yt-dlp
     if let Some(av) = thumbs.iter().find(|t| {
         t.get("id")
             .and_then(|v| v.as_str())
@@ -216,7 +477,6 @@ pub fn extract_best_channel_avatar(info: &Value) -> Option<String> {
             }
         }
     }
-    // 2. Largest near-square thumbnail (never banner, never ordinary video thumbnail)
     thumbs
         .iter()
         .filter_map(|t| {
@@ -236,8 +496,7 @@ pub fn extract_best_channel_avatar(info: &Value) -> Option<String> {
 }
 
 /// Pick the best square release/playlist artwork from a `yt-dlp` playlist JSON response.
-/// Strictly rejects `i.ytimg.com` video thumbnails, `fcrop64` banners, and non-square frames
-/// so ordinary YouTube video thumbnails never become audio release artwork.
+/// Strictly rejects `i.ytimg.com` video thumbnails, `fcrop64` banners, and non-square frames.
 pub fn extract_best_release_artwork(info: &Value) -> Option<String> {
     if let Some(thumbs) = info.get("thumbnails").and_then(|t| t.as_array()) {
         let best_sq = thumbs
@@ -283,6 +542,9 @@ pub fn extract_best_release_artwork(info: &Value) -> Option<String> {
 #[derive(Clone)]
 pub struct YouTubeMusicScraper {
     client: reqwest::Client,
+    origin: String,
+    cache_path: PathBuf,
+    state: Arc<Mutex<ClientCacheState>>,
 }
 
 impl YouTubeMusicScraper {
@@ -292,105 +554,436 @@ impl YouTubeMusicScraper {
             .timeout(Duration::from_secs(timeout_secs.max(8)))
             .build()
             .unwrap_or_default();
-        Self { client }
+        Self {
+            client,
+            origin: YTM_ORIGIN.to_string(),
+            cache_path: get_cache_dir().join("ytm_client.json"),
+            state: SHARED_CLIENT_STATE.clone(),
+        }
     }
 
-    async fn post_innertube(&self, endpoint: &str, mut body: Value) -> Result<Value, String> {
-        if let Some(obj) = body.as_object_mut() {
+    /// Construct a scraper bound to a custom origin and isolated cache file (used by tests).
+    pub fn with_origin_and_cache(timeout_secs: u64, origin: String, cache_path: PathBuf) -> Self {
+        let client = reqwest::Client::builder()
+            .user_agent(BROWSER_USER_AGENT)
+            .timeout(Duration::from_secs(timeout_secs.max(4)))
+            .build()
+            .unwrap_or_default();
+        Self {
+            client,
+            origin: origin.trim_end_matches('/').to_string(),
+            cache_path,
+            state: Arc::new(Mutex::new(ClientCacheState::default())),
+        }
+    }
+
+    async fn read_homepage_context(&self) -> Result<YtmClientCache, YtmApiError> {
+        let resp = self
+            .client
+            .get(&self.origin)
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("Cookie", YTM_CONSENT_COOKIE)
+            .header("Accept-Language", "en")
+            .send()
+            .await
+            .map_err(|e| YtmApiError::Network(e.to_string()))?;
+
+        let status = resp.status().as_u16();
+        let final_url = resp.url().to_string();
+        if matches!(status, 401 | 403) {
+            return Err(YtmApiError::Unauthorized(status));
+        }
+        if status == 429 {
+            return Err(YtmApiError::RateLimited);
+        }
+        if status != 200 {
+            return Err(YtmApiError::UnexpectedStatus(status, String::new()));
+        }
+
+        let cookie_visitor = resp.headers().get_all("set-cookie").iter().find_map(|c| {
+            let v = c
+                .to_str()
+                .ok()?
+                .strip_prefix("__Secure-YEC=")?
+                .split(';')
+                .next()?;
+            (!v.is_empty()).then(|| v.to_string())
+        });
+        let html = resp
+            .text()
+            .await
+            .map_err(|e| YtmApiError::Network(e.to_string()))?;
+        parse_homepage_context(&html, &final_url, cookie_visitor)
+    }
+
+    /// Return cached client version & visitorData, refreshing from `music.youtube.com` when
+    /// missing, expired (>24h), or explicitly forced (`force_refresh = true`).
+    pub async fn get_client_context(&self, force_refresh: bool) -> Result<YtmClientCache, YtmApiError> {
+        let mut st = self.state.lock().await;
+        if !st.loaded {
+            st.cached = load_client_cache(&self.cache_path);
+            st.loaded = true;
+        }
+        let now = unix_now_secs();
+        let is_stale = st.cached.as_ref().is_none_or(|c| {
+            force_refresh
+                || now.saturating_sub(c.fetched_at_unix) >= YTM_CLIENT_CACHE_TTL_SECS
+                || c.visitor_data.trim().is_empty()
+        });
+        let in_backoff = !force_refresh
+            && st.failed_at_unix > 0
+            && now.saturating_sub(st.failed_at_unix) < YTM_PAGE_RETRY_BACKOFF_SECS;
+
+        if is_stale && !in_backoff {
+            match self.read_homepage_context().await {
+                Ok(fresh) => {
+                    save_client_cache(&self.cache_path, &fresh);
+                    st.cached = Some(fresh);
+                    st.page_failed = false;
+                    st.region_unavailable = false;
+                    st.failed_at_unix = 0;
+                }
+                Err(YtmApiError::RegionUnavailable) => {
+                    st.region_unavailable = true;
+                    st.page_failed = false;
+                    st.failed_at_unix = unix_now_secs();
+                    return Err(YtmApiError::RegionUnavailable);
+                }
+                Err(err) => {
+                    st.failed_at_unix = unix_now_secs();
+                    st.page_failed = matches!(err, YtmApiError::ConsentOrChallenge(_));
+                    if let Some(mut kept) = st.cached.take() {
+                        if !kept.visitor_data.is_empty() {
+                            // Keep existing visitor data and retry homepage in ~10 minutes.
+                            kept.fetched_at_unix = (unix_now_secs() + YTM_KEPT_VISITOR_RETRY_SECS)
+                                .saturating_sub(YTM_CLIENT_CACHE_TTL_SECS)
+                                .min(unix_now_secs());
+                            save_client_cache(&self.cache_path, &kept);
+                            st.cached = Some(kept);
+                        }
+                    }
+                }
+            }
+        }
+
+        if st.region_unavailable {
+            return Err(YtmApiError::RegionUnavailable);
+        }
+
+        Ok(st.cached.clone().unwrap_or_else(|| YtmClientCache {
+            client_version: YTM_FALLBACK_CLIENT_VER.to_string(),
+            visitor_data: String::new(),
+            fetched_at_unix: 0,
+        }))
+    }
+
+    async fn maybe_store_response_visitor(&self, data: &Value) {
+        let Some(visitor) = extract_response_visitor(data) else {
+            return;
+        };
+        let mut st = self.state.lock().await;
+        let needs_store = st
+            .cached
+            .as_ref()
+            .is_none_or(|c| c.visitor_data.trim().is_empty());
+        if !needs_store {
+            return;
+        }
+        let version = st
+            .cached
+            .as_ref()
+            .map(|c| c.effective_version().to_string())
+            .unwrap_or_else(|| YTM_FALLBACK_CLIENT_VER.to_string());
+        let now = unix_now_secs();
+        let entry = YtmClientCache {
+            client_version: version,
+            visitor_data: visitor,
+            fetched_at_unix: (now + YTM_KEPT_VISITOR_RETRY_SECS)
+                .saturating_sub(YTM_CLIENT_CACHE_TTL_SECS)
+                .min(now),
+        };
+        save_client_cache(&self.cache_path, &entry);
+        st.cached = Some(entry);
+    }
+
+    async fn post_innertube_once(
+        &self,
+        endpoint: &str,
+        body: &Value,
+        force_refresh: bool,
+    ) -> Result<Value, YtmApiError> {
+        let ctx_info = self.get_client_context(force_refresh).await?;
+        let client_ver = ctx_info.effective_version().to_string();
+        let visitor = ctx_info.visitor_data.trim().to_string();
+
+        let mut client_obj = json!({
+            "clientName": "WEB_REMIX",
+            "clientVersion": client_ver,
+            "platform": "DESKTOP",
+            "originalUrl": self.origin,
+            "hl": "en",
+            "gl": "US",
+            "utcOffsetMinutes": local_utc_offset_minutes(),
+        });
+        if !visitor.is_empty() {
+            if let Some(m) = client_obj.as_object_mut() {
+                m.insert("visitorData".to_string(), Value::String(visitor.clone()));
+            }
+        }
+
+        let mut payload = body.clone();
+        if let Some(obj) = payload.as_object_mut() {
             obj.insert(
                 "context".to_string(),
                 json!({
-                    "client": {
-                        "clientName": "WEB_REMIX",
-                        "clientVersion": YTM_INNERTUBE_CLIENT_VER,
-                        "hl": "en",
-                        "gl": "US"
-                    }
+                    "client": client_obj,
+                    "request": { "useSsl": true },
+                    "user": { "lockedSafetyMode": false },
                 }),
             );
         }
-        let url = format!("https://music.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false");
-        let resp = self
+
+        let url = format!("{}/youtubei/v1/{endpoint}?prettyPrint=false", self.origin);
+        let mut req = self
             .client
             .post(&url)
             .header("Content-Type", "application/json")
-            .header("Origin", "https://music.youtube.com")
-            .header("Referer", "https://music.youtube.com/")
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("Origin", &self.origin)
+            .header("X-Origin", &self.origin)
+            .header("Referer", format!("{}/", self.origin))
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", &client_ver)
             .header("Accept-Language", "en-US,en;q=0.9")
-            .header("Cookie", YTM_CONSENT_COOKIE)
-            .json(&body)
+            .header("Cookie", YTM_CONSENT_COOKIE);
+        if !visitor.is_empty() {
+            req = req.header("X-Goog-Visitor-Id", &visitor);
+        }
+
+        let resp = req
+            .json(&payload)
             .send()
             .await
-            .map_err(|e| format!("YouTube Music request failed: {e}"))?;
+            .map_err(|e| YtmApiError::Network(e.to_string()))?;
         let status = resp.status().as_u16();
-        if matches!(status, 401 | 403 | 429) {
-            return Err(format!(
-                "YouTube Music declined unauthenticated request (HTTP {status})."
-            ));
-        }
-        if status != 200 {
-            return Err(format!("YouTube Music returned HTTP {status}."));
-        }
-        resp.json::<Value>()
+        let text = resp
+            .text()
             .await
-            .map_err(|e| format!("Invalid YouTube Music JSON response: {e}"))
+            .map_err(|e| YtmApiError::Network(e.to_string()))?;
+
+        if !(200..300).contains(&status) {
+            let api_msg = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| {
+                    v.get("error")
+                        .and_then(|e| e.get("message"))
+                        .and_then(|m| m.as_str())
+                        .map(str::to_string)
+                })
+                .unwrap_or_default();
+            return Err(match status {
+                400 => YtmApiError::BadRequest(api_msg),
+                401 => YtmApiError::Unauthorized(status),
+                403 => YtmApiError::Forbidden(api_msg),
+                429 => YtmApiError::RateLimited,
+                _ => YtmApiError::UnexpectedStatus(status, api_msg),
+            });
+        }
+
+        let parsed: Value =
+            serde_json::from_str(&text).map_err(|e| YtmApiError::InvalidJson(e.to_string()))?;
+        self.maybe_store_response_visitor(&parsed).await;
+        Ok(parsed)
     }
 
-    /// Primary catalogue resolver: search YouTube Music **Songs** (`MUSIC_VIDEO_TYPE_ATV` filter).
-    /// Returns high-resolution square album artwork URLs (`=w1200-h1200-l90-rj`).
+    async fn post_innertube(&self, endpoint: &str, body: Value) -> Result<Value, String> {
+        let mut last_err = match self.post_innertube_once(endpoint, &body, false).await {
+            Ok(v) => return Ok(v),
+            Err(e) if e.is_retryable() => e,
+            Err(e) => return Err(e.to_string()),
+        };
+
+        // Cautious retry loop (at most 2 retries, refreshing client context once when stale or final retry).
+        for (idx, base_ms) in [450u64, 1400u64].into_iter().enumerate() {
+            let jitter = unix_now_millis() % 200;
+            tokio::time::sleep(Duration::from_millis(base_ms + jitter)).await;
+            let force_fresh = last_err.wants_fresh_context() || idx == 1;
+            match self.post_innertube_once(endpoint, &body, force_fresh).await {
+                Ok(v) => return Ok(v),
+                Err(e) if e.is_retryable() => last_err = e,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err(last_err.to_string())
+    }
+
+    /// Fetch the current cached or live client context snapshot (for diagnostics/tests).
+    pub async fn client_context_snapshot(&self) -> Result<YtmClientCache, String> {
+        self.get_client_context(false)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Primary catalogue resolver: search YouTube Music **Songs** using the verified Songs filter
+    /// first, with the alternative filter as a controlled fallback.
     pub async fn search_songs(
         &self,
         query: &str,
         limit: usize,
     ) -> Result<Vec<MatchCandidate>, String> {
+        let res = self.search_songs_with_pages(query, limit, 1).await?;
+        Ok(res.candidates)
+    }
+
+    /// Search YouTube Music **Songs** with continuation support up to `max_pages` (capped at 4).
+    /// Returns candidates deduplicated by video ID with exact filter/page provenance.
+    pub async fn search_songs_with_pages(
+        &self,
+        query: &str,
+        limit: usize,
+        max_pages: usize,
+    ) -> Result<SearchPageResult, String> {
         let clean = normalize_whitespace(query);
         if clean.is_empty() {
-            return Ok(Vec::new());
+            return Ok(SearchPageResult {
+                candidates: Vec::new(),
+                continuation_token: None,
+                provenance: "ytm_songs_filter".to_string(),
+                pages_fetched: 0,
+            });
         }
-        for params in [YTM_SONGS_FILTER_PARAMS, YTM_SONGS_FILTER_PARAMS_ALT] {
-            if let Ok(json) = self
+
+        let target_pages = max_pages.clamp(1, YTM_MAX_CONTINUATION_PAGES_CAP);
+        let mut last_err: Option<String> = None;
+
+        for (params, prov_name) in [
+            (YTM_SONGS_FILTER_PARAMS, "ytm_songs_filter"),
+            (YTM_SONGS_FILTER_PARAMS_ALT, "ytm_songs_filter_alt"),
+        ] {
+            let json = match self
                 .post_innertube(
                     "search",
                     json!({
                         "query": clean,
-                        "params": params
+                        "params": params,
                     }),
                 )
                 .await
             {
-                let parsed = parse_ytm_json_search(&json, limit);
-                if !parsed.is_empty() {
-                    return Ok(parsed);
+                Ok(v) => v,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+
+            let (mut candidates, mut cont_tok) =
+                parse_ytm_songs_page(&json, prov_name, 0, limit.max(20));
+            let mut seen: HashSet<String> = candidates
+                .iter()
+                .filter_map(|c| crate::url_parser::extract_video_id_from_url(&c.url))
+                .collect();
+            let mut pages_fetched = 1usize;
+
+            while pages_fetched < target_pages && candidates.len() < limit.max(1) {
+                let Some(tok) = cont_tok.take() else {
+                    break;
+                };
+                match self
+                    .search_songs_more(&tok, "ytm_songs_continuation", candidates.len(), limit)
+                    .await
+                {
+                    Ok(more) => {
+                        pages_fetched += 1;
+                        cont_tok = more.continuation_token;
+                        let before = candidates.len();
+                        for c in more.candidates {
+                            let id = crate::url_parser::extract_video_id_from_url(&c.url)
+                                .unwrap_or_else(|| c.url.clone());
+                            if seen.insert(id) {
+                                candidates.push(c);
+                            }
+                        }
+                        if candidates.len() == before {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
                 }
             }
+
+            if !candidates.is_empty() {
+                candidates.truncate(limit.max(1));
+                return Ok(SearchPageResult {
+                    candidates,
+                    continuation_token: cont_tok,
+                    provenance: prov_name.to_string(),
+                    pages_fetched,
+                });
+            }
         }
-        Ok(Vec::new())
+
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+        Ok(SearchPageResult {
+            candidates: Vec::new(),
+            continuation_token: None,
+            provenance: "ytm_songs_filter".to_string(),
+            pages_fetched: 1,
+        })
     }
 
-    /// General YouTube Music search combining InnerTube Songs search first, falling back to unfiltered
-    /// InnerTube search and public HTML `music.youtube.com/search?q=...`.
+    /// Fetch the next page of a validated Songs-filter search using a continuation token.
+    pub async fn search_songs_more(
+        &self,
+        continuation_token: &str,
+        provenance: &str,
+        rank_offset: usize,
+        limit: usize,
+    ) -> Result<SearchPageResult, String> {
+        let tok = continuation_token.trim();
+        if tok.is_empty() {
+            return Ok(SearchPageResult {
+                candidates: Vec::new(),
+                continuation_token: None,
+                provenance: provenance.to_string(),
+                pages_fetched: 0,
+            });
+        }
+        let json = self
+            .post_innertube("search", json!({ "continuation": tok }))
+            .await?;
+        let (candidates, next_token) =
+            parse_ytm_songs_page(&json, provenance, rank_offset, limit.max(20));
+        Ok(SearchPageResult {
+            candidates,
+            continuation_token: next_token,
+            provenance: provenance.to_string(),
+            pages_fetched: 1,
+        })
+    }
+
+    /// General YouTube Music search: tries dedicated Songs-filter search first.
+    /// Any fallback results from unfiltered public HTML search remain explicitly classified
+    /// (`Unknown` when MVT is missing) so they are never confused with verified catalogue songs.
     pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<MatchCandidate>, String> {
         let clean = normalize_whitespace(query);
         if clean.is_empty() {
             return Ok(Vec::new());
         }
-        if let Ok(mut songs) = self.search_songs(&clean, limit).await {
+        if let Ok(songs) = self.search_songs(&clean, limit).await {
             if !songs.is_empty() {
-                // Keep ATV entries prioritized at the top
-                songs.sort_by_key(|c| match c.music_video_type.as_deref() {
-                    Some("MUSIC_VIDEO_TYPE_ATV") => 0u8,
-                    Some("MUSIC_VIDEO_TYPE_OMV") => 1u8,
-                    _ => 2u8,
-                });
                 return Ok(songs);
             }
         }
-        // Fallback: public HTML search
+        // Controlled fallback: public HTML search (rows without explicit MVT stay `Unknown`).
         let resp = self
             .client
-            .get("https://music.youtube.com/search")
+            .get(format!("{}/search", self.origin))
             .query(&[("q", clean.as_str()), ("hl", "en")])
             .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Cookie", YTM_CONSENT_COOKIE)
             .send()
             .await
             .map_err(|e| format!("YouTube Music search failed: {e}"))?;
@@ -504,13 +1097,13 @@ impl YouTubeMusicScraper {
             }
         }
 
-        // HTML fallback (supports both `initialData.push({ path: '\/browse' })` and `ytInitialData`)
         let url = as_music_playlist_url(pid);
         let resp = self
             .client
             .get(&url)
             .header("Accept-Language", "en-US,en;q=0.9")
-            .header("Referer", "https://music.youtube.com/")
+            .header("Referer", format!("{}/", self.origin))
+            .header("Cookie", YTM_CONSENT_COOKIE)
             .send()
             .await
             .map_err(|e| format!("Failed to fetch YouTube Music playlist page: {e}"))?;
@@ -573,19 +1166,27 @@ pub fn parse_ytm_next_track_info(data: &Value, video_id: &str) -> Option<MusicTr
         .get("contents")?
         .as_array()?;
 
-    let renderer = contents
+    // Support both direct `playlistPanelVideoRenderer` and `playlistPanelVideoWrapperRenderer.primaryRenderer`.
+    let panels: Vec<&Value> = contents
         .iter()
-        .filter_map(|c| c.get("playlistPanelVideoRenderer"))
+        .filter_map(|c| {
+            c.get("playlistPanelVideoRenderer").or_else(|| {
+                c.get("playlistPanelVideoWrapperRenderer")
+                    .and_then(|w| w.get("primaryRenderer"))
+                    .and_then(|p| p.get("playlistPanelVideoRenderer"))
+            })
+        })
+        .collect();
+
+    let renderer = panels
+        .iter()
+        .copied()
         .find(|r| {
             r.get("videoId")
                 .and_then(|v| v.as_str())
                 .is_some_and(|id| id == video_id)
         })
-        .or_else(|| {
-            contents
-                .iter()
-                .find_map(|c| c.get("playlistPanelVideoRenderer"))
-        })?;
+        .or_else(|| panels.first().copied())?;
 
     let title = renderer
         .get("title")
@@ -598,16 +1199,40 @@ pub fn parse_ytm_next_track_info(data: &Value, video_id: &str) -> Option<MusicTr
         })
         .unwrap_or_default();
 
-    let byline = renderer
+    let byline_runs = renderer
         .get("longBylineText")
         .and_then(|t| t.get("runs"))
-        .and_then(|r| r.as_array())
+        .and_then(|r| r.as_array());
+    let byline = byline_runs
         .map(|arr| {
             arr.iter()
                 .filter_map(|i| i.get("text").and_then(|v| v.as_str()))
                 .collect::<String>()
         })
         .unwrap_or_default();
+
+    let linked_artists: Vec<String> = byline_runs
+        .map(|arr| {
+            arr.iter()
+                .filter(|run| {
+                    matches!(
+                        page_type_from_run(run),
+                        Some("MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL")
+                    )
+                })
+                .filter_map(|run| run.get("text").and_then(|v| v.as_str()))
+                .map(normalize_whitespace)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let linked_album = byline_runs.and_then(|arr| {
+        arr.iter()
+            .find(|run| page_type_from_run(run) == Some("MUSIC_PAGE_TYPE_ALBUM"))
+            .and_then(|run| run.get("text").and_then(|v| v.as_str()))
+            .map(normalize_whitespace)
+            .filter(|s| !s.is_empty())
+    });
 
     let mvt = renderer
         .get("navigationEndpoint")
@@ -629,6 +1254,20 @@ pub fn parse_ytm_next_track_info(data: &Value, video_id: &str) -> Option<MusicTr
         .and_then(parse_duration_text);
 
     let (artist_raw, album_raw, _dur, year, _item_type) = parse_meta_segments(&byline);
+    let artists = if !linked_artists.is_empty() {
+        linked_artists
+    } else if !artist_raw.is_empty() {
+        vec![artist_raw.clone()]
+    } else {
+        Vec::new()
+    };
+    let primary_artist = artists
+        .first()
+        .cloned()
+        .or_else(|| (!artist_raw.is_empty()).then_some(artist_raw));
+    let album = linked_album
+        .or_else(|| album_raw.filter(|a| !VIEWS_RE.is_match(a) && parse_year(Some(a)).is_none()));
+
     let artwork_url = pick_largest_thumb(renderer.get("thumbnail")).or_else(|| {
         renderer
             .get("thumbnail")
@@ -652,16 +1291,19 @@ pub fn parse_ytm_next_track_info(data: &Value, video_id: &str) -> Option<MusicTr
                     .map(|(_, u)| u)
             })
     });
+    let media_class = classify_music_media(&mvt, false, !title.is_empty() && primary_artist.is_some());
 
     Some(MusicTrackInfo {
         video_id: video_id.to_string(),
         title: normalize_whitespace(&title),
-        artist: (!artist_raw.is_empty()).then_some(artist_raw),
-        album: album_raw.filter(|a| !VIEWS_RE.is_match(a) && parse_year(Some(a)).is_none()),
+        artist: primary_artist,
+        artists,
+        album,
         release_year: year,
         duration_seconds,
         artwork_url,
         music_video_type: mvt,
+        media_class,
     })
 }
 
@@ -772,7 +1414,7 @@ pub fn collect_ordered_playlists(data: &Value) -> Vec<DiscoveredPlaylist> {
 }
 
 /// Extract ALL track rows from a YouTube Music playlist page in order.
-/// Keeps OMV/UGC rows so our pipeline can inspect and upgrade them to official ATV Art Tracks!
+/// Keeps OMV/UGC rows so our pipeline can inspect and upgrade them to official catalogue songs.
 pub fn extract_music_track_rows(data: &Value) -> Vec<MusicTrackRow> {
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
@@ -786,6 +1428,8 @@ pub fn extract_music_track_rows(data: &Value) -> Vec<MusicTrackRow> {
                             let meta_col = column_text(renderer, 1);
                             let (artist, album, dur, _year, _item_type) =
                                 parse_meta_segments(&meta_col);
+                            let mvt = music_video_type_from_renderer(renderer);
+                            let media_class = classify_music_media(&mvt, false, false);
                             rows.push(MusicTrackRow {
                                 id: vid,
                                 title: column_text(renderer, 0),
@@ -793,7 +1437,8 @@ pub fn extract_music_track_rows(data: &Value) -> Vec<MusicTrackRow> {
                                 album,
                                 artwork_url: pick_largest_thumb(renderer.get("thumbnail")),
                                 duration_seconds: dur,
-                                video_type: music_video_type_from_renderer(renderer),
+                                video_type: mvt,
+                                media_class,
                             });
                         }
                     }
@@ -874,60 +1519,248 @@ fn music_track_id_from_renderer(renderer: &Value) -> Option<String> {
     None
 }
 
+fn watch_mvt_under(node: &Value) -> Option<String> {
+    match node {
+        Value::Object(map) => {
+            if let Some(s) = map
+                .get("musicVideoType")
+                .or_else(|| map.get("videoType"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                return Some(s.to_string());
+            }
+            for child in map.values() {
+                if let Some(found) = watch_mvt_under(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(watch_mvt_under),
+        _ => None,
+    }
+}
+
+/// Extract `musicVideoType` strictly from the item's OWN playable regions
+/// (direct renderer field, `overlay`, `flexColumns[0]`, `navigationEndpoint`, `onTap`)
+/// rather than walking arbitrary menu/sub-item metadata.
 fn music_video_type_from_renderer(renderer: &Value) -> String {
     if let Some(s) = renderer
         .get("musicVideoType")
         .or_else(|| renderer.get("videoType"))
         .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
     {
         return s.to_string();
     }
-    if let Some(s) = renderer
-        .get("overlay")
-        .and_then(|o| o.get("musicItemThumbnailOverlayRenderer"))
-        .and_then(|r| r.get("content"))
-        .and_then(|c| c.get("musicPlayButtonRenderer"))
-        .and_then(|b| b.get("playNavigationEndpoint"))
-        .and_then(|n| n.get("watchEndpoint"))
-        .and_then(|w| w.get("watchEndpointMusicSupportedConfigs"))
-        .and_then(|c| c.get("watchEndpointMusicConfig"))
-        .and_then(|c| c.get("musicVideoType"))
-        .and_then(|v| v.as_str())
-    {
-        return s.to_string();
-    }
-    if let Some(s) = renderer
-        .get("navigationEndpoint")
-        .and_then(|n| n.get("watchEndpoint"))
-        .and_then(|w| w.get("watchEndpointMusicSupportedConfigs"))
-        .and_then(|c| c.get("watchEndpointMusicConfig"))
-        .and_then(|c| c.get("musicVideoType"))
-        .and_then(|v| v.as_str())
-    {
-        return s.to_string();
-    }
-    let mut stack = vec![renderer];
-    while let Some(cur) = stack.pop() {
-        match cur {
-            Value::Object(map) => {
-                for (k, v) in map {
-                    if (k == "musicVideoType" || k == "videoType") && v.is_string() {
-                        return v.as_str().unwrap_or("").to_string();
-                    }
-                    if v.is_object() || v.is_array() {
-                        stack.push(v);
-                    }
-                }
-            }
-            Value::Array(arr) => {
-                for item in arr {
-                    stack.push(item);
-                }
-            }
-            _ => {}
+    let parts = [
+        renderer.get("overlay"),
+        renderer
+            .get("flexColumns")
+            .and_then(|c| c.as_array())
+            .and_then(|a| a.first()),
+        renderer.get("navigationEndpoint"),
+        renderer.get("onTap"),
+    ];
+    for part in parts.into_iter().flatten() {
+        if let Some(found) = watch_mvt_under(part) {
+            return found;
         }
     }
     String::new()
+}
+
+fn page_type_from_run(run: &Value) -> Option<&str> {
+    run.get("navigationEndpoint")
+        .and_then(|n| n.get("browseEndpoint"))
+        .and_then(|b| b.get("browseEndpointContextSupportedConfigs"))
+        .and_then(|c| c.get("browseEndpointContextMusicConfig"))
+        .and_then(|c| c.get("pageType"))
+        .and_then(|v| v.as_str())
+}
+
+fn shelf_continuation_token(shelf: &Value) -> Option<String> {
+    shelf
+        .get("continuations")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| {
+            arr.iter().find_map(|entry| {
+                entry
+                    .get("nextContinuationData")
+                    .and_then(|d| d.get("continuation"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+            })
+        })
+}
+
+fn trailing_item_continuation_token(items: &[Value]) -> Option<String> {
+    items.iter().rev().find_map(|item| {
+        item.get("continuationItemRenderer")
+            .and_then(|r| r.get("continuationEndpoint"))
+            .and_then(|e| e.get("continuationCommand"))
+            .and_then(|c| c.get("token"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+    })
+}
+
+fn is_songs_shelf_title(title: &str) -> bool {
+    let low = title.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return true;
+    }
+    if NON_SONG_SHELF_TITLES.iter().any(|t| *t == low) {
+        return false;
+    }
+    low.contains("song")
+}
+
+/// Extract raw search rows + optional next-page continuation token across all InnerTube
+/// search and continuation layouts.
+pub fn extract_search_page_rows(payload: &Value, songs_filter_only: bool) -> (Vec<Value>, Option<String>) {
+    let mut rows = Vec::new();
+    let mut token: Option<String> = None;
+
+    // 1. Primary search response: `contents.tabbedSearchResultsRenderer.tabs[]`
+    if let Some(tabs) = payload
+        .get("contents")
+        .and_then(|c| c.get("tabbedSearchResultsRenderer"))
+        .and_then(|r| r.get("tabs"))
+        .and_then(|t| t.as_array())
+    {
+        let chosen = tabs
+            .iter()
+            .filter_map(|t| t.get("tabRenderer"))
+            .find(|tr| tr.get("selected").and_then(|v| v.as_bool()) == Some(true))
+            .or_else(|| tabs.first().and_then(|t| t.get("tabRenderer")));
+
+        if let Some(sections) = chosen
+            .and_then(|tr| tr.get("content"))
+            .and_then(|c| c.get("sectionListRenderer"))
+            .and_then(|s| s.get("contents"))
+            .and_then(|a| a.as_array())
+        {
+            for sec in sections {
+                if !songs_filter_only {
+                    if sec.get("musicCardShelfRenderer").is_some() {
+                        rows.push(sec.clone());
+                    }
+                }
+                if let Some(shelf) = sec.get("musicShelfRenderer") {
+                    let shelf_title = shelf
+                        .get("title")
+                        .and_then(|t| t.get("runs"))
+                        .and_then(|r| r.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|i| i.get("text").and_then(|v| v.as_str()))
+                                .collect::<String>()
+                        })
+                        .unwrap_or_default();
+                    if songs_filter_only && !is_songs_shelf_title(&shelf_title) {
+                        continue;
+                    }
+                    if let Some(items) = shelf.get("contents").and_then(|c| c.as_array()) {
+                        rows.extend(items.iter().cloned());
+                        token = token
+                            .or_else(|| shelf_continuation_token(shelf))
+                            .or_else(|| trailing_item_continuation_token(items));
+                    }
+                }
+                if !songs_filter_only {
+                    if let Some(items) = sec
+                        .get("itemSectionRenderer")
+                        .and_then(|i| i.get("contents"))
+                        .and_then(|c| c.as_array())
+                    {
+                        rows.extend(items.iter().cloned());
+                    }
+                }
+            }
+            return (rows, token);
+        }
+    }
+
+    // 2. Appended continuation items (`onResponseReceivedActions`)
+    if let Some(appended) = payload
+        .get("onResponseReceivedActions")
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.first())
+        .and_then(|x| x.get("appendContinuationItemsAction"))
+        .and_then(|x| x.get("continuationItems"))
+        .and_then(|x| x.as_array())
+    {
+        rows.extend(appended.iter().cloned());
+        return (rows, trailing_item_continuation_token(appended));
+    }
+
+    // 3. Direct shelf continuation (`continuationContents.musicShelfContinuation`)
+    if let Some(shelf) = payload
+        .get("continuationContents")
+        .and_then(|c| c.get("musicShelfContinuation"))
+    {
+        if let Some(items) = shelf.get("contents").and_then(|c| c.as_array()) {
+            rows.extend(items.iter().cloned());
+            token = shelf_continuation_token(shelf)
+                .or_else(|| trailing_item_continuation_token(items));
+        }
+        return (rows, token);
+    }
+
+    // 4. Whole-section continuation (`continuationContents.sectionListContinuation`)
+    if let Some(sec) = payload
+        .get("continuationContents")
+        .and_then(|c| c.get("sectionListContinuation"))
+    {
+        if let Some(contents) = sec.get("contents").and_then(|c| c.as_array()) {
+            for s in contents {
+                if let Some(shelf) = s.get("musicShelfRenderer") {
+                    if let Some(items) = shelf.get("contents").and_then(|c| c.as_array()) {
+                        rows.extend(items.iter().cloned());
+                        token = token
+                            .or_else(|| shelf_continuation_token(shelf))
+                            .or_else(|| trailing_item_continuation_token(items));
+                    }
+                }
+            }
+        }
+        return (rows, token.or_else(|| shelf_continuation_token(sec)));
+    }
+
+    (rows, None)
+}
+
+/// Parse a dedicated YouTube Music Songs-filter response (or its continuation page).
+/// Preserves exact search-result ordering, deduplicates by video ID, validates Songs category,
+/// and assigns `YtmCatalogueSong` ONLY when MVT is missing inside this Songs-filter context.
+pub fn parse_ytm_songs_page(
+    payload: &Value,
+    provenance: &str,
+    rank_offset: usize,
+    limit: usize,
+) -> (Vec<MatchCandidate>, Option<String>) {
+    let (rows, token) = extract_search_page_rows(payload, true);
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for row in rows {
+        if let Some(item) = row.get("musicResponsiveListItemRenderer") {
+            if let Some((id, mut cand)) = parse_responsive_item_with_context(item, true, provenance) {
+                if seen.insert(id) {
+                    cand.search_rank = Some(rank_offset + out.len());
+                    out.push(cand);
+                    if out.len() >= limit.max(1) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    (out, token)
 }
 
 pub fn parse_ytm_search_html(html: &str, limit: usize) -> Vec<MatchCandidate> {
@@ -937,45 +1770,80 @@ pub fn parse_ytm_search_html(html: &str, limit: usize) -> Vec<MatchCandidate> {
     parse_ytm_json_search(&payload, limit)
 }
 
+/// General (unfiltered) YouTube Music JSON search parser.
+/// Preserves result ordering; rows lacking explicit `musicVideoType` remain `Unknown`.
 pub fn parse_ytm_json_search(payload: &Value, limit: usize) -> Vec<MatchCandidate> {
-    let mut raw: Vec<(u8, MatchCandidate)> = Vec::new();
+    let (rows, _) = extract_search_page_rows(payload, false);
+    let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    fn walk(node: &Value, raw: &mut Vec<(u8, MatchCandidate)>, seen: &mut HashSet<String>) {
+    if !rows.is_empty() {
+        for row in rows {
+            if let Some(card) = row.get("musicCardShelfRenderer") {
+                if let Some((id, mut cand)) = parse_top_card(card, "ytm_unfiltered_search") {
+                    if seen.insert(id) {
+                        cand.search_rank = Some(out.len());
+                        out.push(cand);
+                    }
+                }
+            }
+            if let Some(item) = row.get("musicResponsiveListItemRenderer") {
+                if let Some((id, mut cand)) =
+                    parse_responsive_item_with_context(item, false, "ytm_unfiltered_search")
+                {
+                    if seen.insert(id) {
+                        cand.search_rank = Some(out.len());
+                        out.push(cand);
+                    }
+                }
+            }
+            if out.len() >= limit.max(1) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    // Fallback walk for stripped test fixtures that omit `tabbedSearchResultsRenderer`.
+    fn walk(node: &Value, out: &mut Vec<MatchCandidate>, seen: &mut HashSet<String>) {
         match node {
             Value::Object(map) => {
                 if let Some(card) = map.get("musicCardShelfRenderer") {
-                    if let Some((id, prio, cand)) = parse_top_card(card) {
+                    if let Some((id, mut cand)) = parse_top_card(card, "ytm_unfiltered_search") {
                         if seen.insert(id) {
-                            raw.push((prio, cand));
+                            cand.search_rank = Some(out.len());
+                            out.push(cand);
                         }
                     }
                 }
                 if let Some(item) = map.get("musicResponsiveListItemRenderer") {
-                    if let Some((id, prio, cand)) = parse_responsive_item(item) {
+                    if let Some((id, mut cand)) =
+                        parse_responsive_item_with_context(item, false, "ytm_unfiltered_search")
+                    {
                         if seen.insert(id) {
-                            raw.push((prio, cand));
+                            cand.search_rank = Some(out.len());
+                            out.push(cand);
                         }
                     }
                 }
                 for val in map.values() {
-                    walk(val, raw, seen);
+                    walk(val, out, seen);
                 }
             }
             Value::Array(arr) => {
                 for val in arr {
-                    walk(val, raw, seen);
+                    walk(val, out, seen);
                 }
             }
             _ => {}
         }
     }
-    walk(payload, &mut raw, &mut seen);
-    raw.sort_by_key(|(p, _)| *p);
-    raw.into_iter().take(limit.max(1)).map(|(_, c)| c).collect()
+    walk(payload, &mut out, &mut seen);
+    out.truncate(limit.max(1));
+    out
 }
 
-fn parse_top_card(card: &Value) -> Option<(String, u8, MatchCandidate)> {
+fn parse_top_card(card: &Value, provenance: &str) -> Option<(String, MatchCandidate)> {
     let title_runs = card.get("title")?.get("runs")?.as_array()?;
     let title = normalize_whitespace(
         &title_runs
@@ -993,52 +1861,65 @@ fn parse_top_card(card: &Value) -> Option<(String, u8, MatchCandidate)> {
             .and_then(|w| w.get("videoId"))
             .and_then(|v| v.as_str())
             .map(str::to_string);
-        mvt = we
-            .and_then(|w| w.get("watchEndpointMusicSupportedConfigs"))
-            .and_then(|c| c.get("watchEndpointMusicConfig"))
-            .and_then(|c| c.get("musicVideoType"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        if mvt.is_empty() {
+            mvt = we
+                .and_then(|w| w.get("watchEndpointMusicSupportedConfigs"))
+                .and_then(|c| c.get("watchEndpointMusicConfig"))
+                .and_then(|c| c.get("musicVideoType"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+        }
     }
-    let video_id = vid?;
-    let sub_text = card
+    let video_id = vid.filter(|id| is_valid_video_id(id))?;
+    let sub_runs = card
         .get("subtitle")
         .and_then(|s| s.get("runs"))
-        .and_then(|r| r.as_array())
+        .and_then(|r| r.as_array());
+    let sub_text = sub_runs
         .map(|arr| {
             arr.iter()
                 .filter_map(|r| r.get("text").and_then(|v| v.as_str()))
                 .collect::<String>()
         })
         .unwrap_or_default();
-    let (artist, album, duration, year, item_type) = parse_meta_segments(&sub_text);
-    if mvt.is_empty() && item_type == "song" {
-        mvt = "MUSIC_VIDEO_TYPE_ATV".to_string();
-    }
-    let (uploader, prio) = classify_video_type(&mvt, &item_type, &artist);
+    let (artist, album, duration, year, _item_type) = parse_meta_segments(&sub_text);
+    let media_class = classify_music_media(&mvt, false, !title.is_empty() && !artist.is_empty());
+    let (uploader, is_fallback, provider) = metadata_for_media_class(media_class, &artist);
+    let artists = if artist.is_empty() {
+        Vec::new()
+    } else {
+        vec![artist.clone()]
+    };
+
     Some((
         video_id.clone(),
-        prio,
         MatchCandidate {
             url: as_music_track_url(&video_id),
             title,
             artist: (!artist.is_empty()).then_some(artist),
+            artists,
             uploader: uploader.clone(),
             channel: uploader,
             album,
             duration_seconds: duration,
             release_year: year,
-            provider: "ytmusic_catalogue".to_string(),
+            provider: provider.to_string(),
             thumbnail_url: pick_largest_thumb(card.get("thumbnail")),
             music_video_type: (!mvt.is_empty()).then_some(mvt),
-            is_fallback_source: prio > 0,
+            media_class,
+            source_provenance: provenance.to_string(),
+            is_fallback_source: is_fallback,
             ..Default::default()
         },
     ))
 }
 
-fn parse_responsive_item(item: &Value) -> Option<(String, u8, MatchCandidate)> {
+fn parse_responsive_item_with_context(
+    item: &Value,
+    in_songs_filter: bool,
+    provenance: &str,
+) -> Option<(String, MatchCandidate)> {
     let mut vid = item
         .get("playlistItemData")
         .and_then(|d| d.get("videoId"))
@@ -1057,13 +1938,6 @@ fn parse_responsive_item(item: &Value) -> Option<(String, u8, MatchCandidate)> {
             .and_then(|v| v.as_str())
             .map(str::to_string);
     }
-    let mut mvt = overlay_we
-        .and_then(|w| w.get("watchEndpointMusicSupportedConfigs"))
-        .and_then(|c| c.get("watchEndpointMusicConfig"))
-        .and_then(|c| c.get("musicVideoType"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
 
     let flex = item.get("flexColumns")?.as_array()?;
     let title_runs = flex
@@ -1081,20 +1955,78 @@ fn parse_responsive_item(item: &Value) -> Option<(String, u8, MatchCandidate)> {
     if title.is_empty() {
         return None;
     }
-    let (rvid, rmvt) = extract_watch_info(title_runs);
-    let video_id = vid.or(rvid)?;
-    if mvt.is_empty() {
-        mvt = rmvt;
-    }
+    let (rvid, _) = extract_watch_info(title_runs);
+    let video_id = vid.or(rvid).filter(|id| is_valid_video_id(id))?;
+    let mvt = music_video_type_from_renderer(item);
 
+    // Structured artist / album / duration parsing from flex + fixed columns.
+    let mut parsed_artists: Vec<String> = Vec::new();
+    let mut parsed_album: Option<String> = None;
+    let mut parsed_duration: Option<f64> = None;
     let mut meta_parts = Vec::new();
-    for fc in flex.iter().skip(1) {
+
+    for (col_idx, fc) in flex.iter().enumerate().skip(1) {
         if let Some(runs) = fc
             .get("musicResponsiveListItemFlexColumnRenderer")
             .and_then(|r| r.get("text"))
             .and_then(|t| t.get("runs"))
             .and_then(|a| a.as_array())
         {
+            let mut in_artist_zone = col_idx == 1;
+            for (ri, run) in runs.iter().enumerate() {
+                let raw_text = run.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let trimmed = normalize_whitespace(raw_text);
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let pt = page_type_from_run(run);
+                if in_artist_zone {
+                    if trimmed == "•" {
+                        in_artist_zone = false;
+                        continue;
+                    }
+                    if ri == 0 && TYPE_TOKENS.contains(&trimmed.to_ascii_lowercase().as_str()) {
+                        continue;
+                    }
+                    if JOINER_RE.is_match(&trimmed) {
+                        continue;
+                    }
+                    if pt.is_none_or(|k| {
+                        k == "MUSIC_PAGE_TYPE_ARTIST" || k == "MUSIC_PAGE_TYPE_USER_CHANNEL"
+                    }) && !VIEWS_RE.is_match(&trimmed)
+                        && !(trimmed.contains(':') && parse_duration_text(&trimmed).is_some())
+                        && !YEAR_ONLY_RE.is_match(&trimmed)
+                    {
+                        if !parsed_artists
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(&trimmed))
+                        {
+                            parsed_artists.push(trimmed.clone());
+                        }
+                        continue;
+                    }
+                }
+                match pt {
+                    Some("MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL") => {
+                        if !parsed_artists
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(&trimmed))
+                        {
+                            parsed_artists.push(trimmed);
+                        }
+                    }
+                    Some("MUSIC_PAGE_TYPE_ALBUM") if parsed_album.is_none() => {
+                        parsed_album = Some(trimmed);
+                    }
+                    _ if parsed_duration.is_none() && trimmed.contains(':') => {
+                        if let Some(d) = parse_duration_text(&trimmed) {
+                            parsed_duration = Some(d);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
             let txt = normalize_whitespace(
                 &runs
                     .iter()
@@ -1120,38 +2052,106 @@ fn parse_responsive_item(item: &Value) -> Option<(String, u8, MatchCandidate)> {
                         .filter_map(|r| r.get("text").and_then(|v| v.as_str()))
                         .collect::<String>(),
                 );
+                if parsed_duration.is_none() && txt.contains(':') {
+                    parsed_duration = parse_duration_text(&txt);
+                }
                 if !txt.is_empty() {
                     meta_parts.push(txt);
                 }
             }
         }
     }
-    let (artist, album, duration, year, item_type) = parse_meta_segments(&meta_parts.join(" • "));
-    let (uploader, prio) = classify_video_type(&mvt, &item_type, &artist);
+
+    let (seg_artist, seg_album, seg_duration, year, _item_type) =
+        parse_meta_segments(&meta_parts.join(" • "));
+    if parsed_artists.is_empty() && !seg_artist.is_empty() {
+        parsed_artists.push(seg_artist.clone());
+    }
+    let artist_display = if !parsed_artists.is_empty() {
+        parsed_artists.join(", ")
+    } else {
+        seg_artist
+    };
+    let album = parsed_album.or(seg_album);
+    let duration = parsed_duration.or(seg_duration);
+    let has_required_song_meta = !title.is_empty() && !parsed_artists.is_empty();
+    let media_class = classify_music_media(&mvt, in_songs_filter, has_required_song_meta);
+    let (uploader, is_fallback, provider) = metadata_for_media_class(media_class, &artist_display);
 
     Some((
         video_id.clone(),
-        prio,
         MatchCandidate {
             url: as_music_track_url(&video_id),
             title,
-            artist: (!artist.is_empty()).then_some(artist),
+            artist: (!artist_display.is_empty()).then_some(artist_display),
+            artists: parsed_artists,
             uploader: uploader.clone(),
             channel: uploader,
             album,
             duration_seconds: duration,
             release_year: year,
-            provider: if prio == 0 {
-                "ytmusic_catalogue".to_string()
-            } else {
-                "ytmusic_crawl".to_string()
-            },
+            provider: provider.to_string(),
             thumbnail_url: pick_largest_thumb(item.get("thumbnail")),
             music_video_type: (!mvt.is_empty()).then_some(mvt),
-            is_fallback_source: prio > 0,
+            media_class,
+            source_provenance: provenance.to_string(),
+            is_fallback_source: is_fallback,
             ..Default::default()
         },
     ))
+}
+
+fn metadata_for_media_class(
+    class: MusicMediaClass,
+    artist: &str,
+) -> (String, bool, &'static str) {
+    match class {
+        MusicMediaClass::OfficialArtTrack => (
+            if artist.is_empty() {
+                "YouTube Music Art Track".to_string()
+            } else {
+                format!("{artist} - Topic")
+            },
+            false,
+            "ytmusic_catalogue",
+        ),
+        MusicMediaClass::YtmCatalogueSong => (
+            if artist.is_empty() {
+                "YouTube Music Song".to_string()
+            } else {
+                artist.to_string()
+            },
+            false,
+            "ytmusic_catalogue",
+        ),
+        MusicMediaClass::OfficialMusicVideo => (
+            if artist.is_empty() {
+                "Official Video".to_string()
+            } else {
+                format!("{artist} (Official Video)")
+            },
+            true,
+            "ytmusic_video",
+        ),
+        MusicMediaClass::UserGeneratedVideo => (
+            if artist.is_empty() {
+                "User Upload".to_string()
+            } else {
+                format!("{artist} (Upload)")
+            },
+            true,
+            "ytmusic_ugc",
+        ),
+        MusicMediaClass::Unknown => (
+            if artist.is_empty() {
+                "YouTube Music".to_string()
+            } else {
+                artist.to_string()
+            },
+            true,
+            "ytmusic_crawl",
+        ),
+    }
 }
 
 fn extract_watch_info(runs: &[Value]) -> (Option<String>, String) {
@@ -1212,34 +2212,6 @@ pub fn parse_meta_segments(
     let artist = remaining.first().cloned().unwrap_or_default();
     let album = remaining.get(1).cloned();
     (artist, album, duration, year, item_type)
-}
-
-fn classify_video_type(mvt: &str, item_type: &str, artist: &str) -> (String, u8) {
-    let up = mvt.to_uppercase();
-    if up == "MUSIC_VIDEO_TYPE_ATV" || item_type == "song" {
-        let lbl = if artist.is_empty() {
-            "YouTube Music Song".into()
-        } else {
-            format!("{artist} - Topic")
-        };
-        return (lbl, 0);
-    }
-    if up == "MUSIC_VIDEO_TYPE_OMV" {
-        let lbl = if artist.is_empty() {
-            "Official Video".into()
-        } else {
-            format!("{artist} (Official Video)")
-        };
-        return (lbl, 1);
-    }
-    (
-        if artist.is_empty() {
-            "YouTube Music".into()
-        } else {
-            artist.to_string()
-        },
-        2,
-    )
 }
 
 fn pick_largest_thumb(node: Option<&Value>) -> Option<String> {
@@ -1315,7 +2287,272 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "abcDEF12345");
         assert_eq!(rows[0].video_type, "MUSIC_VIDEO_TYPE_OMV");
+        assert_eq!(rows[0].media_class, MusicMediaClass::OfficialMusicVideo);
         assert_eq!(rows[1].id, "xyz78901234");
+        assert_eq!(rows[1].media_class, MusicMediaClass::Unknown);
+    }
+
+    #[test]
+    fn distinguishes_missing_mvt_songs_filter_vs_unfiltered_and_videos() {
+        assert_eq!(
+            classify_music_media("MUSIC_VIDEO_TYPE_ATV", false, true),
+            MusicMediaClass::OfficialArtTrack
+        );
+        assert_eq!(
+            classify_music_media("MUSIC_VIDEO_TYPE_OMV", true, true),
+            MusicMediaClass::OfficialMusicVideo
+        );
+        assert_eq!(
+            classify_music_media("MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC", true, true),
+            MusicMediaClass::OfficialMusicVideo
+        );
+        assert_eq!(
+            classify_music_media("MUSIC_VIDEO_TYPE_UGC", true, true),
+            MusicMediaClass::UserGeneratedVideo
+        );
+        assert_eq!(
+            classify_music_media("", true, true),
+            MusicMediaClass::YtmCatalogueSong
+        );
+        assert_eq!(
+            classify_music_media("", false, true),
+            MusicMediaClass::Unknown
+        );
+        assert_eq!(
+            classify_music_media("", true, false),
+            MusicMediaClass::Unknown
+        );
+
+        let songs_payload: Value = serde_json::from_str(
+            r#"{
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "selected": true,
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "musicShelfRenderer": {
+                                                "title": {"runs": [{"text": "Songs"}]},
+                                                "contents": [{
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "playlistItemData": {"videoId": "noMvtSong12"},
+                                                        "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [
+                                                            {"url": "https://yt3.googleusercontent.com/art=w120-h120-l90-rj", "width": 120, "height": 120}
+                                                        ]}}},
+                                                        "flexColumns": [
+                                                            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Night Drive"}]}}},
+                                                            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                                                                {"text": "Artist One", "navigationEndpoint": {"browseEndpoint": {"browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}}}}},
+                                                                {"text": " & "},
+                                                                {"text": "Artist Two", "navigationEndpoint": {"browseEndpoint": {"browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}}}}},
+                                                                {"text": " • "},
+                                                                {"text": "Debut LP", "navigationEndpoint": {"browseEndpoint": {"browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}}}}},
+                                                                {"text": " • "},
+                                                                {"text": "3:42"}
+                                                            ]}}}
+                                                        ]
+                                                    }
+                                                }],
+                                                "continuations": [{"nextContinuationData": {"continuation": "TOK_PAGE_2"}}]
+                                            }
+                                        },
+                                        {
+                                            "musicShelfRenderer": {
+                                                "title": {"runs": [{"text": "Videos"}]},
+                                                "contents": [{
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "playlistItemData": {"videoId": "skipVideo12"},
+                                                        "flexColumns": [
+                                                            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Wrong Shelf"}]}}},
+                                                            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Artist"}]}}}
+                                                        ]
+                                                    }
+                                                }]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        }"#,
+        )
+        .unwrap();
+        let (items, cont) = parse_ytm_songs_page(&songs_payload, "ytm_songs_filter", 0, 20);
+        assert_eq!(items.len(), 1, "Must filter out non-Songs shelf");
+        assert_eq!(cont.as_deref(), Some("TOK_PAGE_2"));
+        assert_eq!(items[0].media_class, MusicMediaClass::YtmCatalogueSong);
+        assert!(items[0].music_video_type.is_none(), "Must NOT falsely label missing MVT as ATV");
+        assert_eq!(items[0].artists, vec!["Artist One", "Artist Two"]);
+        assert_eq!(items[0].album.as_deref(), Some("Debut LP"));
+        assert_eq!(items[0].duration_seconds, Some(222.0));
+        assert_eq!(
+            items[0].thumbnail_url.as_deref(),
+            Some("https://yt3.googleusercontent.com/art=w1200-h1200-l90-rj")
+        );
+
+        // Unfiltered search with identical missing-MVT row stays Unknown!
+        let unfiltered = parse_ytm_json_search(&songs_payload, 20);
+        let no_mvt = unfiltered
+            .iter()
+            .find(|c| c.url.contains("noMvtSong12"))
+            .unwrap();
+        assert_eq!(no_mvt.media_class, MusicMediaClass::Unknown);
+        assert!(no_mvt.is_fallback_source);
+    }
+
+    #[test]
+    fn parses_homepage_client_version_visitor_and_guards() {
+        let html = format!(
+            "{}\"INNERTUBE_CONTEXT_GL\":\"US\",\"INNERTUBE_CLIENT_VERSION\":\"1.20261213.16.00\",\"VISITOR_DATA\":\"VIS123\"",
+            " ".repeat(100)
+        );
+        let ctx = parse_homepage_context(&html, "https://music.youtube.com/", None).unwrap();
+        assert_eq!(ctx.client_version, "1.20261213.16.00");
+        assert_eq!(ctx.visitor_data, "VIS123");
+
+        let stub = "<html><body>YouTube Music isn't available in your country</body></html>";
+        assert_eq!(
+            parse_homepage_context(stub, "https://music.youtube.com/", None).unwrap_err(),
+            YtmApiError::RegionUnavailable
+        );
+        let captcha = r#"<html><form action="https://www.google.com/sorry/index"></form></html>"#;
+        assert!(matches!(
+            parse_homepage_context(captcha, "https://music.youtube.com/", None).unwrap_err(),
+            YtmApiError::ConsentOrChallenge(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn fetches_dynamic_context_caches_and_reads_continuation_page() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let cache_file = dir.path().join("ytm_client.json");
+        let hits = Arc::new(Mutex::new(Vec::<String>::new()));
+        let hits_srv = hits.clone();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                hits_srv.lock().await.push(req.clone());
+
+                let (status, headers, body) = if first_line.starts_with("GET / ") {
+                    let html = format!(
+                        "{}\"INNERTUBE_CONTEXT_GL\":\"US\",\"INNERTUBE_CLIENT_VERSION\":\"1.20990101.01.00\",\"VISITOR_DATA\":\"VIS_HTML\"",
+                        "x".repeat(50)
+                    );
+                    (
+                        "200 OK",
+                        "Content-Type: text/html\r\nSet-Cookie: __Secure-YEC=VIS_COOKIE; Path=/\r\n",
+                        html,
+                    )
+                } else if first_line.starts_with("POST /youtubei/v1/search") {
+                    if req.contains("\"continuation\":\"PAGE2_TOK\"") {
+                        let p2 = json!({
+                            "continuationContents": {
+                                "musicShelfContinuation": {
+                                    "contents": [{
+                                        "musicResponsiveListItemRenderer": {
+                                            "playlistItemData": {"videoId": "page2Song12"},
+                                            "flexColumns": [
+                                                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Second Page Song"}]}}},
+                                                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Test Artist"}, {"text": " • "}, {"text": "3:15"}]}}}
+                                            ]
+                                        }
+                                    }]
+                                }
+                            }
+                        });
+                        ("200 OK", "Content-Type: application/json\r\n", p2.to_string())
+                    } else {
+                        let p1: Value = serde_json::from_str(
+                            r#"{
+                            "contents": {
+                                "tabbedSearchResultsRenderer": {
+                                    "tabs": [{
+                                        "tabRenderer": {
+                                            "selected": true,
+                                            "content": {
+                                                "sectionListRenderer": {
+                                                    "contents": [{
+                                                        "musicShelfRenderer": {
+                                                            "title": {"runs": [{"text": "Songs"}]},
+                                                            "contents": [{
+                                                                "musicResponsiveListItemRenderer": {
+                                                                    "playlistItemData": {"videoId": "page1Song12"},
+                                                                    "overlay": {"musicItemThumbnailOverlayRenderer": {"content": {"musicPlayButtonRenderer": {"playNavigationEndpoint": {"watchEndpoint": {"videoId": "page1Song12", "watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {"musicVideoType": "MUSIC_VIDEO_TYPE_ATV"}}}}}}}},
+                                                                    "flexColumns": [
+                                                                        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "First Page Song"}]}}},
+                                                                        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Test Artist"}, {"text": " • "}, {"text": "3:00"}]}}}
+                                                                    ]
+                                                                }
+                                                            }],
+                                                            "continuations": [{"nextContinuationData": {"continuation": "PAGE2_TOK"}}]
+                                                        }
+                                                    }]
+                                                }
+                                            }
+                                        }
+                                    }]
+                                }
+                            }
+                        }"#,
+                        )
+                        .unwrap();
+                        ("200 OK", "Content-Type: application/json\r\n", p1.to_string())
+                    }
+                } else {
+                    ("404 Not Found", "Content-Type: text/plain\r\n", "missing".to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let scraper = YouTubeMusicScraper::with_origin_and_cache(
+            5,
+            format!("http://{addr}"),
+            cache_file.clone(),
+        );
+        let res = scraper
+            .search_songs_with_pages("Test Artist", 5, 2)
+            .await
+            .unwrap();
+        assert_eq!(res.pages_fetched, 2);
+        assert_eq!(res.candidates.len(), 2);
+        assert_eq!(res.candidates[0].media_class, MusicMediaClass::OfficialArtTrack);
+        assert_eq!(res.candidates[1].media_class, MusicMediaClass::YtmCatalogueSong);
+        assert!(res.candidates[1].music_video_type.is_none());
+
+        // Verify homepage fetched only once and headers carried dynamic client version & visitor ID.
+        let recorded = hits.lock().await.clone();
+        let home_fetches = recorded.iter().filter(|r| r.starts_with("GET / ")).count();
+        assert_eq!(home_fetches, 1, "Homepage must be cached, not fetched per request");
+        assert!(
+            recorded.iter().any(|r| r.contains("1.20990101.01.00") && r.contains("VIS_COOKIE")),
+            "Requests must include dynamic client version and __Secure-YEC visitor ID"
+        );
+        assert!(cache_file.is_file());
+        server.abort();
     }
 
     #[test]

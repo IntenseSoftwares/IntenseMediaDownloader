@@ -75,6 +75,43 @@ pub enum StageStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum MusicMediaClass {
+    /// Explicitly identified by InnerTube as `MUSIC_VIDEO_TYPE_ATV`.
+    OfficialArtTrack,
+    /// Returned by a validated YouTube Music Songs-filter search with missing MVT.
+    /// Never falsely labeled as `MUSIC_VIDEO_TYPE_ATV`.
+    YtmCatalogueSong,
+    /// Explicitly identified as `MUSIC_VIDEO_TYPE_OMV` or `MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC`.
+    OfficialMusicVideo,
+    /// Explicitly identified as `MUSIC_VIDEO_TYPE_UGC`.
+    UserGeneratedVideo,
+    /// Unfiltered search or upload where media class cannot be verified from catalogue context.
+    #[default]
+    Unknown,
+}
+
+impl MusicMediaClass {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::OfficialArtTrack => "official_art_track",
+            Self::YtmCatalogueSong => "ytm_catalogue_song",
+            Self::OfficialMusicVideo => "official_music_video",
+            Self::UserGeneratedVideo => "user_generated_video",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn is_catalogue_song(&self) -> bool {
+        matches!(self, Self::OfficialArtTrack | Self::YtmCatalogueSong)
+    }
+
+    pub fn is_explicit_video(&self) -> bool {
+        matches!(self, Self::OfficialMusicVideo | Self::UserGeneratedVideo)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum MatchDecision {
     #[default]
     Unmatched,
@@ -574,9 +611,42 @@ pub struct MatchCandidate {
     #[serde(default)]
     pub music_video_type: Option<String>,
     #[serde(default)]
+    pub media_class: MusicMediaClass,
+    #[serde(default)]
+    pub source_provenance: String,
+    #[serde(default)]
+    pub artists: Vec<String>,
+    #[serde(default)]
+    pub search_rank: Option<usize>,
+    #[serde(default)]
+    pub matching_basis: Option<String>,
+    #[serde(default)]
     pub is_fallback_source: bool,
     #[serde(default)]
     pub selection_note: Option<String>,
+}
+
+impl MatchCandidate {
+    pub fn is_verified_atv(&self) -> bool {
+        self.media_class == MusicMediaClass::OfficialArtTrack
+            || self
+                .music_video_type
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV"))
+    }
+
+    pub fn is_catalogue_song(&self) -> bool {
+        self.is_verified_atv() || self.media_class == MusicMediaClass::YtmCatalogueSong
+    }
+
+    pub fn is_explicit_video(&self) -> bool {
+        self.media_class.is_explicit_video()
+            || self.music_video_type.as_deref().is_some_and(|m| {
+                m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_OMV")
+                    || m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_UGC")
+                    || m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC")
+            })
+    }
 }
 
 fn default_cand_id() -> String {
@@ -616,6 +686,11 @@ impl Default for MatchCandidate {
             rejection_reasons: Vec::new(),
             warnings: Vec::new(),
             music_video_type: None,
+            media_class: MusicMediaClass::Unknown,
+            source_provenance: String::new(),
+            artists: Vec::new(),
+            search_rank: None,
+            matching_basis: None,
             is_fallback_source: false,
             selection_note: None,
         }
@@ -784,6 +859,12 @@ pub struct TrackJob {
     #[serde(default)]
     pub source_kind: Option<String>,
     #[serde(default)]
+    pub media_class: Option<MusicMediaClass>,
+    #[serde(default)]
+    pub matching_basis: Option<String>,
+    #[serde(default)]
+    pub artwork_provenance: Option<String>,
+    #[serde(default)]
     pub is_fallback_source: bool,
     #[serde(default)]
     pub selection_note: Option<String>,
@@ -855,6 +936,9 @@ impl TrackJob {
             target_dir: None,
             folder_icon_status: None,
             source_kind: None,
+            media_class: None,
+            matching_basis: None,
+            artwork_provenance: None,
             is_fallback_source: false,
             selection_note: None,
         }

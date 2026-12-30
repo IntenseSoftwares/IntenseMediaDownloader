@@ -36,7 +36,7 @@ As documented in `THIRD_PARTY_NOTICES.md`, the following projects were studied s
 | **instagrapi** | MIT | Shortcode-to-media-ID model and error taxonomy. |
 | **Youwee** | MIT | External `gallery-dl` CLI detection/JSON invocation patterns. |
 | **Instaloader** | MIT | Sidecar carousel data model concepts. |
-| **Aeri** | GPL-3.0 | YouTube Music InnerTube `WEB_REMIX` Songs filter params, `SOCS=CAISAiAD` consent cookie, and recording-variant parity concepts. |
+| **Aeri** | GPL-3.0-only | Dynamic `WEB_REMIX` client context/visitorData concepts, verified Songs filter params, continuation parsing, missing-MVT Songs-filter distinction, `SOCS=CAISAiAD` consent cookie, and `same_song` / `qualifiers_agree` invariants (no code copied; no private proxy accessed). |
 
 ## Related Pages
 

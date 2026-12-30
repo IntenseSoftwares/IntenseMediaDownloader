@@ -214,12 +214,19 @@
   }
 
   async function previewSound() {
+    const rawVol = typeof draft.sound_volume_percent === 'number' ? draft.sound_volume_percent : 60;
+    const vol = Math.max(0, Math.min(100, Math.round(rawVol))) / 100;
+    if (vol === 0) {
+      setNote('Volume is 0% (silent). Raise the slider to hear a preview.', 'info');
+      return;
+    }
     try {
       const uri = await api.getSoundDataUri(
         draft.sound_choice,
         draft.sound_choice === 'custom' ? draft.custom_sound_path : null,
       );
       const audio = new Audio(uri);
+      audio.volume = vol;
       await audio.play();
     } catch (e) {
       setNote(`Could not preview sound: ${e}`, 'err');
@@ -902,38 +909,71 @@
         <div class="section-head">
           <div>
             <h3 class="section-title">Completion Notifications &amp; Sounds</h3>
-            <p class="muted" style="margin: 2px 0 0;">Notification failures are non-fatal and never block downloads. When focused, quiet in-app toasts are shown unless sound is enabled.</p>
+            <p class="muted" style="margin: 2px 0 0;">Applies across Spotify, YouTube Music, YouTube, Social Media, Universal, Direct, M3U8, and Conversions. Duplicate events are suppressed persistently. Failures never block downloads.</p>
           </div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Individual track / video completed</div><div class="desc">Default: Neither (avoids ringing on every track inside a playlist).</div></div>
+          <div class="setting-meta"><div class="name">Individual download completed</div><div class="desc">Default: Neither (avoids ringing on every song in a large playlist).</div></div>
           <div class="setting-ctrl">
             <select class="select" bind:value={draft.notify_individual}>
               <option value="none">Neither</option>
               <option value="notification">Windows notification</option>
-              <option value="sound">Completion sound</option>
+              <option value="sound">Sound</option>
               <option value="both">Both</option>
             </select>
           </div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Playlist / release completed</div></div>
+          <div class="setting-meta"><div class="name">Playlist or release completed</div></div>
           <div class="setting-ctrl">
             <select class="select" bind:value={draft.notify_playlist}>
               <option value="none">Neither</option>
               <option value="notification">Windows notification</option>
-              <option value="sound">Completion sound</option>
+              <option value="sound">Sound</option>
               <option value="both">Both</option>
             </select>
           </div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Entire batch completed</div><div class="desc">Recommended default for playlists and channel releases.</div></div>
+          <div class="setting-meta"><div class="name">Entire batch completed</div><div class="desc">Bulk imports and multi-item batches.</div></div>
           <div class="setting-ctrl">
             <select class="select" bind:value={draft.notify_batch}>
               <option value="none">Neither</option>
               <option value="notification">Windows notification</option>
-              <option value="sound">Completion sound</option>
+              <option value="sound">Sound</option>
+              <option value="both">Both</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Social media batch completed</div><div class="desc">Instagram, Threads, and Facebook combined packages (ZIP/PDF/video).</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.notify_social_batch}>
+              <option value="none">Neither</option>
+              <option value="notification">Windows notification</option>
+              <option value="sound">Sound</option>
+              <option value="both">Both</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Universal / Direct / M3U8 download completed</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.notify_universal}>
+              <option value="none">Neither</option>
+              <option value="notification">Windows notification</option>
+              <option value="sound">Sound</option>
+              <option value="both">Both</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Conversion completed</div><div class="desc">Local file and folder conversions.</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.notify_conversion}>
+              <option value="none">Neither</option>
+              <option value="notification">Windows notification</option>
+              <option value="sound">Sound</option>
               <option value="both">Both</option>
             </select>
           </div>
@@ -944,7 +984,7 @@
             <select class="select" bind:value={draft.notify_failure}>
               <option value="none">Neither</option>
               <option value="notification">Windows notification</option>
-              <option value="sound">Completion sound</option>
+              <option value="sound">Sound</option>
               <option value="both">Both</option>
             </select>
           </div>
@@ -962,13 +1002,39 @@
               <option value="warm_tone">Warm Tone (built-in)</option>
               <option value="custom">Custom sound file…</option>
             </select>
-            <button class="btn" onclick={previewSound} title="Preview sound"><Icon name="volume" size={14} /> Preview</button>
+            <button class="btn" onclick={previewSound} title="Preview sound at selected volume"><Icon name="volume" size={14} /> Preview</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Sound volume</div>
+            <div class="desc">Applies to built-in sounds, custom files, previews, and notifications. 0% is silent.</div>
+          </div>
+          <div class="setting-ctrl" style="width: 280px; gap: 10px;">
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              bind:value={draft.sound_volume_percent}
+              aria-label="Notification sound volume"
+              style="flex: 1; accent-color: var(--accent);"
+            />
+            <span class="mono" style="width: 42px; text-align: right;">{draft.sound_volume_percent ?? 60}%</span>
           </div>
         </div>
         {#if draft.sound_choice === 'custom'}
           <div class="setting-row">
-            <div class="setting-meta"><div class="name">Custom Sound File (.wav, .mp3, .ogg, .m4a)</div><div class="desc mono">{draft.custom_sound_path || 'None selected'}</div></div>
-            <div class="setting-ctrl"><button class="btn" onclick={pickCustomSound}>Choose File…</button></div>
+            <div class="setting-meta">
+              <div class="name">Custom Sound File (.wav, .mp3, .ogg, .m4a · max 5 MB)</div>
+              <div class="desc mono" style="word-break: break-all;">{draft.custom_sound_path || 'None selected'}</div>
+            </div>
+            <div class="setting-ctrl" style="gap: 6px;">
+              <button class="btn" onclick={pickCustomSound}>Choose File…</button>
+              {#if draft.custom_sound_path}
+                <button class="btn btn-ghost" onclick={() => (draft.custom_sound_path = '')}>Clear</button>
+              {/if}
+            </div>
           </div>
         {/if}
       </div>
@@ -1381,7 +1447,7 @@
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '4.2.0'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '4.3.0'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>

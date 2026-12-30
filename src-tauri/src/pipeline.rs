@@ -31,10 +31,11 @@ use crate::models::{
     utc_now_iso, ActivitySummary, AuthorizationMode, BulkDuplicateMode, BulkImportItem,
     BulkImportRecord, BulkItemStatus, BulkQueueRequest, BulkQueueResult, CollectionMetadata,
     ConflictPolicy, DiscoveredPlaylist, DownloadMode, MatchCandidate, MatchDecision,
-    MetadataFreshness, ParsedInput, PreviewResult, QualityMode, ResourceType, SessionManifest,
-    StageStatus, TrackJob, TrackMetadata,
+    MetadataFreshness, MusicMediaClass, ParsedInput, PreviewResult, QualityMode, ResourceType,
+    SessionManifest, StageStatus, TrackJob, TrackMetadata,
 };
 use crate::naming::{build_collection_folder, build_output_path};
+use crate::notifications::prepare_unique_notification;
 use crate::paths::{get_temp_downloads_dir, get_work_dir};
 use crate::scheduler::{ControlOutcome, JobRunner, JobScheduler, SubmitOutcome};
 use crate::settings::AppSettings;
@@ -57,7 +58,7 @@ use crate::ytm_scraper::{
     extract_best_channel_avatar, extract_best_release_artwork, YouTubeMusicScraper,
 };
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2241,12 +2242,9 @@ impl PipelineService {
             self.emit_job(&job);
             return job;
         };
-        let is_atv = cand
-            .music_video_type
-            .as_deref()
-            .is_some_and(|m| m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV"));
+        let is_catalogue_song = cand.is_catalogue_song();
         let auto_ok = job.match_decision == MatchDecision::AutoApproved
-            && (cand.confidence >= settings.match_auto_threshold || is_atv)
+            && (cand.confidence >= settings.match_auto_threshold || is_catalogue_song)
             && settings.authorization_mode != AuthorizationMode::AuthorizedOnly;
         let is_authorized = job.user_authorized || cand.is_authorized_source || auto_ok;
         if !is_authorized {
@@ -2396,11 +2394,8 @@ impl PipelineService {
             job.stages.artwork = StageStatus::Running;
             self.emit_job(&job);
 
-            let cand_is_verified_atv = cand
-                .music_video_type
-                .as_deref()
-                .is_some_and(|m| m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV"))
-                && !cand.is_fallback_source;
+            let cand_is_verified_atv = cand.is_verified_atv() && !cand.is_fallback_source;
+            let cand_is_catalogue_song = cand.is_catalogue_song() && !cand.is_fallback_source;
 
             let mut art_sources: Vec<(String, ArtworkSourceKind)> = Vec::new();
             let push_audio_art = |list: &mut Vec<(String, ArtworkSourceKind)>,
@@ -2415,7 +2410,7 @@ impl PipelineService {
             };
 
             if let Some(ref u) = cand.thumbnail_url {
-                if !cand.is_fallback_source {
+                if !cand.is_fallback_source && cand_is_catalogue_song {
                     push_audio_art(&mut art_sources, u, cand_is_verified_atv);
                 }
             }
@@ -2463,6 +2458,7 @@ impl PipelineService {
                 }
                 let _ = std::fs::remove_file(&temp_art_path);
 
+                job.artwork_provenance = Some(kind.label().to_string());
                 job.artwork_status = format!(
                     "committed {}x{} square ({})",
                     asset.width,
@@ -2821,6 +2817,12 @@ impl PipelineService {
                                 authorization_basis: "ytmusic_atv_catalogue".into(),
                                 confidence: 1.0,
                                 music_video_type: Some("MUSIC_VIDEO_TYPE_ATV".into()),
+                                media_class: MusicMediaClass::OfficialArtTrack,
+                                source_provenance: "ytm_next".into(),
+                                artists: job.track.artists.clone(),
+                                matching_basis: Some(
+                                    "Verified direct YouTube Music Art Track via InnerTube next".into(),
+                                ),
                                 is_fallback_source: false,
                                 selection_note: Some(
                                     "Official YouTube Music Art Track (ATV)".into(),
@@ -2832,6 +2834,10 @@ impl PipelineService {
                             job.match_decision = MatchDecision::AutoApproved;
                             job.user_authorized = true;
                             job.source_kind = Some("ytm_atv".into());
+                            job.media_class = Some(MusicMediaClass::OfficialArtTrack);
+                            job.matching_basis = Some(
+                                "Verified direct YouTube Music Art Track via InnerTube next".into(),
+                            );
                             job.is_fallback_source = false;
                             job.selection_note = Some("Official YouTube Music Art Track".into());
                             return true;
@@ -2839,14 +2845,14 @@ impl PipelineService {
                     }
                 }
 
-                // Step 2: Entry is OMV/UGC/unknown -> reproduce Spotify-to-YTM Songs ATV search!
-                let (parsed_artist, parsed_title) = split_artist_title(
-                    &job.track.title,
-                    job.track
-                        .channel_name
-                        .as_deref()
-                        .unwrap_or(&job.track.primary_artist),
-                );
+                // Step 2: Entry is OMV/UGC/unknown -> query YouTube Music Songs filter (Aeri-inspired)
+                let fallback_artist_hint = if !job.track.primary_artist.trim().is_empty() {
+                    job.track.primary_artist.as_str()
+                } else {
+                    job.track.channel_name.as_deref().unwrap_or("")
+                };
+                let (parsed_artist, parsed_title) =
+                    split_artist_title(&job.track.title, fallback_artist_hint);
                 let query = build_ytm_song_query(&parsed_artist, &parsed_title);
                 let mut match_track = job.track.clone();
                 if !parsed_artist.is_empty() {
@@ -2855,24 +2861,72 @@ impl PipelineService {
                 }
                 match_track.title = parsed_title.clone();
 
-                let search_limit = settings.search_result_limit.max(8);
-                let song_candidates = scraper
-                    .search_songs(&query, search_limit)
-                    .await
+                let search_limit = settings.search_result_limit.max(12);
+                let page_res = scraper
+                    .search_songs_with_pages(&query, search_limit, 1)
+                    .await;
+                let mut song_candidates = page_res
+                    .as_ref()
+                    .map(|r| r.candidates.clone())
                     .unwrap_or_default();
+                let cont_tok = page_res
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.continuation_token.clone());
 
-                let (mut scored, selected_atv, decision) =
-                    matcher.evaluate_ytm_catalogue_upgrade(&match_track, song_candidates);
+                let (mut scored, mut selected_cat, mut decision) =
+                    matcher.evaluate_ytm_catalogue_upgrade(&match_track, song_candidates.clone());
+
+                // Fetch 1 continuation page only when page 1 did not yield a verified catalogue match.
+                if decision != MatchDecision::AutoApproved {
+                    if let Some(tok) = cont_tok {
+                        if let Ok(more) = scraper
+                            .search_songs_more(
+                                &tok,
+                                "ytm_songs_continuation",
+                                song_candidates.len(),
+                                search_limit,
+                            )
+                            .await
+                        {
+                            let mut seen_ids: HashSet<String> = song_candidates
+                                .iter()
+                                .filter_map(|c| extract_video_id_from_url(&c.url))
+                                .collect();
+                            let before = song_candidates.len();
+                            for c in more.candidates {
+                                let id = extract_video_id_from_url(&c.url)
+                                    .unwrap_or_else(|| c.url.clone());
+                                if seen_ids.insert(id) {
+                                    song_candidates.push(c);
+                                }
+                            }
+                            if song_candidates.len() > before {
+                                let (s2, sel2, dec2) = matcher
+                                    .evaluate_ytm_catalogue_upgrade(&match_track, song_candidates);
+                                scored = s2;
+                                selected_cat = sel2;
+                                decision = dec2;
+                            }
+                        }
+                    }
+                }
 
                 // Always keep the original video entry in candidates labeled clearly as a fallback!
                 let orig_music_url = orig_vid
                     .as_deref()
                     .map(as_music_track_url)
                     .unwrap_or_else(|| src_url.clone());
+                let orig_media_class = crate::ytm_scraper::classify_music_media(&orig_mvt, false, false);
                 let fallback_cand = MatchCandidate {
                     url: orig_music_url,
                     title: format!("{} [Fallback: YouTube Video]", job.track.title),
                     artist: (!parsed_artist.is_empty()).then_some(parsed_artist.clone()),
+                    artists: if parsed_artist.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![parsed_artist.clone()]
+                    },
                     uploader: job.track.channel_name.clone().unwrap_or_default(),
                     channel: job.track.channel_name.clone().unwrap_or_default(),
                     duration_seconds: job.track.duration_seconds,
@@ -2882,81 +2936,108 @@ impl PipelineService {
                     authorization_basis: "fallback_youtube_video".into(),
                     confidence: 0.45,
                     music_video_type: (!orig_mvt.is_empty()).then_some(orig_mvt.clone()),
+                    media_class: orig_media_class,
+                    source_provenance: "youtube_original_upload".into(),
                     is_fallback_source: true,
                     selection_note: Some(
-                        "Original YouTube video upload (not an official Music catalogue track)"
-                            .into(),
+                        "Original YouTube video upload (not a verified Music catalogue song)".into(),
                     ),
                     ..Default::default()
                 };
 
                 if decision == MatchDecision::AutoApproved {
-                    if let Some(mut atv) = selected_atv {
+                    if let Some(mut cat_song) = selected_cat {
+                        let is_verified_atv = cat_song.is_verified_atv();
+                        let class_label = if is_verified_atv {
+                            "official YouTube Music Art Track (ATV)"
+                        } else {
+                            "validated YouTube Music catalogue song (Songs filter, MVT absent)"
+                        };
                         let note = format!(
-                            "Upgraded from {} to official YouTube Music Art Track ({})",
+                            "Upgraded from {} to {} ({})",
                             if orig_mvt.is_empty() {
                                 "video upload"
                             } else {
                                 &orig_mvt
                             },
-                            atv.url
+                            class_label,
+                            cat_song.url
                         );
                         self.logs.info(
                             "matcher",
-                            format!("Selected ATV Art Track for '{}'", parsed_title),
+                            format!("Selected {class_label} for '{parsed_title}'"),
                             &note,
                             Some(job.job_id.clone()),
                         );
-                        atv.is_authorized_source = true;
-                        atv.is_fallback_source = false;
-                        atv.selection_note = Some(note.clone());
+                        cat_song.is_authorized_source = true;
+                        cat_song.is_fallback_source = false;
+                        cat_song.selection_note = Some(note.clone());
 
-                        // Apply clean official ATV metadata & square album cover!
-                        if !atv.title.is_empty() {
-                            job.track.title = atv.title.clone();
+                        // Apply clean official catalogue song metadata & square album cover!
+                        if !cat_song.title.is_empty() {
+                            job.track.title = cat_song.title.clone();
                         }
-                        if let Some(ref a) = atv.artist {
+                        if !cat_song.artists.is_empty() {
+                            let cleaned: Vec<String> = cat_song
+                                .artists
+                                .iter()
+                                .map(|a| clean_topic_author(a))
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            if !cleaned.is_empty() {
+                                job.track.primary_artist = cleaned[0].clone();
+                                job.track.artists = cleaned;
+                            }
+                        } else if let Some(ref a) = cat_song.artist {
                             let ca = clean_topic_author(a);
                             if !ca.is_empty() {
                                 job.track.primary_artist = ca.clone();
                                 job.track.artists = vec![ca];
                             }
                         }
-                        if let Some(ref alb) = atv.album {
+                        if let Some(ref alb) = cat_song.album {
                             if job.track.album.is_none() {
                                 job.track.album = Some(alb.clone());
                             }
                         }
-                        if let Some(ref art) = atv
+                        if let Some(ref art) = cat_song
                             .thumbnail_url
                             .as_ref()
                             .filter(|u| !is_ordinary_video_thumbnail_url(u))
                         {
                             job.track.artwork_url = Some(upgrade_ytm_square_artwork_url(art));
                         }
-                        if let Some(vid) = extract_video_id_from_url(&atv.url) {
+                        if let Some(vid) = extract_video_id_from_url(&cat_song.url) {
                             job.track.source_ids.insert("youtube".into(), vid);
                         }
-                        job.track.video_type = Some("MUSIC_VIDEO_TYPE_ATV".into());
+                        // Preserve honest MVT status: never falsely label a missing-MVT song as ATV.
+                        job.track.video_type = cat_song.music_video_type.clone();
 
                         scored.push(fallback_cand);
                         job.candidates = scored;
-                        job.selected_candidate = Some(atv);
+                        job.media_class = Some(cat_song.media_class);
+                        job.matching_basis = cat_song.matching_basis.clone();
+                        job.selected_candidate = Some(cat_song);
                         job.match_decision = MatchDecision::AutoApproved;
                         job.user_authorized = true;
-                        job.source_kind = Some("ytm_atv".into());
+                        job.source_kind = Some(if is_verified_atv {
+                            "ytm_atv".into()
+                        } else {
+                            "ytm_catalogue_song".into()
+                        });
                         job.is_fallback_source = false;
                         job.selection_note = Some(note);
                         return true;
                     }
                 }
 
-                // Step 3: No valid ATV catalogue track found — explicit fallback decision (NEVER silent default!)
+                // Step 3: No valid catalogue song found — explicit fallback decision (NEVER silent default!)
                 // Keep provisional video candidates strictly separated from committed album/release artwork!
                 scored.push(fallback_cand.clone());
                 job.candidates = scored;
                 job.is_fallback_source = true;
-                let msg = "No official YouTube Music Art Track (ATV) found. Normal YouTube video upload is available only as an explicit fallback.".to_string();
+                job.media_class = Some(orig_media_class);
+                let msg = "No official YouTube Music Art Track or validated catalogue song found. Normal YouTube video upload is available only as an explicit fallback.".to_string();
                 if settings.allow_youtube_video_fallback {
                     self.logs.warn(
                         "matcher",
@@ -2974,13 +3055,17 @@ impl PipelineService {
                     job.match_decision = MatchDecision::AutoApproved;
                     job.user_authorized = true;
                     job.source_kind = Some("fallback_video".into());
+                    job.matching_basis = Some("Explicit video fallback setting enabled".into());
                     job.selection_note = Some(msg);
                     return true;
                 }
 
                 self.logs.warn(
                     "matcher",
-                    format!("Held '{}' for review — no ATV track found", job.track.title),
+                    format!(
+                        "Held '{}' for review — no catalogue song found",
+                        job.track.title
+                    ),
                     &msg,
                     Some(job.job_id.clone()),
                 );
@@ -2989,8 +3074,9 @@ impl PipelineService {
                 job.selected_candidate = Some(fallback_cand);
                 job.match_decision = MatchDecision::Ambiguous;
                 job.stages.matching = StageStatus::NeedsReview;
-                job.current_stage = "needs review (no ATV track)".into();
+                job.current_stage = "needs review (no catalogue song)".into();
                 job.source_kind = Some("fallback_pending_review".into());
+                job.matching_basis = Some(msg.clone());
                 job.selection_note = Some(msg.clone());
                 job.error_message = Some(msg);
                 return false;
@@ -3003,10 +3089,11 @@ impl PipelineService {
             build_ytm_song_query(&job.track.effective_primary_artist(), &job.track.title);
         let mut raw_candidates = Vec::new();
         if settings.search_provider == "ytmsearch" {
-            if let Ok(mut crawled) = scraper
-                .search(&ytm_query, settings.search_result_limit.max(8))
+            if let Ok(page_res) = scraper
+                .search_songs_with_pages(&ytm_query, settings.search_result_limit.max(12), 2)
                 .await
             {
+                let mut crawled = page_res.candidates;
                 let mut inspected = 0usize;
                 for c in &mut crawled {
                     if inspected < 3 && (c.duration_seconds.is_none() || c.album.is_none()) {
@@ -3027,7 +3114,12 @@ impl PipelineService {
             }
         }
         if raw_candidates.is_empty() {
-            if let Ok(found) = ytdlp.search_yt(&query, settings.search_result_limit).await {
+            if let Ok(mut found) = ytdlp.search_yt(&query, settings.search_result_limit).await {
+                for c in &mut found {
+                    c.media_class = MusicMediaClass::Unknown;
+                    c.source_provenance = "yt_dlp_search".to_string();
+                    c.is_fallback_source = true;
+                }
                 raw_candidates = found;
             }
         }
@@ -3038,20 +3130,24 @@ impl PipelineService {
         job.match_decision = decision;
 
         if let Some(ref sel) = selected {
-            let is_atv = sel
-                .music_video_type
-                .as_deref()
-                .is_some_and(|m| m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV"));
+            let is_atv = sel.is_verified_atv();
+            let is_cat_song = sel.media_class == MusicMediaClass::YtmCatalogueSong;
+            job.media_class = Some(sel.media_class);
+            job.matching_basis = sel.matching_basis.clone();
             job.source_kind = Some(if is_atv {
                 "spotify_matched_atv".into()
+            } else if is_cat_song {
+                "spotify_matched_catalogue_song".into()
             } else {
                 "spotify_matched_other".into()
             });
-            job.is_fallback_source = !is_atv;
+            job.is_fallback_source = !(is_atv || is_cat_song);
             job.selection_note = Some(if is_atv {
                 "Matched official YouTube Music Art Track (ATV)".into()
+            } else if is_cat_song {
+                "Matched validated YouTube Music catalogue song (Songs filter, MVT absent)".into()
             } else {
-                "Matched non-ATV discovery source".into()
+                "Matched non-catalogue discovery source".into()
             });
         }
 
@@ -3328,16 +3424,16 @@ impl PipelineService {
 
         let mut cand = candidate;
         cand.url = url_trimmed;
-        let is_atv = cand
-            .music_video_type
-            .as_deref()
-            .is_some_and(|m| m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV"));
+        let is_atv = cand.is_verified_atv();
+        let is_cat_song = cand.media_class == MusicMediaClass::YtmCatalogueSong;
         if authorized {
             cand.is_authorized_source = true;
             cand.authorization_basis = if cand.is_fallback_source {
                 "user_approved_fallback_video".into()
             } else if is_atv {
                 "ytmusic_atv_catalogue".into()
+            } else if is_cat_song {
+                "ytmusic_catalogue_song".into()
             } else {
                 "user_authorized".into()
             };
@@ -3346,6 +3442,7 @@ impl PipelineService {
         job.match_decision = MatchDecision::UserApproved;
         job.user_authorized = authorized;
         job.is_fallback_source = cand.is_fallback_source;
+        job.media_class = Some(cand.media_class);
         // Discard provisional artwork from rejected candidates; only carry forward validated artwork
         // belonging to the approved official music candidate.
         if cand.is_fallback_source {
@@ -3369,6 +3466,15 @@ impl PipelineService {
                 job.track.artwork_url = Some(upgrade_ytm_square_artwork_url(art));
             }
             job.artwork_status = "pending commit".into();
+        } else if is_cat_song {
+            if let Some(ref art) = cand
+                .thumbnail_url
+                .as_ref()
+                .filter(|u| !is_ordinary_video_thumbnail_url(u))
+            {
+                job.track.artwork_url = Some(upgrade_ytm_square_artwork_url(art));
+            }
+            job.artwork_status = "pending commit".into();
         } else if job
             .track
             .artwork_url
@@ -3383,6 +3489,8 @@ impl PipelineService {
             "user_approved_fallback_video".into()
         } else if is_atv {
             "ytm_atv".into()
+        } else if is_cat_song {
+            "ytm_catalogue_song".into()
         } else {
             "user_approved".into()
         });
@@ -3557,6 +3665,45 @@ impl PipelineService {
         match self.db.sync_job_transition(&persisted, None) {
             Ok((updated_manifest, transitioned_to_settled)) => {
                 self.emit("job-updated", &persisted);
+                if notify_if_settled && !self.scheduler.is_shutting_down() {
+                    let st = persisted.overall_status();
+                    if st == "completed" {
+                        if let Some(ev) = prepare_unique_notification(
+                            &self.db,
+                            format!("mv_job:{}:completed", persisted.job_id),
+                            "individual",
+                            "Download completed",
+                            format!(
+                                "{} — {}",
+                                persisted.track.effective_primary_artist(),
+                                persisted.track.title
+                            ),
+                            Some(persisted.session_id.clone()),
+                            Some(persisted.provider.clone()),
+                        ) {
+                            self.emit("notify-event", &ev);
+                        }
+                    } else if st == "failed" {
+                        if let Some(ev) = prepare_unique_notification(
+                            &self.db,
+                            format!(
+                                "mv_job:{}:failed:{}",
+                                persisted.job_id, persisted.retries_used
+                            ),
+                            "failure",
+                            "Download failed",
+                            format!(
+                                "{} — {}",
+                                persisted.track.title,
+                                persisted.error_message.as_deref().unwrap_or("Unknown error")
+                            ),
+                            Some(persisted.session_id.clone()),
+                            Some(persisted.provider.clone()),
+                        ) {
+                            self.emit("notify-event", &ev);
+                        }
+                    }
+                }
                 if let Some(ref m) = updated_manifest {
                     self.emit("session-updated", m);
                     if notify_if_settled
@@ -3581,34 +3728,56 @@ impl PipelineService {
                                 matches!(j.overall_status(), "needs_review" | "needs_authorization")
                             })
                             .count();
-                        let title = if failed_count > 0 {
-                            "Download finished with errors"
-                        } else if review_count > 0 {
-                            "Review required"
-                        } else {
-                            "Collection ready"
-                        };
-                        let body = if review_count > 0 {
-                            format!(
-                                "{} — {} completed, {} awaiting review, {} failed",
-                                m.collection.name, completed_count, review_count, failed_count
-                            )
-                        } else {
-                            format!(
-                                "{} — {} completed, {} failed",
-                                m.collection.name, completed_count, failed_count
-                            )
-                        };
                         let _ = dump_manifest_to_file(m);
-                        self.emit(
-                            "notify-event",
-                            &json!({
-                                "kind": if failed_count > 0 { "failure" } else if m.jobs.len() > 1 { "playlist" } else { "individual" },
-                                "title": title,
-                                "body": body,
-                                "session_id": m.session_id,
-                            }),
-                        );
+
+                        // Single-track sessions already emitted `individual` or `failure` above;
+                        // only emit collection-level notification for multi-item sessions or review holds.
+                        if m.jobs.len() > 1 || review_count > 0 {
+                            let is_bulk = m.collection.name.starts_with("Bulk Import")
+                                || m.collection.source_provider == "bulk_import";
+                            let kind = if failed_count > 0 {
+                                "failure"
+                            } else if is_bulk {
+                                "batch"
+                            } else {
+                                "playlist"
+                            };
+                            let title = if failed_count > 0 {
+                                "Collection finished with errors"
+                            } else if review_count > 0 {
+                                "Review required"
+                            } else if is_bulk {
+                                "Batch import completed"
+                            } else {
+                                "Playlist / release completed"
+                            };
+                            let body = if review_count > 0 {
+                                format!(
+                                    "{} — {} completed, {} awaiting review, {} failed",
+                                    m.collection.name, completed_count, review_count, failed_count
+                                )
+                            } else {
+                                format!(
+                                    "{} — {} completed, {} failed",
+                                    m.collection.name, completed_count, failed_count
+                                )
+                            };
+                            if let Some(ev) = prepare_unique_notification(
+                                &self.db,
+                                format!(
+                                    "mv_session:{}:{}:{}:{}",
+                                    m.session_id, m.status, completed_count, failed_count
+                                ),
+                                kind,
+                                title,
+                                body,
+                                Some(m.session_id.clone()),
+                                Some(m.collection.source_provider.clone()),
+                            ) {
+                                self.emit("notify-event", &ev);
+                            }
+                        }
+
                         if self.current_settings().auto_open_output_on_complete
                             && m.status == "completed"
                         {

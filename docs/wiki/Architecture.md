@@ -27,8 +27,9 @@ Rust / Tauri v2 Backend (src-tauri/src/)
   ├── db.rs                       SQLite WAL repository, migrations v1–v8, transactional transitions
   ├── url_parser.rs               Spotify / YouTube / Music / Channel tab classification & rewriting
   ├── spotify.rs                  Zero-credential oEmbed + embed JSON + OG + CSV/JSON/M3U parsing
-  ├── ytm_scraper.rs              InnerTube WEB_REMIX (Songs/ATV search, SOCS cookie, next, browse)
-  ├── matcher.rs                  ATV-first scoring & strict recording-variant parity
+  ├── ytm_scraper.rs              Dynamic InnerTube WEB_REMIX client (24h cached version/visitorData,
+  │                               Songs filter, continuation, shelf validation, media classification)
+  ├── matcher.rs                  Clean-room same_song/qualifiers_agree matching & ATV/catalogue priority
   ├── enrichers.rs                MusicBrainz WS/2 (1 req/s), Cover Art Archive, iTunes Search
   ├── artwork.rs                  Strict Audio artwork eligibility, square validation, atomic cache
   ├── folder_icon.rs              Multi-size ICO (16–256), desktop.ini preservation, legacy .sha256 cleanup
@@ -47,7 +48,7 @@ Rust / Tauri v2 Backend (src-tauri/src/)
   ├── updater.rs                  9-state Ed25519-signed GitHub Releases app updater
   ├── clipboard.rs                Native Win32 CF_UNICODETEXT with backend-enforced consent gate
   ├── cookies.rs                  DPAPI encryption, Spotify domain stripping, zero raw secret logging
-  ├── notifications.rs            Synthesized WAV chimes & custom sound loader
+  ├── notifications.rs            Synthesized WAV chimes, bounded custom sound loader & persistent dedup
   ├── settings.rs                 Validated atomic settings.json store
   └── logging.rs                  tracing + rotating redacted logs + SQLite ActivityBus
 ```

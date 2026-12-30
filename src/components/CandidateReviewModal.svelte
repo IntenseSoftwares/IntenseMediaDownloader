@@ -166,17 +166,28 @@
                   </td>
                   <td class="cell-truncate" title={c.title}>
                     <div>{c.title}</div>
-                    {#if c.music_video_type === 'MUSIC_VIDEO_TYPE_ATV'}
+                    {#if c.media_class === 'official_art_track' || c.music_video_type === 'MUSIC_VIDEO_TYPE_ATV'}
                       <span class="badge badge-ok" style="margin-top: 2px;">Official Art Track</span>
+                    {:else if c.media_class === 'ytm_catalogue_song'}
+                      <span class="badge badge-info" style="margin-top: 2px;">YTM Catalogue Song</span>
+                    {:else if c.media_class === 'official_music_video'}
+                      <span class="badge badge-warn" style="margin-top: 2px;">Music Video (Fallback)</span>
+                    {:else if c.media_class === 'user_generated_video'}
+                      <span class="badge badge-warn" style="margin-top: 2px;">User Upload (Fallback)</span>
                     {:else if c.is_fallback_source}
                       <span class="badge badge-warn" style="margin-top: 2px;">Fallback Video</span>
                     {/if}
                   </td>
                   <td class="cell-truncate">{c.uploader || c.channel || '—'}</td>
                   <td>{formatDuration(c.duration_seconds)}</td>
-                  <td class="muted">{c.authorization_basis}</td>
-                  <td class="cell-truncate muted" title={[...c.rejection_reasons, ...c.warnings].join('; ')}>
-                    {[...c.rejection_reasons, ...c.warnings].join('; ') || 'Clean match'}
+                  <td class="muted">
+                    <div>{c.authorization_basis}</div>
+                    {#if c.source_provenance}
+                      <div style="font-size: 10.5px;">{c.source_provenance}</div>
+                    {/if}
+                  </td>
+                  <td class="cell-truncate muted" title={[...c.rejection_reasons, ...c.warnings, c.matching_basis || ''].filter(Boolean).join('; ')}>
+                    {[...c.rejection_reasons, ...c.warnings].join('; ') || c.matching_basis || 'Clean match'}
                   </td>
                 </tr>
               {/each}

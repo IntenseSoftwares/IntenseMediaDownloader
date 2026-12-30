@@ -703,6 +703,8 @@
                           </span>
                           {#if item.source_kind === 'ytm_atv' || item.source_kind === 'spotify_matched_atv'}
                             <span class="badge badge-ok" style="font-size: 10px; padding: 1px 5px;">ATV</span>
+                          {:else if item.source_kind === 'ytm_catalogue_song' || item.source_kind === 'spotify_matched_catalogue_song'}
+                            <span class="badge badge-info" style="font-size: 10px; padding: 1px 5px;">Song</span>
                           {:else if item.is_fallback_source}
                             <span class="badge badge-warn" style="font-size: 10px; padding: 1px 5px;">Fallback</span>
                           {/if}

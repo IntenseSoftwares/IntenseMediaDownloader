@@ -8,7 +8,7 @@
 
 Windows desktop application by **Parijat Das, Intense Softwares** for downloading and converting media from Spotify, YouTube Music, YouTube, Instagram, Threads, Facebook, Telegram chat exports, direct HTTP/HTTPS links, and HLS (`.m3u8`) streams — with unified download management and built-in guided tutorials. Built with Tauri 2, Rust, and Svelte 5.
 
-**Current release:** `v4.2.0` — strict top-to-bottom detailed tutorials, strict official YouTube Music artwork eligibility (never uses ordinary video thumbnails as album covers), unified **Downloads** activity (**Active**, **Completed**, **All** — separate History page removed), consistent non-resizable theme-aware textareas, removal of unnecessary thumbnail `.sha256` sidecars, and comprehensive Wiki documentation.
+**Current release:** `v4.3.0` — Aeri-inspired dynamic YouTube Music `WEB_REMIX` client, primary Songs-filter search with continuation & provenance (`OfficialArtTrack` / `YtmCatalogueSong` / explicit fallback), clean-room `same_song` & `qualifiers_agree` matching, adjustable notification sound volume (`0–100%`), bounded custom sound validation, and unified deduplicated notifications across every subsystem.
 
 ## Documentation & Wiki
 

@@ -47,7 +47,10 @@ pub fn normalize_for_compare(value: &str) -> String {
         .nfkd()
         .filter(|ch| !unicode_normalization::char::is_combining_mark(*ch))
         .collect();
-    let lower = folded.to_lowercase().replace('&', " and ");
+    let lower = folded
+        .to_lowercase()
+        .replace(['\u{2019}', '\u{2018}', '\u{2032}', '\u{02bc}', '`'], "'")
+        .replace('&', " and ");
     let cleaned: String = lower
         .chars()
         .map(|c| {
@@ -59,6 +62,37 @@ pub fn normalize_for_compare(value: &str) -> String {
         })
         .collect();
     normalize_whitespace(&cleaned)
+}
+
+/// Normalize an artist credit for strict equality/similarity checks (strips `- Topic`, `VEVO`,
+/// curly/trailing apostrophes like `Marvel83'` vs `Marvel83`, and punctuation).
+pub fn normalize_artist_for_compare(value: &str) -> String {
+    let cleaned = clean_topic_author(value).replace("VEVO", "");
+    let norm = normalize_for_compare(&cleaned);
+    norm.split_whitespace()
+        .map(|tok| tok.trim_matches('\''))
+        .filter(|tok| !tok.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Split compound artist credit lines (`"A, B & C"`, `"A feat. B"`, `"A x B"`) into distinct artists.
+pub fn split_artist_credits(raw: &str) -> Vec<String> {
+    static CREDIT_SPLIT_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r"(?i)\s*(?:,\s*|\s+&\s+|\s+and\s+|\s+(?:feat\.?|ft\.?|featuring|with|avec|con|mit|com)\s+|\s+[x×]\s+)\s*").unwrap()
+    });
+    let cleaned = clean_topic_author(raw);
+    if cleaned.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for part in CREDIT_SPLIT_RE.split(&cleaned) {
+        let p = normalize_whitespace(part);
+        if !p.is_empty() && !out.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&p)) {
+            out.push(p);
+        }
+    }
+    out
 }
 
 pub fn strip_video_noise(title: &str) -> String {

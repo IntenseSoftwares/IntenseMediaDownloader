@@ -147,7 +147,7 @@ pub fn is_audio_artwork_source_eligible(url: &str, kind: ArtworkSourceKind) -> b
 }
 
 /// Classify a known URL heuristically when caller only has a URL and knows whether it came
-/// from a verified ATV track or official music catalogue entry.
+/// from a verified ATV track or a validated YouTube Music catalogue song entry.
 pub fn classify_audio_artwork_url(url: &str, from_verified_atv: bool) -> ArtworkSourceKind {
     let low = url.trim().to_lowercase();
     if low.is_empty() || is_ordinary_video_thumbnail_url(&low) {
@@ -173,7 +173,7 @@ pub fn classify_audio_artwork_url(url: &str, from_verified_atv: bool) -> Artwork
         // Only square Google CDN covers from official catalogue entries qualify.
         if let Some((w, h)) = parse_google_cdn_dims(&low) {
             if is_square_aspect(w, h) {
-                return ArtworkSourceKind::OfficialArtTrackArt;
+                return ArtworkSourceKind::VerifiedCatalogueSquareArt;
             }
         }
         return ArtworkSourceKind::OrdinaryVideoThumbnail;

@@ -612,6 +612,8 @@
                   <span>{j.track.title}</span>
                   {#if j.source_kind === 'ytm_atv' || j.source_kind === 'spotify_matched_atv'}
                     <span class="badge badge-ok" style="margin-left: 6px; font-size: 10px; padding: 1px 4px;">ATV</span>
+                  {:else if j.source_kind === 'ytm_catalogue_song' || j.source_kind === 'spotify_matched_catalogue_song'}
+                    <span class="badge badge-info" style="margin-left: 6px; font-size: 10px; padding: 1px 4px;">Song</span>
                   {:else if j.is_fallback_source}
                     <span class="badge badge-warn" style="margin-left: 6px; font-size: 10px; padding: 1px 4px;">Fallback</span>
                   {/if}

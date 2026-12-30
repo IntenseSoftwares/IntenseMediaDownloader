@@ -4,6 +4,37 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [4.3.0] — Aeri-Inspired YouTube Music Catalogue Matching & Notification Upgrade
+
+### Added
+- **Dynamic InnerTube `WEB_REMIX` Client (`src-tauri/src/ytm_scraper.rs`):**
+  - Dynamically retrieves and caches the live YouTube Music `clientVersion` and anonymous `visitorData` (from `__Secure-YEC` cookie or `VISITOR_DATA`, with `responseContext.visitorData` fallback) on disk (`cache/ytm_client.json`, 24-hour TTL, fallback `1.20261006.10.00` only when unavailable).
+  - Sends full desktop `WEB_REMIX` context (`platform: "DESKTOP"`, `originalUrl`, `visitorData`, UTC offset, `request.useSsl`, `user.lockedSafetyMode`) and headers (`X-Origin`, `X-YouTube-Client-Name: 67`, `X-YouTube-Client-Version`, `X-Goog-Visitor-Id`, anonymous `SOCS=CAISAiAD` cookie).
+  - Structured error taxonomy (`YtmApiError`) covering HTTP 401/403/429, consent/verification gates, region unavailability stubs, invalid JSON, and stale context (`400`), with bounded jittered retries only on transient errors (never bypassing CAPTCHAs, auth, or region limits).
+- **Songs Search Filtering, Continuation & Media Classification (`src-tauri/src/ytm_scraper.rs`, `src-tauri/src/models.rs`):**
+  - Promoted the verified Songs filter (`EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D`) to primary, retaining `EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D` as a controlled fallback.
+  - Added shelf category validation (ignoring non-song shelves during Songs searches), parsing across primary, `appendContinuationItemsAction`, `musicShelfContinuation`, and `sectionListContinuation` responses, video-ID deduplication, preserved search ordering, linked multi-artist credits, and configurable continuation paging (fetched on demand when page 1 lacks a match).
+  - Introduced `MusicMediaClass` (`official_art_track`, `ytm_catalogue_song`, `official_music_video`, `user_generated_video`, `unknown`) plus `source_provenance`, `artists`, `search_rank`, `matching_basis`, and `artwork_provenance` fields (backward-compatible with existing SQLite JSON via `#[serde(default)]`).
+- **Clean-Room `same_song` & `qualifiers_agree` Verification (`src-tauri/src/matcher.rs`, `src-tauri/src/text.rs`):**
+  - Normalizes curly/prime apostrophes (`Marvel83’` vs `Marvel83'`), strips leading artist prefixes and video noise, compares full-title recording variants (`live`, `acoustic`, `remix`, `cover`, `instrumental`, `karaoke`, `clean`, `explicit`, `slowed`, `sped up`, `nightcore`, `extended`, `demo`, `edit`, etc.), validates bracketed qualifier agreement, prevents guest-artist collisions, and applies asymmetric duration tolerance when upgrading edited music videos to full-length catalogue songs.
+  - Prioritizes: 1) verified `OfficialArtTrack` (`MUSIC_VIDEO_TYPE_ATV`), 2) validated `YtmCatalogueSong` (dedicated Songs-filter result with absent MVT — never falsely labeled as ATV), 3) other verified sources, 4) explicit fallback videos.
+- **Adjustable Notification Volume & Universal Provider Notifications (`src-tauri/src/notifications.rs`, `src-tauri/src/settings.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/pipeline.rs`, `src/App.svelte`, `src/views/SettingsView.svelte`):**
+  - Added persisted `sound_volume_percent` (`0–100`, default `60`) applied at playback time across built-in chimes, custom files, previews, and real notifications (`0%` produces silence without altering encoded file gain).
+  - Hardened custom sound loading (`.wav`, `.mp3`, `.ogg`, `.m4a`, non-empty, bounded ≤ 5 MB read).
+  - Added `notify_social_batch`, `notify_universal`, and `notify_conversion` preferences alongside existing individual, playlist/release, batch, and failure settings (`Neither`, `Windows notification`, `Sound`, `Both`).
+  - Added `prepare_unique_notification` backed by SQLite `app_meta` (`notified_events_v1`) to prevent duplicate notifications across views and restarts without blocking the scheduler, wired consistently across Spotify, YouTube Music, YouTube, Instagram, Threads, Facebook, Universal, Direct HTTP, M3U8/HLS, and local Conversions.
+- **Regression Suite (`src-tauri/tests/ytm_catalogue_upgrade.rs`):**
+  - Covers `One Last Dance` (`Marvel83'`, `Arcade Dreams`, `3:54`, live ID `IPqnDXZ_5eo` vs OCR-misread `IPqnDXZ_Seo`), missing-MVT `YtmCatalogueSong` provenance, `Unknown` rejection, qualifier/artist/variant invariants, sound volume bounds, custom sound validation, and persistent notification deduplication.
+
+### Changed
+- **UI Provenance Badges (`src/components/CandidateReviewModal.svelte`, `src/views/MusicVideoView.svelte`, `src/views/DownloadsView.svelte`):**
+  - Clearly distinguishes **Official Art Track** (`ATV`), **YTM Catalogue Song** (`Song`), **Music Video (Fallback)**, **User Upload (Fallback)**, and `source_provenance` / `matching_basis`.
+- **Version bumped to `4.3.0`:** Synchronized across repository version files via `scripts/release/cli.mjs` plus `CITATION.cff`, `README.md`, `THIRD_PARTY_NOTICES.md`, and Wiki pages.
+
+### Fixed
+- **Missing-MVT & Apostrophe Matching:** Valid YouTube Music Songs-filter results without explicit `musicVideoType` are no longer automatically downgraded to video fallbacks, while unfiltered results lacking MVT remain `unknown`. Curly/trailing apostrophes (e.g., `Marvel83'` vs `Marvel83’`) normalize cleanly.
+- **`One Last Dance` Investigation Finding:** Live probing against `music.youtube.com` (client `1.20261213.16.00`) confirmed that `IPqnDXZ_Seo` (capital `S`) returns an empty `musicQueueRenderer`, whereas `IPqnDXZ_5eo` (digit `5`) is the exact live `MUSIC_VIDEO_TYPE_ATV` Art Track (`One Last Dance`, `Marvel83'`, `Arcade Dreams`, `2022`, `3:54`, 544×544 square album art) returned at rank #0 by the Songs filter. No video ID is hardcoded.
+
 ## [4.2.0] — Strict Tutorial Ordering, YouTube Music Artwork Eligibility, Unified Downloads & Wiki
 
 ### Added

@@ -52,6 +52,12 @@ export type AuthorizationMode = 'authorized_only' | 'confirm_discovery';
 export type UpdatePolicy = 'auto' | 'notify' | 'manual';
 export type UpdateChannel = 'stable' | 'nightly';
 export type NotificationChannel = 'none' | 'notification' | 'sound' | 'both';
+export type MusicMediaClass =
+  | 'official_art_track'
+  | 'ytm_catalogue_song'
+  | 'official_music_video'
+  | 'user_generated_video'
+  | 'unknown';
 
 export type AppUpdateState =
   | 'idle'
@@ -279,6 +285,11 @@ export interface MatchCandidate {
   rejection_reasons: string[];
   warnings: string[];
   music_video_type?: string | null;
+  media_class?: MusicMediaClass;
+  source_provenance?: string;
+  artists?: string[];
+  search_rank?: number | null;
+  matching_basis?: string | null;
   is_fallback_source?: boolean;
   selection_note?: string | null;
 }
@@ -337,6 +348,9 @@ export interface TrackJob {
   target_dir: string | null;
   folder_icon_status: string | null;
   source_kind?: string | null;
+  media_class?: MusicMediaClass | null;
+  matching_basis?: string | null;
+  artwork_provenance?: string | null;
   is_fallback_source?: boolean;
   selection_note?: string | null;
 }
@@ -478,10 +492,12 @@ export interface PreviewResult {
 }
 
 export interface NotifyEventPayload {
-  kind: 'individual' | 'playlist' | 'batch' | 'failure';
+  event_key?: string;
+  kind: 'individual' | 'playlist' | 'batch' | 'failure' | 'social_batch' | 'universal' | 'conversion';
   title: string;
   body: string;
   session_id?: string;
+  provider?: string;
 }
 
 export interface ActivitySummary {
@@ -586,8 +602,12 @@ export interface AppSettings {
   notify_playlist: NotificationChannel;
   notify_batch: NotificationChannel;
   notify_failure: NotificationChannel;
+  notify_social_batch: NotificationChannel;
+  notify_universal: NotificationChannel;
+  notify_conversion: NotificationChannel;
   sound_enabled: boolean;
   sound_choice: string;
+  sound_volume_percent: number;
   custom_sound_path: string;
 
   clipboard_watch_enabled: boolean;

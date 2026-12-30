@@ -176,12 +176,16 @@
 
   async function playConfiguredSound() {
     if (!settings || !settings.sound_enabled) return;
+    const rawVol = typeof settings.sound_volume_percent === 'number' ? settings.sound_volume_percent : 60;
+    const vol = Math.max(0, Math.min(100, Math.round(rawVol))) / 100;
+    if (vol === 0) return;
     try {
       const uri = await api.getSoundDataUri(
         settings.sound_choice,
         settings.sound_choice === 'custom' ? settings.custom_sound_path : null,
       );
       const audio = new Audio(uri);
+      audio.volume = vol;
       await audio.play();
     } catch {
       // Non-fatal
@@ -212,7 +216,13 @@
           ? settings.notify_playlist
           : ev.kind === 'failure'
             ? settings.notify_failure
-            : settings.notify_batch;
+            : ev.kind === 'social_batch'
+              ? settings.notify_social_batch
+              : ev.kind === 'universal'
+                ? settings.notify_universal
+                : ev.kind === 'conversion'
+                  ? settings.notify_conversion
+                  : settings.notify_batch;
     if (channel === 'none') return;
 
     const inForeground = windowFocused && !windowMinimized;
@@ -901,7 +911,7 @@
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '4.2.0'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '4.3.0'}</div>
     </div>
   </aside>
 
