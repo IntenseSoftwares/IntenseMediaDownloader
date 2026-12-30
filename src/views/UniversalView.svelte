@@ -1,6 +1,7 @@
 <script lang="ts">
   import { open } from '@tauri-apps/plugin-dialog';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
+  import ConversionOptionsPanel from '../components/ConversionOptionsPanel.svelte';
   import Icon from '../components/Icon.svelte';
   import { api } from '../lib/api';
   import { formatBytes, statusLabel } from '../lib/format';
@@ -9,8 +10,6 @@
     ConflictPolicy,
     ConversionCapability,
     ConversionOptions,
-    ConversionPreset,
-    LocalFileInspectResult,
     UniversalInspectResult,
     UniversalJob,
     UniversalJobStatus,
@@ -20,10 +19,9 @@
     settings: AppSettings;
     jobs: UniversalJob[];
     incomingUrl?: string;
-    incomingPaths?: string[];
     onClearIncoming?: () => void;
-    onClearIncomingPaths?: () => void;
     onSendToMusicVideo?: (url: string) => void;
+    onOpenConverter?: () => void;
     onNavigateDownloads?: () => void;
     onRefresh: () => void;
     onStartTutorial?: () => void;
@@ -33,17 +31,13 @@
     settings,
     jobs,
     incomingUrl = '',
-    incomingPaths = [],
     onClearIncoming,
-    onClearIncomingPaths,
     onSendToMusicVideo,
+    onOpenConverter,
     onNavigateDownloads,
     onRefresh,
     onStartTutorial,
   }: Props = $props();
-
-  type Tab = 'download' | 'convert';
-  let activeTab = $state<Tab>('download');
 
   // Shared options state
   function makeDefaultOptions(): ConversionOptions {
@@ -83,12 +77,11 @@
 
   let opts = $state<ConversionOptions>(makeDefaultOptions());
   let showAdvanced = $state(false);
-  let presets = $state<ConversionPreset[]>([]);
   let busy = $state(false);
   let errorMsg = $state('');
   let feedback = $state('');
 
-  // Download tab state
+  // Download state
   let urlInput = $state('');
   let dlDestDir = $state('');
   let filenameOverride = $state('');
@@ -101,17 +94,6 @@
   let dlTargetFormat = $state('');
   let selectedVariantIdx = $state(0);
   let resourceFilter = $state<'all' | 'video' | 'audio' | 'image' | 'document' | 'archive' | 'other'>('all');
-
-  // Convert tab state
-  interface StagedLocalFile extends LocalFileInspectResult {
-    selected: boolean;
-    targetFormat: string;
-  }
-  let localFiles = $state<StagedLocalFile[]>([]);
-  let convDestMode = $state<'source' | 'custom'>('source');
-  let convDestDir = $state('');
-  let preserveFolderHierarchy = $state(true);
-  let batchApplyFormat = $state('');
 
   // Queue UI state
   let selectedJobIds = $state<Set<string>>(new Set());
@@ -127,29 +109,17 @@
   $effect(() => {
     if (!initializedDefaults) {
       dlDestDir = settings.universal_default_dest || settings.output_dir;
-      convDestDir = settings.universal_default_dest || settings.output_dir;
       keepOriginal = settings.universal_keep_original;
       deleteTemp = settings.universal_delete_temp;
       conflictPolicy = settings.conflict_policy;
       initializedDefaults = true;
-      api.universalListPresets().then((p) => (presets = p)).catch(() => {});
     }
   });
 
   $effect(() => {
     if (incomingUrl) {
-      activeTab = 'download';
       urlInput = urlInput.trim() ? `${urlInput.trim()}\n${incomingUrl}` : incomingUrl;
       onClearIncoming?.();
-    }
-  });
-
-  $effect(() => {
-    if (incomingPaths && incomingPaths.length > 0) {
-      const copy = [...incomingPaths];
-      onClearIncomingPaths?.();
-      activeTab = 'convert';
-      addLocalPaths(copy);
     }
   });
 
@@ -168,9 +138,12 @@
     return ACTIVE_STATUSES.includes(st);
   }
 
-  let activeCount = $derived(jobs.filter((j) => isActive(j.status)).length);
-  let selectableJobs = $derived(jobs.filter((j) => !isActive(j.status)));
-  let allJobsSelected = $derived(selectableJobs.length > 0 && selectableJobs.every((j) => selectedJobIds.has(j.id)));
+  let downloadJobs = $derived(jobs.filter((j) => j.kind !== 'local_convert'));
+  let activeCount = $derived(downloadJobs.filter((j) => isActive(j.status)).length);
+  let selectableJobs = $derived(downloadJobs.filter((j) => !isActive(j.status)));
+  let allJobsSelected = $derived(
+    selectableJobs.length > 0 && selectableJobs.every((j) => selectedJobIds.has(j.id)),
+  );
 
   let filteredResources = $derived.by(() => {
     if (!inspected) return [];
@@ -187,37 +160,13 @@
   );
 
   let activeConvertCategory = $derived.by(() => {
-    if (activeTab === 'download') {
-      if (convertMode === 'convert' && selectedDlCapability) {
-        return selectedDlCapability.output_category;
-      }
-      return inspected?.detected?.category || null;
+    if (convertMode === 'convert' && selectedDlCapability) {
+      return selectedDlCapability.output_category;
     }
-    const sel = localFiles.find((f) => f.selected && f.targetFormat);
-    if (!sel) return null;
-    const cap = sel.valid_outputs.find((c) => c.output_format === sel.targetFormat);
-    return cap?.output_category || sel.detected.category;
+    return inspected?.detected?.category || null;
   });
 
-  let activeTargetFormat = $derived.by(() => {
-    if (activeTab === 'download') return dlTargetFormat;
-    const sel = localFiles.find((f) => f.selected && f.targetFormat);
-    return sel?.targetFormat || '';
-  });
-
-  let commonBatchFormats = $derived.by(() => {
-    const selected = localFiles.filter((f) => f.selected && f.valid_outputs.length > 0);
-    if (selected.length === 0) return [];
-    const seen = new Map<string, string>();
-    for (const f of selected) {
-      for (const cap of f.valid_outputs) {
-        seen.set(cap.output_format, cap.output_display_name);
-      }
-    }
-    return Array.from(seen.entries())
-      .filter(([fmt]) => selected.some((f) => f.valid_outputs.some((c) => c.output_format === fmt)))
-      .map(([format, label]) => ({ format, label }));
-  });
+  let activeTargetFormat = $derived(dlTargetFormat);
 
   function categoryIcon(cat: string | null | undefined): string {
     switch (cat) {
@@ -275,14 +224,6 @@
   async function pickDlDest() {
     const picked = await open({ directory: true, defaultPath: dlDestDir || settings.output_dir });
     if (typeof picked === 'string') dlDestDir = picked;
-  }
-
-  async function pickConvDest() {
-    const picked = await open({ directory: true, defaultPath: convDestDir || settings.output_dir });
-    if (typeof picked === 'string') {
-      convDestDir = picked;
-      convDestMode = 'custom';
-    }
   }
 
   async function inspectFirstUrl() {
@@ -401,148 +342,6 @@
     }
   }
 
-  async function addLocalPaths(paths: string[]) {
-    busy = true;
-    errorMsg = '';
-    feedback = '';
-    const existing = new Set(localFiles.map((f) => f.path));
-    const added: StagedLocalFile[] = [];
-    const errors: string[] = [];
-    for (const p of paths) {
-      if (existing.has(p)) continue;
-      try {
-        const info = await api.universalInspectLocalFile(p);
-        added.push({
-          ...info,
-          selected: info.valid_outputs.length > 0,
-          targetFormat: info.valid_outputs[0]?.output_format || '',
-        });
-        existing.add(p);
-      } catch (e) {
-        errors.push(`${p}: ${String(e)}`);
-      }
-    }
-    if (added.length > 0) {
-      localFiles = [...localFiles, ...added];
-      feedback = `Added ${added.length} local file(s) with detected formats.`;
-    }
-    if (errors.length > 0) {
-      errorMsg = errors.slice(0, 3).join(' | ');
-    }
-    busy = false;
-  }
-
-  async function pickLocalFiles() {
-    const picked = await open({ multiple: true });
-    if (Array.isArray(picked) && picked.length > 0) {
-      await addLocalPaths(picked.filter((x): x is string => typeof x === 'string'));
-    } else if (typeof picked === 'string') {
-      await addLocalPaths([picked]);
-    }
-  }
-
-  async function pickLocalFolder() {
-    const picked = await open({ directory: true });
-    if (typeof picked !== 'string') return;
-    busy = true;
-    errorMsg = '';
-    feedback = '';
-    try {
-      const scanned = await api.universalScanLocalFolder(picked);
-      const existing = new Set(localFiles.map((f) => f.path));
-      const added: StagedLocalFile[] = [];
-      for (const info of scanned) {
-        if (existing.has(info.path)) continue;
-        added.push({
-          ...info,
-          selected: info.valid_outputs.length > 0,
-          targetFormat: info.valid_outputs[0]?.output_format || '',
-        });
-      }
-      localFiles = [...localFiles, ...added];
-      feedback = `Scanned folder: added ${added.length} file(s) (${added.filter((f) => f.valid_outputs.length > 0).length} convertible).`;
-    } catch (e) {
-      errorMsg = String(e);
-    } finally {
-      busy = false;
-    }
-  }
-
-  function applyPreset(preset: ConversionPreset) {
-    opts = { ...opts, ...preset.options };
-    let applied = 0;
-    if (activeTab === 'download') {
-      convertMode = 'convert';
-      dlTargetFormat = preset.output_format;
-      feedback = `Preset '${preset.label}' ready — inspect or paste a matching URL.`;
-      return;
-    }
-    localFiles = localFiles.map((f) => {
-      const matchesIn = preset.input_formats.includes(f.detected.format);
-      const canOut = f.valid_outputs.some((o) => o.output_format === preset.output_format);
-      if (matchesIn && canOut) {
-        applied++;
-        return { ...f, selected: true, targetFormat: preset.output_format };
-      }
-      return f;
-    });
-    feedback =
-      applied > 0
-        ? `Applied '${preset.label}' to ${applied} matching file(s).`
-        : `No staged files match '${preset.label}' (${preset.input_formats.map((s) => s.toUpperCase()).join('/')} → ${preset.output_format.toUpperCase()}).`;
-  }
-
-  function applyBatchFormat() {
-    if (!batchApplyFormat) return;
-    let count = 0;
-    localFiles = localFiles.map((f) => {
-      if (f.selected && f.valid_outputs.some((o) => o.output_format === batchApplyFormat)) {
-        count++;
-        return { ...f, targetFormat: batchApplyFormat };
-      }
-      return f;
-    });
-    feedback = `Set output format to ${batchApplyFormat.toUpperCase()} on ${count} compatible file(s).`;
-  }
-
-  async function submitLocalConversions() {
-    const targets = localFiles.filter((f) => f.selected && f.targetFormat);
-    if (targets.length === 0) {
-      errorMsg = 'Select at least one convertible file with an output format.';
-      return;
-    }
-    busy = true;
-    errorMsg = '';
-    feedback = '';
-    let queued = 0;
-    const errs: string[] = [];
-    for (const f of targets) {
-      try {
-        await api.universalEnqueueLocalConvert({
-          input_path: f.path,
-          destination_dir: convDestMode === 'custom' ? convDestDir || settings.output_dir : null,
-          relative_subpath: preserveFolderHierarchy ? f.relative_subpath : null,
-          target_format: f.targetFormat,
-          keep_original: true,
-          conflict_policy: conflictPolicy,
-          conversion_options: opts,
-        });
-        queued++;
-      } catch (e) {
-        errs.push(`${f.filename}: ${String(e)}`);
-      }
-    }
-    busy = false;
-    if (queued > 0) {
-      feedback = `Queued ${queued} local conversion(s).`;
-      localFiles = localFiles.filter((f) => !(f.selected && f.targetFormat));
-      onRefresh();
-    }
-    if (errs.length > 0) {
-      errorMsg = errs.slice(0, 3).join(' | ');
-    }
-  }
-
   function toggleOneJob(id: string) {
     const next = new Set(selectedJobIds);
     if (next.has(id)) next.delete(id);
@@ -555,16 +354,18 @@
   }
 
   function askClearHistory() {
-    const removable = jobs.filter((j) => ['completed', 'failed', 'cancelled'].includes(j.status)).length;
-    if (removable === 0) return;
+    const removable = downloadJobs.filter((j) =>
+      ['completed', 'failed', 'cancelled'].includes(j.status),
+    );
+    if (removable.length === 0) return;
     confirmAction = {
-      title: 'Clear Universal Job History',
-      message: `Clear ${removable} completed, failed, or cancelled record(s)?`,
-      confirmLabel: `Clear ${removable}`,
+      title: 'Clear Universal Download History',
+      message: `Clear ${removable.length} completed, failed, or cancelled download record(s)?`,
+      confirmLabel: `Clear ${removable.length}`,
       run: async () => {
-        const n = await api.universalClearHistory();
+        await api.universalRemoveBulk(removable.map((j) => j.id));
         selectedJobIds = new Set();
-        feedback = `Cleared ${n} record(s). Output files on disk were preserved.`;
+        feedback = `Cleared ${removable.length} record(s). Output files on disk were preserved.`;
         onRefresh();
       },
     };
@@ -573,9 +374,9 @@
 
 <div class="page-header" data-tour="uni-header">
   <div>
-    <h1 class="page-title">Universal Downloader &amp; Converter</h1>
+    <h1 class="page-title">Universal Downloader</h1>
     <p class="page-subtitle">
-      Direct URLs, webpage resources, HLS streams, and local format conversion — {jobs.length} job(s), {activeCount} active
+      Direct URLs, webpage resources, HLS streams, and optional download-and-convert — {downloadJobs.length} job(s), {activeCount} active
     </p>
   </div>
   <div class="row">
@@ -584,27 +385,23 @@
         <Icon name="help" size={14} /> Tutorial
       </button>
     {/if}
+    {#if onOpenConverter}
+      <button class="btn btn-sm" onclick={onOpenConverter} title="Open dedicated local Converter tab">
+        <Icon name="swap" size={14} /> Converter
+      </button>
+    {/if}
     {#if onNavigateDownloads}
       <button class="btn btn-sm" data-tour="uni-downloads-link" onclick={onNavigateDownloads}>
         <Icon name="download" size={14} /> Manage in Downloads
       </button>
     {/if}
-    <div class="segmented" role="tablist" aria-label="Universal workspace mode" data-tour="uni-tabs">
-      <button role="tab" aria-selected={activeTab === 'download'} class:active={activeTab === 'download'} onclick={() => (activeTab = 'download')}>
-        <Icon name="download" size={14} /> Download
-      </button>
-      <button role="tab" aria-selected={activeTab === 'convert'} class:active={activeTab === 'convert'} onclick={() => (activeTab = 'convert')}>
-        <Icon name="swap" size={14} /> Convert
-      </button>
-    </div>
     <button class="btn" onclick={askClearHistory}>Clear History</button>
     <button class="btn" onclick={onRefresh}><Icon name="refresh" size={14} /> Refresh</button>
   </div>
 </div>
 
 <div class="page-body">
-  {#if activeTab === 'download'}
-    <section class="panel" data-tour="uni-main-panel" style="display: flex; flex-direction: column; gap: 12px;">
+  <section class="panel" data-tour="uni-main-panel" style="display: flex; flex-direction: column; gap: 12px;">
       <div class="section-head" style="margin-bottom: 0;">
         <h2 class="section-title">Universal URL Input (files, webpages, extensionless links, HLS .m3u8)</h2>
         <button class="btn btn-sm" onclick={pasteUrl}><Icon name="paste" size={13} /> Paste</button>
@@ -810,272 +607,13 @@
       </section>
     {/if}
 
-  {:else}
-    <!-- CONVERT TAB -->
-    <section class="panel" style="display: flex; flex-direction: column; gap: 12px;">
-      <div class="section-head" style="margin-bottom: 0;">
-        <div>
-          <h2 class="section-title">Local File &amp; Folder Conversion (100% local, zero uploads)</h2>
-          <p class="muted" style="margin: 2px 0 0;">Drag and drop files here or use the buttons below. Real file types are detected by signature, not just extension.</p>
-        </div>
-        <div class="row">
-          <button class="btn" onclick={pickLocalFiles}><Icon name="file" size={14} /> Add Files</button>
-          <button class="btn" onclick={pickLocalFolder}><Icon name="folder" size={14} /> Add Folder</button>
-        </div>
-      </div>
-
-      {#if presets.length > 0}
-        <div class="row-wrap" style="gap: 5px;">
-          <span class="muted" style="font-size: 11.5px; margin-right: 4px;">Presets:</span>
-          {#each presets as p (p.id)}
-            <button class="btn btn-sm" title={p.description} onclick={() => applyPreset(p)}>
-              {p.label}
-            </button>
-          {/each}
-        </div>
-      {/if}
-
-      <div class="grid-3">
-        <div class="field" style="grid-column: span 2;">
-          <span class="field-label">Output Location</span>
-          <div class="row">
-            <select class="select" style="width: 170px;" bind:value={convDestMode}>
-              <option value="source">Same as source</option>
-              <option value="custom">Custom folder</option>
-            </select>
-            {#if convDestMode === 'custom'}
-              <input class="input" value={convDestDir} readonly />
-              <button class="btn" onclick={pickConvDest}><Icon name="folder" size={14} /> Browse</button>
-            {:else}
-              <label class="check-row" style="margin-left: 8px; font-size: 12px;">
-                <input type="checkbox" bind:checked={preserveFolderHierarchy} /> Preserve folder structure
-              </label>
-            {/if}
-          </div>
-        </div>
-        <div class="field">
-          <span class="field-label">If Output Exists</span>
-          <select class="select" bind:value={conflictPolicy}>
-            <option value="rename">Rename (keep both)</option>
-            <option value="skip">Skip</option>
-            <option value="overwrite">Overwrite</option>
-          </select>
-        </div>
-      </div>
-
-      {#if localFiles.length === 0}
-        <div class="empty-state" style="padding: 26px 20px;">
-          <h3>Drop local files or click Add Files / Add Folder</h3>
-          <p>Supports images (JPG, PNG, WebP, GIF, BMP, TIFF, ICO, SVG), video, audio, Markdown/documents, and archives.</p>
-        </div>
-      {:else}
-        <div class="row-wrap" style="justify-content: space-between;">
-          <div class="row">
-            {#if commonBatchFormats.length > 0}
-              <select class="select" style="width: 190px;" bind:value={batchApplyFormat}>
-                <option value="">Set format for selected…</option>
-                {#each commonBatchFormats as bf}
-                  <option value={bf.format}>{bf.label} ({bf.format.toUpperCase()})</option>
-                {/each}
-              </select>
-              <button class="btn btn-sm" onclick={applyBatchFormat} disabled={!batchApplyFormat}>Apply</button>
-            {/if}
-            <button class="btn btn-ghost btn-sm" onclick={() => (showAdvanced = !showAdvanced)}>
-              <Icon name="settings" size={13} /> {showAdvanced ? 'Hide' : 'Quality'} Options
-            </button>
-          </div>
-          <div class="row">
-            <button class="btn btn-sm" onclick={() => (localFiles = [])}>Clear List</button>
-            <button class="btn btn-primary" onclick={submitLocalConversions} disabled={busy || !localFiles.some((f) => f.selected && f.targetFormat)}>
-              <Icon name="swap" size={14} /> Convert Selected ({localFiles.filter((f) => f.selected && f.targetFormat).length})
-            </button>
-          </div>
-        </div>
-
-        <div class="table-wrap" style="max-height: 290px; overflow-y: auto;">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th style="width: 32px;"></th>
-                <th>File</th>
-                <th>Detected Type</th>
-                <th>Size</th>
-                <th>Convert To</th>
-                <th>Notes</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each localFiles as f (f.path)}
-                {@const cap = f.valid_outputs.find((o) => o.output_format === f.targetFormat)}
-                <tr class:selected={f.selected}>
-                  <td>
-                    <input
-                      class="row-check"
-                      type="checkbox"
-                      checked={f.selected}
-                      disabled={f.valid_outputs.length === 0}
-                      onchange={(e) => {
-                        const chk = (e.currentTarget as HTMLInputElement).checked;
-                        localFiles = localFiles.map((x) => x.path === f.path ? { ...x, selected: chk } : x);
-                      }}
-                    />
-                  </td>
-                  <td class="cell-truncate" title={f.path}>
-                    <div style="font-weight: 500;">{f.filename}</div>
-                    {#if f.relative_subpath}<div class="muted mono" style="font-size: 11px;">{f.relative_subpath}/</div>{/if}
-                  </td>
-                  <td>
-                    <span class="badge {f.detected.extension_mismatch ? 'badge-warn' : ''}" title={f.detected.notes.join(' ')}>
-                      <Icon name={categoryIcon(f.detected.category)} size={12} />
-                      {f.detected.format.toUpperCase()}
-                      {#if f.detected.is_animated} · Anim{/if}
-                    </span>
-                  </td>
-                  <td class="muted" style="white-space: nowrap;">{formatBytes(f.size_bytes)}</td>
-                  <td>
-                    {#if f.valid_outputs.length > 0}
-                      <select
-                        class="select"
-                        style="width: 150px;"
-                        value={f.targetFormat}
-                        onchange={(e) => {
-                          const val = (e.currentTarget as HTMLSelectElement).value;
-                          localFiles = localFiles.map((x) => x.path === f.path ? { ...x, targetFormat: val } : x);
-                        }}
-                      >
-                        {#each f.valid_outputs as out}
-                          <option value={out.output_format}>{out.output_format.toUpperCase()}{out.support_level === 'best_effort' ? ' (best-effort)' : ''}</option>
-                        {/each}
-                      </select>
-                    {:else}
-                      <span class="muted">No converter available</span>
-                    {/if}
-                  </td>
-                  <td class="muted" style="font-size: 11px; max-width: 240px;">
-                    {#if cap?.warning}{cap.warning}{:else if f.detected.extension_mismatch}{f.detected.notes[0]}{:else if f.media_probe?.video_streams?.[0]}{f.media_probe.video_streams[0].codec_name.toUpperCase()} {f.media_probe.video_streams[0].width}×{f.media_probe.video_streams[0].height}{:else}Ready{/if}
-                  </td>
-                  <td>
-                    <button class="btn btn-ghost btn-sm" onclick={() => (localFiles = localFiles.filter((x) => x.path !== f.path))}>
-                      <Icon name="x" size={13} />
-                    </button>
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
-    </section>
-  {/if}
-
   {#if showAdvanced}
-    <section class="panel" style="display: flex; flex-direction: column; gap: 10px;">
-      <div class="section-head" style="margin-bottom: 0;">
-        <h3 class="section-title">Conversion Quality &amp; Output Settings {activeConvertCategory ? `(${statusLabel(activeConvertCategory)})` : ''}</h3>
-        <button class="btn btn-ghost btn-sm" onclick={() => (showAdvanced = false)}><Icon name="x" size={13} /></button>
-      </div>
-
-      <div class="grid-4">
-        {#if activeConvertCategory === 'image' || !activeConvertCategory}
-          <div class="field">
-            <span class="field-label">Image Quality (1–100)</span>
-            <input class="input" type="number" min="1" max="100" bind:value={opts.image_quality} />
-          </div>
-          <div class="field">
-            <span class="field-label">Width (px, optional)</span>
-            <input class="input" type="number" min="1" max="8192" bind:value={opts.image_width} placeholder="Auto" />
-          </div>
-          <div class="field">
-            <span class="field-label">Height (px, optional)</span>
-            <input class="input" type="number" min="1" max="8192" bind:value={opts.image_height} placeholder="Auto" />
-          </div>
-          <div class="field">
-            <span class="field-label">Background Color</span>
-            <input class="input" type="color" bind:value={opts.background_color} style="height: 33px; padding: 2px;" />
-          </div>
-          <label class="check-row"><input type="checkbox" bind:checked={opts.preserve_transparency} /> Preserve transparency</label>
-          <label class="check-row"><input type="checkbox" bind:checked={opts.preserve_aspect_ratio} /> Preserve aspect ratio</label>
-        {/if}
-
-        {#if activeConvertCategory === 'video'}
-          <label class="check-row" style="grid-column: span 2;">
-            <input type="checkbox" bind:checked={opts.remux_if_compatible} /> Remux without re-encoding when compatible
-          </label>
-          <div class="field">
-            <span class="field-label">Video Codec</span>
-            <select class="select" bind:value={opts.video_codec}>
-              <option value="auto">Auto</option>
-              <option value="copy">Copy (stream)</option>
-              <option value="h264">H.264 (MP4 compatible)</option>
-              <option value="h265">H.265 / HEVC</option>
-              <option value="vp9">VP9 (WebM)</option>
-              <option value="av1">AV1</option>
-            </select>
-          </div>
-          <div class="field">
-            <span class="field-label">Quality / CRF (lower = better)</span>
-            <input class="input" type="number" min="0" max="51" bind:value={opts.video_crf} />
-          </div>
-          <div class="field">
-            <span class="field-label">Resolution</span>
-            <select class="select" bind:value={opts.video_resolution}>
-              <option value="original">Original</option>
-              <option value="2160">2160p (4K)</option>
-              <option value="1440">1440p</option>
-              <option value="1080">1080p</option>
-              <option value="720">720p</option>
-              <option value="480">480p</option>
-            </select>
-          </div>
-          <div class="field">
-            <span class="field-label">Frame Rate (FPS, optional)</span>
-            <input class="input" type="number" min="2" max="120" bind:value={opts.video_fps} placeholder="Original" />
-          </div>
-          <label class="check-row"><input type="checkbox" bind:checked={opts.keep_subtitles} /> Keep subtitles</label>
-          <label class="check-row"><input type="checkbox" bind:checked={opts.preserve_chapters} /> Keep chapters</label>
-        {/if}
-
-        {#if activeConvertCategory === 'audio' || (activeConvertCategory === 'video' && activeTargetFormat !== 'gif')}
-          <div class="field">
-            <span class="field-label">Audio Bitrate (kbps)</span>
-            <select class="select" bind:value={opts.audio_bitrate_kbps}>
-              <option value={96}>96 kbps</option>
-              <option value={128}>128 kbps</option>
-              <option value={192}>192 kbps</option>
-              <option value={256}>256 kbps</option>
-              <option value={320}>320 kbps</option>
-            </select>
-          </div>
-          <div class="field">
-            <span class="field-label">Sample Rate (Hz)</span>
-            <select class="select" bind:value={opts.audio_sample_rate}>
-              <option value={null}>Original</option>
-              <option value={44100}>44100 Hz</option>
-              <option value={48000}>48000 Hz</option>
-            </select>
-          </div>
-          <label class="check-row"><input type="checkbox" bind:checked={opts.preserve_metadata} /> Preserve metadata</label>
-        {/if}
-
-        {#if activeConvertCategory === 'document'}
-          <label class="check-row"><input type="checkbox" bind:checked={opts.doc_standalone_html} /> Standalone HTML styling</label>
-          <label class="check-row"><input type="checkbox" bind:checked={opts.doc_sanitize_html} /> Sanitize embedded HTML/scripts</label>
-        {/if}
-
-        {#if activeConvertCategory === 'archive'}
-          <div class="field">
-            <span class="field-label">Compression Level (0–9)</span>
-            <input class="input" type="number" min="0" max="9" bind:value={opts.compression_level} />
-          </div>
-          <label class="check-row"><input type="checkbox" bind:checked={opts.preserve_dir_structure} /> Preserve directory structure</label>
-          <div class="field">
-            <span class="field-label">Password (7Z only, optional)</span>
-            <input class="input" type="password" bind:value={opts.archive_password} placeholder="Leave blank if none" />
-          </div>
-        {/if}
-      </div>
-    </section>
+    <ConversionOptionsPanel
+      bind:opts
+      activeCategory={activeConvertCategory}
+      activeTargetFormat={activeTargetFormat}
+      onClose={() => (showAdvanced = false)}
+    />
   {/if}
 
   {#if errorMsg}<div class="notice notice-err">{errorMsg}</div>{/if}
@@ -1101,14 +639,14 @@
   {/if}
 
   <div class="section-head" style="margin-bottom: -4px;" data-tour="uni-queue-section">
-    <h3 class="section-title">Universal Queue ({jobs.length})</h3>
+    <h3 class="section-title">Universal Download Queue ({downloadJobs.length})</h3>
     <span class="muted">Downloads &amp; conversions use separate bounded concurrency ({settings.concurrency} downloads · {settings.max_concurrent_conversions} conversions).</span>
   </div>
 
-  {#if jobs.length === 0}
+  {#if downloadJobs.length === 0}
     <div class="empty-state">
-      <h3>No universal download or conversion jobs yet</h3>
-      <p>Use the Download or Convert tab above to start a single or batch task.</p>
+      <h3>No universal download jobs yet</h3>
+      <p>Paste a URL above to inspect and download files, webpages, or HLS streams.</p>
     </div>
   {:else}
     <div class="table-wrap">
@@ -1135,7 +673,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each jobs as j (j.id)}
+          {#each downloadJobs as j (j.id)}
             <tr class:selected={selectedJobIds.has(j.id)}>
               <td>
                 <input

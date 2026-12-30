@@ -552,7 +552,18 @@
               {#each preview.collection.sub_playlists as pl}
                 <tr onclick={() => togglePlaylist(pl.playlist_id)} style="cursor: pointer;">
                   <td><input type="checkbox" checked={selectedPlaylistIds.has(pl.playlist_id)} onchange={() => togglePlaylist(pl.playlist_id)} /></td>
-                  <td>{pl.title}</td>
+                  <td>
+                    <div class="row" style="gap: 8px; align-items: center;">
+                      {#if pl.artwork_url}
+                        <img
+                          src={pl.artwork_url}
+                          alt={pl.title}
+                          style="width: 34px; height: 34px; border-radius: 5px; object-fit: cover; flex-shrink: 0;"
+                        />
+                      {/if}
+                      <span>{pl.title}</span>
+                    </div>
+                  </td>
                   <td>{pl.track_count ?? '—'}</td>
                   <td class="mono muted">{pl.music_url}</td>
                 </tr>

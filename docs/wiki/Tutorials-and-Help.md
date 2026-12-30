@@ -10,7 +10,7 @@ Intense Media Downloader ships with a deterministic, **top-to-bottom guided tuto
 - **Graceful missing-element handling:** If a target selector is currently hidden or unavailable (for example, conditional controls or optional features), steps either fall back to `fallbackTarget` or skip/explain (`whenMissing: 'skip' | 'explain'`) without freezing the app.
 - **Complete page coverage:** Every page walkthrough covers main controls, secondary inputs, filters, selection actions, settings, status indicators, error handling, and advanced controls rather than a handful of introductory tips.
 
-## Full Application Tour (9 Sections)
+## Full Application Tour (10 Sections)
 
 Matches sidebar order exactly (no separate History page):
 
@@ -18,11 +18,12 @@ Matches sidebar order exactly (no separate History page):
 2. **Bulk Import**
 3. **Social Media**
 4. **Universal Downloader**
-5. **M3U8 & Direct**
-6. **Downloads** (Active, Completed, All, and Sessions & Batches)
-7. **Failed** (Failures vs. Needs Review / Auth)
-8. **Music Library**
-9. **Settings** (including all 15 Settings subsections in sidebar order)
+5. **Converter**
+6. **M3U8 & Direct**
+7. **Downloads** (Active, Completed, All, and Sessions & Batches)
+8. **Failed** (Failures vs. Needs Review / Auth)
+9. **Music Library**
+10. **Settings** (including all 15 Settings subsections in sidebar order)
 
 ## Controls & Persistence
 

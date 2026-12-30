@@ -1382,6 +1382,7 @@ export type AppPage =
   | 'social'
   | 'downloads'
   | 'universal'
+  | 'converter'
   | 'm3u8'
   | 'library'
   | 'failed'

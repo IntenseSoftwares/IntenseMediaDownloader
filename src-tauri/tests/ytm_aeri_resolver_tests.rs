@@ -530,7 +530,8 @@ fn negative_matching_cases_reject_accurately() {
     let no_src_artist = make_source("Take On Me", &[], Some(244.0));
     assert!(prepare_aeri_source(&no_src_artist).is_none());
 
-    // Source primary artist appearing only as a featured guest on another artist's song.
+    // Aeri's actual same_song() does NOT impose a primary_guest_only restriction:
+    // artist ordering is irrelevant as long as every source artist is credited on the candidate.
     let feat_src = make_source("Feedback", &[("OVERWERK", None)], Some(240.0));
     let feat_prep = prepare_aeri_source(&feat_src).unwrap();
     let feat_cand = make_song(
@@ -539,7 +540,7 @@ fn negative_matching_cases_reject_accurately() {
         &[("Other Lead", None), ("OVERWERK", None)],
         Some(240.0),
     );
-    assert!(!evaluate_same_song(&feat_prep, &feat_cand, false).passed);
+    assert!(evaluate_same_song(&feat_prep, &feat_cand, false).passed);
 
     // Explicit track excluded when clean_only = true.
     let exp_src = make_source("WAP", &[("Cardi B", None)], Some(187.0));
@@ -1022,7 +1023,7 @@ fn candidate_confirmed_prefix_negative_guards() {
     let only_remainder = make_song("finSong0001", "Finale", &[("OVERWERK", None)], Some(240.0));
     assert!(!evaluate_same_song(&genuine_prep, &only_remainder, false).passed);
 
-    // 11. Source primary artist appearing only as featured guest on candidate with prefix.
+    // 11. Order-independent artists: candidate credits both URUBU and OVERWERK, so Aeri accepts it.
     let guest_cand = make_song(
         "guestSong01",
         "Heritage (feat. OVERWERK)",
@@ -1031,7 +1032,7 @@ fn candidate_confirmed_prefix_negative_guards() {
     );
     let guest_src = make_source("URUBU - Heritage", &[("OVERWERK", None)], Some(270.0));
     let guest_prep = prepare_aeri_source(&guest_src).unwrap();
-    assert!(!evaluate_same_song(&guest_prep, &guest_cand, false).passed);
+    assert!(evaluate_same_song(&guest_prep, &guest_cand, false).passed);
 }
 
 #[test]

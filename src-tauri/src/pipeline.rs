@@ -52,11 +52,14 @@ use crate::ytdlp::{
     MediaExtractor, ProgressUpdate, VideoDownloadRequest, YtDlpProcessEngine,
 };
 use crate::ytm_aeri_resolver::{
-    apply_album_song_swaps, apply_resolved_song_to_job, merge_artist_credits,
-    parse_album_queue_songs, resolve_song_with_aeri_for_source,
+    apply_album_song_swaps, apply_resolved_song_to_job, is_native_aeri_song_track,
+    merge_artist_credits, parse_album_queue_songs, resolve_song_with_aeri_for_source,
+    PROVENANCE_NATIVE_ALBUM, PROVENANCE_NATIVE_ARTIST_RELEASE, PROVENANCE_NATIVE_PLAYLIST,
+    PROVENANCE_NATIVE_SONG,
 };
 use crate::ytm_scraper::{
-    extract_best_channel_avatar, extract_best_release_artwork, YouTubeMusicScraper,
+    extract_best_channel_avatar, extract_best_release_artwork, MusicTrackRow,
+    YouTubeMusicScraper, YtmTarget,
 };
 use async_trait::async_trait;
 use serde_json::Value;
@@ -357,6 +360,17 @@ impl PipelineService {
         ) {
             self.resolve_youtube_channel(&parsed, mode, settings, selected_channel_tab)
                 .await?
+        } else if parsed.resource_type == ResourceType::Album
+            && matches!(parsed.provider.as_str(), "youtube" | "youtube_music")
+            && mode == DownloadMode::Audio
+            && settings.prefer_youtube_music_audio
+        {
+            let album_id = parsed
+                .resource_id
+                .clone()
+                .ok_or_else(|| "Could not extract YouTube Music album browse ID.".to_string())?;
+            self.resolve_ytm_album(&album_id, settings, PROVENANCE_NATIVE_ALBUM, None)
+                .await?
         } else if parsed.resource_type == ResourceType::Playlist {
             self.resolve_youtube_playlist(&parsed, mode, settings)
                 .await?
@@ -374,15 +388,116 @@ impl PipelineService {
                     .or_else(|| parsed.canonical_url.clone())
                     .unwrap_or_else(|| parsed.raw_input.clone()),
             };
-            let ytdlp = self.build_ytdlp(settings);
             let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
+            let vid_pre = parsed
+                .video_id
+                .clone()
+                .or_else(|| extract_video_id_from_url(&target_url));
+
+            // Fast native path for individual verified YouTube Music songs (no yt-dlp pre-scrape, no rematching).
+            if mode == DownloadMode::Audio && settings.prefer_youtube_music_audio {
+                if let Some(ref vid) = vid_pre {
+                    if let Ok(ytm_info) = scraper.inspect_music_track(vid).await {
+                        if ytm_info.is_atv() && !ytm_info.title.is_empty() {
+                            let clean_credits = merge_artist_credits(
+                                &if !ytm_info.artist_credits.is_empty() {
+                                    ytm_info.artist_credits.clone()
+                                } else {
+                                    ytm_info
+                                        .artists
+                                        .iter()
+                                        .map(|name| ArtistCredit {
+                                            name: name.clone(),
+                                            id: None,
+                                        })
+                                        .collect()
+                                },
+                                &[],
+                            );
+                            let artists: Vec<String> =
+                                clean_credits.iter().map(|c| c.name.clone()).collect();
+                            let primary_artist = artists.first().cloned().unwrap_or_default();
+                            let artwork = ytm_info
+                                .artwork_url
+                                .clone()
+                                .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                                .map(|u| upgrade_ytm_square_artwork_url(&u));
+                            let mut source_ids = HashMap::new();
+                            source_ids.insert("youtube".into(), vid.clone());
+                            let mut prov = HashMap::new();
+                            prov.insert("artists".into(), "ytm_next".into());
+                            prov.insert("aeri_source".into(), PROVENANCE_NATIVE_SONG.into());
+                            let mut orig_meta = HashMap::new();
+                            if let Some(ref aid) = ytm_info.album_id {
+                                orig_meta.insert("album_id".into(), Value::String(aid.clone()));
+                            }
+                            let music_url = as_music_track_url(vid);
+                            let track = TrackMetadata {
+                                title: ytm_info.title.clone(),
+                                primary_artist: primary_artist.clone(),
+                                artists,
+                                artist_credits: clean_credits,
+                                album: ytm_info.album.clone(),
+                                duration_seconds: ytm_info.duration_seconds,
+                                release_year: ytm_info.release_year,
+                                artwork_url: artwork.clone(),
+                                collection_position: Some(1),
+                                source_ids,
+                                source_url: Some(music_url.clone()),
+                                is_explicit: ytm_info.is_explicit.then_some(true),
+                                provenance: prov,
+                                original_metadata: orig_meta,
+                                media_mode: DownloadMode::Audio,
+                                channel_name: (!primary_artist.is_empty())
+                                    .then_some(primary_artist.clone()),
+                                video_type: Some("MUSIC_VIDEO_TYPE_ATV".into()),
+                                ..Default::default()
+                            };
+                            let col = CollectionMetadata {
+                                name: ytm_info.title,
+                                owner: (!primary_artist.is_empty()).then_some(primary_artist.clone()),
+                                channel_name: (!primary_artist.is_empty()).then_some(primary_artist),
+                                resource_type: ResourceType::Track,
+                                source_provider: "youtube_music".into(),
+                                source_id: Some(vid.clone()),
+                                source_url: Some(music_url),
+                                artwork_url: artwork,
+                                total_reported: Some(1),
+                                tracks: vec![track],
+                                freshness: MetadataFreshness::Current,
+                                is_complete: true,
+                                media_mode: DownloadMode::Audio,
+                                provenance: vec![PROVENANCE_NATIVE_SONG.into()],
+                                ..Default::default()
+                            };
+                            let destination_preview = build_collection_folder(
+                                Path::new(&settings.output_dir),
+                                &col,
+                                &settings.folder_structure,
+                                &settings.playlist_folder_template,
+                                &settings.release_folder_template,
+                                &settings.video_channel_folder_template,
+                            )
+                            .to_string_lossy()
+                            .to_string();
+                            return Ok(PreviewResult {
+                                parsed,
+                                collection: col,
+                                available_formats: Vec::new(),
+                                destination_preview,
+                                mode_mismatch_message: None,
+                            });
+                        }
+                    }
+                }
+            }
+
+            let ytdlp = self.build_ytdlp(settings);
             let info = ytdlp.inspect_url(&target_url, false).await?;
             if mode == DownloadMode::Video {
                 available_formats = extract_video_formats(&info);
             }
-            let vid_opt = parsed
-                .video_id
-                .clone()
+            let vid_opt = vid_pre
                 .or_else(|| info.get("id").and_then(|v| v.as_str()).map(str::to_string));
             let ytm_info = if mode == DownloadMode::Audio && settings.prefer_youtube_music_audio {
                 if let Some(ref vid) = vid_opt {
@@ -568,6 +683,260 @@ impl PipelineService {
         })
     }
 
+    /// Build a `TrackMetadata` from a native YouTube Music row, preserving official music
+    /// metadata, artwork, explicit flag, album ID, artist IDs, and optional Android VR swap provenance.
+    fn track_from_native_ytm_row(
+        row: MusicTrackRow,
+        position: u32,
+        total_tracks: Option<u32>,
+        fallback_album: Option<&str>,
+        fallback_album_id: Option<&str>,
+        fallback_artwork: Option<&str>,
+        release_year: Option<i32>,
+        artist_fallback: Option<&str>,
+        aeri_source_provenance: &str,
+    ) -> TrackMetadata {
+        let is_explicit_video = matches!(
+            row.video_type.trim().to_ascii_uppercase().as_str(),
+            "MUSIC_VIDEO_TYPE_OMV"
+                | "MUSIC_VIDEO_TYPE_UGC"
+                | "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"
+        );
+        let raw_credits: Vec<ArtistCredit> = if !row.artist_credits.is_empty() {
+            row.artist_credits
+        } else if !row.artist.trim().is_empty() {
+            vec![ArtistCredit {
+                name: row.artist,
+                id: None,
+            }]
+        } else if let Some(af) = artist_fallback.filter(|s| !s.trim().is_empty()) {
+            vec![ArtistCredit {
+                name: af.to_string(),
+                id: None,
+            }]
+        } else {
+            Vec::new()
+        };
+        let artist_credits = merge_artist_credits(&raw_credits, &[]);
+        let artists: Vec<String> = artist_credits.iter().map(|c| c.name.clone()).collect();
+        let primary_artist = artists.first().cloned().unwrap_or_default();
+
+        let artwork_url = row
+            .artwork_url
+            .filter(|u| !is_ordinary_video_thumbnail_url(u))
+            .map(|u| upgrade_ytm_square_artwork_url(&u))
+            .or_else(|| {
+                fallback_artwork
+                    .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                    .map(upgrade_ytm_square_artwork_url)
+            });
+
+        let mut source_ids = HashMap::new();
+        source_ids.insert("youtube".to_string(), row.id.clone());
+
+        let mut provenance = HashMap::new();
+        provenance.insert("artists".to_string(), "ytm_native".to_string());
+        if !is_explicit_video {
+            provenance.insert("aeri_source".to_string(), aeri_source_provenance.to_string());
+        }
+        let mut original_metadata = HashMap::new();
+        if let Some(orig_vid) = row.original_video_id {
+            provenance.insert(
+                "album_queue_swap".to_string(),
+                "android_vr_album_queue".to_string(),
+            );
+            original_metadata.insert("original_video_id".to_string(), Value::String(orig_vid));
+        }
+        if let Some(ref aid) = row.album_id.as_deref().or(fallback_album_id) {
+            original_metadata.insert("album_id".to_string(), Value::String((*aid).to_string()));
+        }
+
+        TrackMetadata {
+            title: if row.title.trim().is_empty() {
+                row.id.clone()
+            } else {
+                row.title
+            },
+            primary_artist: primary_artist.clone(),
+            artists,
+            artist_credits,
+            album: row
+                .album
+                .or_else(|| fallback_album.map(str::to_string)),
+            album_artist: artist_fallback.map(str::to_string),
+            duration_seconds: row.duration_seconds,
+            track_number: Some(position),
+            total_tracks,
+            collection_position: Some(position),
+            release_year,
+            artwork_url,
+            source_ids,
+            source_url: Some(as_music_track_url(&row.id)),
+            is_explicit: row.is_explicit.then_some(true),
+            provenance,
+            original_metadata,
+            media_mode: DownloadMode::Audio,
+            channel_name: artist_fallback
+                .map(str::to_string)
+                .or_else(|| (!primary_artist.is_empty()).then_some(primary_artist)),
+            video_type: (!row.video_type.is_empty()).then_some(row.video_type),
+            ..Default::default()
+        }
+    }
+
+    /// Resolve an official YouTube Music album/single/EP (`MPRE...`) directly through native
+    /// InnerTube `browse`, including the strict Android VR `album_queue` song replacement.
+    async fn resolve_ytm_album(
+        &self,
+        browse_id: &str,
+        settings: &AppSettings,
+        aeri_source_provenance: &str,
+        channel_artist_override: Option<&str>,
+    ) -> Result<CollectionMetadata, String> {
+        let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
+        let album = scraper.fetch_album(browse_id).await?;
+        let album_artist = channel_artist_override
+            .map(clean_topic_author)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                album
+                    .artists
+                    .first()
+                    .map(|a| clean_topic_author(&a.name))
+                    .filter(|s| !s.is_empty())
+            });
+        let official_art = album
+            .artwork_url
+            .clone()
+            .filter(|u| !is_ordinary_video_thumbnail_url(u))
+            .map(|u| upgrade_ytm_square_artwork_url(&u));
+        let total = album.tracks.len() as u32;
+        let mut tracks = Vec::with_capacity(album.tracks.len());
+        for (idx, row) in album.tracks.into_iter().enumerate() {
+            let mut trk = Self::track_from_native_ytm_row(
+                row,
+                (idx + 1) as u32,
+                Some(total),
+                Some(&album.title),
+                Some(&album.browse_id),
+                official_art.as_deref(),
+                album.release_year,
+                album_artist.as_deref(),
+                aeri_source_provenance,
+            );
+            trk.playlist_title = Some(album.title.clone());
+            tracks.push(trk);
+        }
+
+        let mut notes = vec![format!(
+            "Resolved {} '{}' directly via YouTube Music native catalogue ({total} track(s)).",
+            album.kind, album.title
+        )];
+        if let Some(vr_note) = album.vr_swap_note {
+            self.logs.info("youtube", &vr_note, "", None);
+            notes.push(vr_note);
+        }
+
+        let source_url = album
+            .playlist_id
+            .as_deref()
+            .map(as_music_playlist_url)
+            .unwrap_or_else(|| format!("https://music.youtube.com/browse/{}", album.browse_id));
+
+        Ok(CollectionMetadata {
+            name: album.title,
+            owner: album_artist.clone(),
+            channel_name: album_artist,
+            resource_type: ResourceType::Album,
+            source_provider: "youtube_music".into(),
+            source_id: Some(album.browse_id),
+            source_url: Some(source_url),
+            artwork_url: official_art,
+            total_reported: Some(total),
+            tracks,
+            freshness: MetadataFreshness::Current,
+            resolver_notes: notes,
+            is_complete: total > 0,
+            provenance: vec![aeri_source_provenance.into()],
+            media_mode: DownloadMode::Audio,
+            ..Default::default()
+        })
+    }
+
+    /// Resolve a YouTube Music playlist natively through InnerTube `browse` with full
+    /// sequential continuation pagination (never pulling recommendation shelves).
+    async fn resolve_ytm_playlist_native(
+        &self,
+        playlist_id: &str,
+        settings: &AppSettings,
+        aeri_source_provenance: &str,
+    ) -> Result<CollectionMetadata, String> {
+        let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
+        let pl = scraper.fetch_music_playlist_info(playlist_id).await?;
+        if pl.tracks.is_empty() {
+            return Err(format!(
+                "YouTube Music returned no songs for playlist {playlist_id}."
+            ));
+        }
+        let pl_title = pl
+            .title
+            .clone()
+            .map(|s| s.replace("Album - ", "").trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("Playlist {playlist_id}"));
+        let official_art = pl
+            .artwork_url
+            .clone()
+            .filter(|u| !is_ordinary_video_thumbnail_url(u))
+            .map(|u| upgrade_ytm_square_artwork_url(&u));
+        let owner = pl
+            .owner
+            .as_deref()
+            .map(clean_topic_author)
+            .filter(|s| !s.is_empty());
+        let total = pl.tracks.len() as u32;
+        let mut tracks = Vec::with_capacity(pl.tracks.len());
+        for (idx, row) in pl.tracks.into_iter().enumerate() {
+            let mut trk = Self::track_from_native_ytm_row(
+                row,
+                (idx + 1) as u32,
+                Some(total),
+                None,
+                None,
+                None,
+                None,
+                owner.as_deref(),
+                aeri_source_provenance,
+            );
+            trk.playlist_title = Some(pl_title.clone());
+            tracks.push(trk);
+        }
+        let note = format!(
+            "Resolved playlist '{}' directly via YouTube Music native catalogue ({total} track(s) across {} page(s)).",
+            pl_title, pl.pages_fetched
+        );
+        self.logs.info("youtube", &note, "", None);
+
+        Ok(CollectionMetadata {
+            name: pl_title,
+            owner: owner.clone(),
+            channel_name: owner,
+            resource_type: ResourceType::Playlist,
+            source_provider: "youtube_music".into(),
+            source_id: Some(pl.playlist_id.clone()),
+            source_url: Some(as_music_playlist_url(&pl.playlist_id)),
+            artwork_url: official_art,
+            total_reported: pl.reported_count.or(Some(total)),
+            tracks,
+            freshness: MetadataFreshness::Current,
+            resolver_notes: vec![note],
+            is_complete: total > 0,
+            provenance: vec![aeri_source_provenance.into()],
+            media_mode: DownloadMode::Audio,
+            ..Default::default()
+        })
+    }
+
     async fn resolve_youtube_playlist(
         &self,
         parsed: &ParsedInput,
@@ -589,6 +958,34 @@ impl PipelineService {
         } else {
             as_youtube_playlist_url(&playlist_id)
         };
+
+        // Native YouTube Music collection resolution FIRST for direct Audio playlists/albums!
+        if mode == DownloadMode::Audio && settings.prefer_youtube_music_audio {
+            let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
+            if playlist_id.starts_with("OLAK") {
+                if let Ok(Some(YtmTarget::Album(album_id))) = scraper.resolve_url(&target_url).await
+                {
+                    if let Ok(album_col) = self
+                        .resolve_ytm_album(&album_id, settings, PROVENANCE_NATIVE_ALBUM, None)
+                        .await
+                    {
+                        return Ok(album_col);
+                    }
+                }
+            }
+            if let Ok(pl_col) = self
+                .resolve_ytm_playlist_native(&playlist_id, settings, PROVENANCE_NATIVE_PLAYLIST)
+                .await
+            {
+                return Ok(pl_col);
+            }
+            self.logs.warn(
+                "youtube",
+                format!("Native YTM playlist lookup unavailable for {playlist_id}; falling back to yt-dlp metadata inspection"),
+                "",
+                None,
+            );
+        }
 
         self.logs.info(
             "youtube",
@@ -975,7 +1372,6 @@ impl PipelineService {
         selected_tab_override: Option<String>,
     ) -> Result<CollectionMetadata, String> {
         let (root_url, explicit_tab) = normalize_channel_url(&parsed.raw_input)?;
-        let ytdlp = self.build_ytdlp(settings);
         let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
 
         let chosen_tab = selected_tab_override
@@ -984,6 +1380,289 @@ impl PipelineService {
                 DownloadMode::Audio => settings.default_audio_channel_tab.clone(),
                 DownloadMode::Video => settings.default_video_channel_tab.clone(),
             });
+
+        // Native YouTube Music artist / collection architecture for Direct Audio channels!
+        // Uses navigation/resolve_url -> native artist browse -> paginated release shelves ->
+        // native album/playlist pages without running yt-dlp on ordinary YouTube channel tabs.
+        if mode == DownloadMode::Audio && settings.prefer_youtube_music_audio {
+            match scraper.resolve_url(&root_url).await {
+                Ok(Some(YtmTarget::Artist(browse_id))) => {
+                    match scraper.fetch_artist(&browse_id).await {
+                        Ok(artist) => {
+                            let mut release_cards: Vec<DiscoveredPlaylist> = Vec::new();
+                            let mut seen_rel: HashSet<String> = HashSet::new();
+                            for shelf in &artist.releases {
+                                let all_cards =
+                                    scraper.fetch_all_artist_releases(shelf, 25).await;
+                                for card in all_cards {
+                                    let YtmTarget::Album(album_id) = card.target else {
+                                        continue;
+                                    };
+                                    if !seen_rel.insert(album_id.clone()) {
+                                        continue;
+                                    }
+                                    let music_url =
+                                        format!("https://music.youtube.com/browse/{album_id}");
+                                    let web_url = card
+                                        .playlist_id
+                                        .as_deref()
+                                        .map(as_youtube_playlist_url)
+                                        .unwrap_or_else(|| music_url.clone());
+                                    let display_title = if !card.subtitle.is_empty() {
+                                        format!("{} ({})", card.title, card.subtitle)
+                                    } else {
+                                        card.title
+                                    };
+                                    release_cards.push(DiscoveredPlaylist {
+                                        playlist_id: album_id,
+                                        url: web_url,
+                                        music_url,
+                                        title: display_title,
+                                        uploader: Some(artist.name.clone()),
+                                        artwork_url: card
+                                            .artwork_url
+                                            .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                                            .map(|u| upgrade_ytm_square_artwork_url(&u)),
+                                        track_count: card.track_count,
+                                        selected: true,
+                                    });
+                                }
+                            }
+
+                            let mut playlist_cards: Vec<DiscoveredPlaylist> = Vec::new();
+                            let mut seen_pl: HashSet<String> = HashSet::new();
+                            for card in artist.playlists {
+                                let YtmTarget::Playlist(pid) = card.target else {
+                                    continue;
+                                };
+                                if !seen_pl.insert(pid.clone()) {
+                                    continue;
+                                }
+                                playlist_cards.push(DiscoveredPlaylist {
+                                    playlist_id: pid.clone(),
+                                    url: as_youtube_playlist_url(&pid),
+                                    music_url: as_music_playlist_url(&pid),
+                                    title: card.title,
+                                    uploader: Some(artist.name.clone()),
+                                    artwork_url: card
+                                        .artwork_url
+                                        .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                                        .map(|u| upgrade_ytm_square_artwork_url(&u)),
+                                    track_count: card.track_count,
+                                    selected: true,
+                                });
+                            }
+
+                            let mut channel_artwork_url = artist
+                                .artwork_url
+                                .clone()
+                                .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                                .map(|u| upgrade_ytm_square_artwork_url(&u));
+                            if channel_artwork_url.is_none() {
+                                channel_artwork_url =
+                                    scraper.fetch_channel_avatar_html(&root_url).await;
+                            }
+
+                            let actual_tab = if chosen_tab == "playlists" {
+                                if !playlist_cards.is_empty() {
+                                    "playlists".to_string()
+                                } else {
+                                    "releases".to_string()
+                                }
+                            } else if !release_cards.is_empty() {
+                                "releases".to_string()
+                            } else if !playlist_cards.is_empty() {
+                                "playlists".to_string()
+                            } else {
+                                chosen_tab.clone()
+                            };
+
+                            let chosen_lists = if actual_tab == "playlists" {
+                                playlist_cards
+                            } else {
+                                release_cards
+                            };
+                            let count = chosen_lists.len() as u32;
+                            let rtype = if actual_tab == "playlists" {
+                                ResourceType::ChannelPlaylists
+                            } else {
+                                ResourceType::ChannelReleases
+                            };
+                            let mut available_tabs = vec!["releases".into(), "playlists".into()];
+                            if !artist.top_songs.is_empty() {
+                                available_tabs.push("top_songs".into());
+                            }
+
+                            if chosen_tab == "top_songs" && !artist.top_songs.is_empty() {
+                                let total = artist.top_songs.len() as u32;
+                                let tracks: Vec<TrackMetadata> = artist
+                                    .top_songs
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, row)| {
+                                        Self::track_from_native_ytm_row(
+                                            row,
+                                            (i + 1) as u32,
+                                            Some(total),
+                                            None,
+                                            None,
+                                            None,
+                                            None,
+                                            Some(&artist.name),
+                                            PROVENANCE_NATIVE_ARTIST_RELEASE,
+                                        )
+                                    })
+                                    .collect();
+                                return Ok(CollectionMetadata {
+                                    name: format!("{} (Top Songs)", artist.name),
+                                    owner: Some(artist.name.clone()),
+                                    channel_name: Some(artist.name),
+                                    channel_url: Some(root_url.clone()),
+                                    source_id: Some(browse_id),
+                                    artwork_url: channel_artwork_url.clone(),
+                                    channel_artwork_url,
+                                    resource_type: ResourceType::Artist,
+                                    source_provider: "youtube_music".into(),
+                                    source_url: Some(format!("{root_url}/top_songs")),
+                                    total_reported: Some(total),
+                                    available_tabs,
+                                    selected_tab: Some("top_songs".into()),
+                                    tracks,
+                                    freshness: MetadataFreshness::Current,
+                                    is_complete: true,
+                                    provenance: vec![PROVENANCE_NATIVE_ARTIST_RELEASE.into()],
+                                    media_mode: DownloadMode::Audio,
+                                    resolver_notes: vec![format!(
+                                        "Loaded {total} native YouTube Music top song(s) directly (no rematching)."
+                                    )],
+                                    ..Default::default()
+                                });
+                            }
+
+                            return Ok(CollectionMetadata {
+                                name: format!("{} ({actual_tab})", artist.name),
+                                owner: Some(artist.name.clone()),
+                                channel_name: Some(artist.name),
+                                channel_url: Some(root_url.clone()),
+                                source_id: Some(browse_id.clone()),
+                                artwork_url: channel_artwork_url.clone(),
+                                channel_artwork_url,
+                                resource_type: rtype,
+                                source_provider: "youtube_music".into(),
+                                source_url: Some(format!("{root_url}/{actual_tab}")),
+                                total_reported: Some(count),
+                                available_tabs,
+                                selected_tab: Some(actual_tab),
+                                sub_playlists: chosen_lists,
+                                freshness: if count > 0 {
+                                    MetadataFreshness::Current
+                                } else {
+                                    MetadataFreshness::Unavailable
+                                },
+                                is_complete: count > 0,
+                                media_mode: DownloadMode::Audio,
+                                provenance: vec![PROVENANCE_NATIVE_ARTIST_RELEASE.into()],
+                                resolver_notes: if count == 0 {
+                                    vec!["No public Music releases or playlists were found on this artist page.".into()]
+                                } else {
+                                    vec![format!(
+                                        "Resolved native YouTube Music artist page ({browse_id}) with {count} release(s)/playlist(s), including paginated shelves. Official album song lists and artwork will be loaded directly without video-to-song rematching."
+                                    )]
+                                },
+                                ..Default::default()
+                            });
+                        }
+                        Err(err) => {
+                            self.logs.warn(
+                                "youtube",
+                                format!("Native YTM artist browse failed for {browse_id}; falling back to channel discovery"),
+                                err,
+                                None,
+                            );
+                        }
+                    }
+                }
+                Ok(Some(YtmTarget::Album(album_id))) => {
+                    return self
+                        .resolve_ytm_album(&album_id, settings, PROVENANCE_NATIVE_ALBUM, None)
+                        .await;
+                }
+                Ok(Some(YtmTarget::Playlist(pid))) => {
+                    return self
+                        .resolve_ytm_playlist_native(&pid, settings, PROVENANCE_NATIVE_PLAYLIST)
+                        .await;
+                }
+                Ok(Some(YtmTarget::Song(vid))) => {
+                    let ytm_info = scraper.inspect_music_track(&vid).await?;
+                    if !ytm_info.is_atv() {
+                        return Err(format!(
+                            "Channel URL resolved to non-song video ({vid}); open it directly as an individual video."
+                        ));
+                    }
+                    let art = ytm_info
+                        .artwork_url
+                        .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                        .map(|u| upgrade_ytm_square_artwork_url(&u));
+                    let mut source_ids = HashMap::new();
+                    source_ids.insert("youtube".into(), vid.clone());
+                    let mut prov = HashMap::new();
+                    prov.insert("aeri_source".into(), PROVENANCE_NATIVE_SONG.into());
+                    let artists = ytm_info.artists.clone();
+                    let primary = artists.first().cloned().unwrap_or_default();
+                    return Ok(CollectionMetadata {
+                        name: ytm_info.title.clone(),
+                        owner: (!primary.is_empty()).then_some(primary.clone()),
+                        channel_name: (!primary.is_empty()).then_some(primary.clone()),
+                        resource_type: ResourceType::Track,
+                        source_provider: "youtube_music".into(),
+                        source_id: Some(vid.clone()),
+                        source_url: Some(as_music_track_url(&vid)),
+                        artwork_url: art.clone(),
+                        total_reported: Some(1),
+                        tracks: vec![TrackMetadata {
+                            title: ytm_info.title,
+                            primary_artist: primary,
+                            artists,
+                            artist_credits: ytm_info.artist_credits,
+                            album: ytm_info.album,
+                            duration_seconds: ytm_info.duration_seconds,
+                            release_year: ytm_info.release_year,
+                            artwork_url: art,
+                            collection_position: Some(1),
+                            source_ids,
+                            source_url: Some(as_music_track_url(&vid)),
+                            provenance: prov,
+                            media_mode: DownloadMode::Audio,
+                            video_type: Some("MUSIC_VIDEO_TYPE_ATV".into()),
+                            ..Default::default()
+                        }],
+                        freshness: MetadataFreshness::Current,
+                        is_complete: true,
+                        provenance: vec![PROVENANCE_NATIVE_SONG.into()],
+                        media_mode: DownloadMode::Audio,
+                        ..Default::default()
+                    });
+                }
+                Ok(None) => {
+                    self.logs.info(
+                        "youtube",
+                        format!("'{root_url}' is not associated with a YouTube Music artist page; using channel discovery fallback"),
+                        "",
+                        None,
+                    );
+                }
+                Err(err) => {
+                    self.logs.warn(
+                        "youtube",
+                        format!("YTM navigation/resolve_url failed for '{root_url}'; using channel discovery fallback"),
+                        err,
+                        None,
+                    );
+                }
+            }
+        }
+
+        let ytdlp = self.build_ytdlp(settings);
 
         let handle_fallback = root_url
             .rsplit('/')
@@ -1316,26 +1995,75 @@ impl PipelineService {
                 let sem_c = prep_sem.clone();
                 prep_handles.push(tokio::spawn(async move {
                     let _permit = sem_c.acquire_owned().await;
-                    let pl_url =
-                        if mode == DownloadMode::Audio && settings_c.prefer_youtube_music_audio {
-                            pl.music_url.clone()
-                        } else {
-                            pl.url.clone()
-                        };
-                    let parsed_pl = parse_input(&pl_url, mode);
-                    let mut pl_col = match svc
-                        .resolve_youtube_playlist(&parsed_pl, mode, &settings_c)
-                        .await
+                    let mut pl_col = if mode == DownloadMode::Audio
+                        && settings_c.prefer_youtube_music_audio
+                        && pl.playlist_id.starts_with("MPRE")
                     {
-                        Ok(c) => c,
-                        Err(e) => {
-                            svc.logs.warn(
-                                "youtube",
-                                format!("Could not resolve release/playlist '{}'", pl.title),
-                                e,
-                                None,
-                            );
-                            return Vec::new();
+                        match svc
+                            .resolve_ytm_album(
+                                &pl.playlist_id,
+                                &settings_c,
+                                PROVENANCE_NATIVE_ARTIST_RELEASE,
+                                Some(&channel_name_c),
+                            )
+                            .await
+                        {
+                            Ok(c) => c,
+                            Err(e) => {
+                                svc.logs.warn(
+                                    "youtube",
+                                    format!("Could not resolve native album release '{}'", pl.title),
+                                    e,
+                                    None,
+                                );
+                                return Vec::new();
+                            }
+                        }
+                    } else if mode == DownloadMode::Audio && settings_c.prefer_youtube_music_audio {
+                        match svc
+                            .resolve_ytm_playlist_native(
+                                &pl.playlist_id,
+                                &settings_c,
+                                PROVENANCE_NATIVE_PLAYLIST,
+                            )
+                            .await
+                        {
+                            Ok(c) => c,
+                            Err(_) => {
+                                let parsed_pl = parse_input(&pl.music_url, mode);
+                                match svc
+                                    .resolve_youtube_playlist(&parsed_pl, mode, &settings_c)
+                                    .await
+                                {
+                                    Ok(c) => c,
+                                    Err(e) => {
+                                        svc.logs.warn(
+                                            "youtube",
+                                            format!("Could not resolve release/playlist '{}'", pl.title),
+                                            e,
+                                            None,
+                                        );
+                                        return Vec::new();
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        let parsed_pl = parse_input(&pl.url, mode);
+                        match svc
+                            .resolve_youtube_playlist(&parsed_pl, mode, &settings_c)
+                            .await
+                        {
+                            Ok(c) => c,
+                            Err(e) => {
+                                svc.logs.warn(
+                                    "youtube",
+                                    format!("Could not resolve release/playlist '{}'", pl.title),
+                                    e,
+                                    None,
+                                );
+                                return Vec::new();
+                            }
                         }
                     };
                     pl_col.channel_name = Some(channel_name_c.clone());
@@ -3053,6 +3781,116 @@ impl PipelineService {
             return true;
         }
 
+        // Native Aeri Music Song fast-path (ZERO rematching!):
+        // When a track came directly from Aeri's native YouTube Music artist release, album
+        // (including Android VR swapped rows), playlist, or verified song endpoint, use its exact
+        // song ID, URL, metadata, and official artwork directly without running any matcher.
+        if is_native_aeri_song_track(&job.track) {
+            let song_id = job
+                .track
+                .source_ids
+                .get("youtube")
+                .cloned()
+                .unwrap_or_default();
+            let music_url = as_music_track_url(&song_id);
+            let aeri_prov = job
+                .track
+                .provenance
+                .get("aeri_source")
+                .cloned()
+                .unwrap_or_else(|| PROVENANCE_NATIVE_SONG.to_string());
+            let is_atv = job
+                .track
+                .video_type
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV"));
+            let media_class = if is_atv {
+                MusicMediaClass::OfficialArtTrack
+            } else {
+                MusicMediaClass::YtmCatalogueSong
+            };
+            let official_art = job
+                .track
+                .artwork_url
+                .clone()
+                .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                .map(|u| upgrade_ytm_square_artwork_url(&u));
+            let uploader_display = if !job.track.primary_artist.trim().is_empty() {
+                if is_atv {
+                    format!("{} - Topic", job.track.primary_artist)
+                } else {
+                    job.track.primary_artist.clone()
+                }
+            } else {
+                "YouTube Music".to_string()
+            };
+            let note = format!(
+                "Direct native YouTube Music catalogue song ({aeri_prov}) — queued without rematching"
+            );
+            let cand = MatchCandidate {
+                url: music_url,
+                title: job.track.title.clone(),
+                artist: (!job.track.primary_artist.trim().is_empty())
+                    .then_some(job.track.primary_artist.clone()),
+                artists: job.track.artists.clone(),
+                artist_credits: job.track.artist_credits.clone(),
+                uploader: uploader_display.clone(),
+                channel: uploader_display,
+                album: job.track.album.clone(),
+                album_id: job
+                    .track
+                    .original_metadata
+                    .get("album_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                duration_seconds: job.track.duration_seconds,
+                release_year: job.track.release_year,
+                provider: "ytmusic_catalogue".into(),
+                thumbnail_url: official_art,
+                is_authorized_source: true,
+                authorization_basis: aeri_prov.clone(),
+                confidence: 1.0,
+                music_video_type: job.track.video_type.clone(),
+                media_class,
+                source_provenance: aeri_prov.clone(),
+                is_explicit: job.track.is_explicit.unwrap_or(false),
+                matching_basis: Some(note.clone()),
+                is_fallback_source: false,
+                selection_note: Some(note.clone()),
+                catalogue_validation_passed: Some(true),
+                ..Default::default()
+            };
+            self.logs.info(
+                "matcher",
+                format!(
+                    "DirectYouTubeAeri native song direct pass: '{}'",
+                    job.track.title
+                ),
+                format!(
+                    "Audio resolution strategy: DirectYouTubeAeri | Source: {source_label} | Provenance: {aeri_prov} | Song ID: {song_id} | Skipped rematching | Decision: Auto-approved"
+                ),
+                Some(job.job_id.clone()),
+            );
+            job.selected_candidate = Some(cand.clone());
+            job.candidates = vec![cand];
+            job.match_decision = MatchDecision::AutoApproved;
+            job.user_authorized = true;
+            job.source_kind = Some(if is_atv {
+                "ytm_atv".into()
+            } else {
+                "ytm_catalogue_song".into()
+            });
+            job.media_class = Some(media_class);
+            job.matching_basis = Some(note.clone());
+            job.is_fallback_source = false;
+            job.selection_note = Some(note);
+            job.stages.matching = StageStatus::Done;
+            job.stages.downloading = StageStatus::Ready;
+            job.current_stage = "ready".into();
+            job.error_message = None;
+            return true;
+        }
+
         // Step 1: Check true `musicVideoType` of this video ID via YTM InnerTube `next`.
         let orig_vid = extract_video_id_from_url(&src_url);
         let mut orig_mvt = job.track.video_type.clone().unwrap_or_default();
@@ -3148,6 +3986,9 @@ impl PipelineService {
                     );
                     job.selected_candidate = Some(cand.clone());
                     job.candidates = vec![cand];
+                    job.track
+                        .provenance
+                        .insert("aeri_source".to_string(), PROVENANCE_NATIVE_SONG.to_string());
                     job.match_decision = MatchDecision::AutoApproved;
                     job.user_authorized = true;
                     job.source_kind = Some("ytm_atv".into());
@@ -3239,7 +4080,7 @@ impl PipelineService {
             &orig_mvt,
             orig_thumb,
             &src_url,
-            settings.allow_youtube_video_fallback,
+            false, // Original YouTube video fallback is strictly disabled for DirectYouTubeAeri.
         )
     }
 

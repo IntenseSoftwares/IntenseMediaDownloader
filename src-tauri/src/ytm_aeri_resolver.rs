@@ -19,11 +19,14 @@
 //!    - Unmatched bracketed qualifiers are limited to harmless credits/origin/remaster/year tags.
 //!    - Artist identity matches by YouTube Music artist page ID when both exist, or by exact
 //!      normalized artist name across compound credit separators, requiring every source artist
-//!      to be credited and preventing featured-only primary artist collisions.
+//!      to be credited regardless of artist ordering (no `primary_guest_only` rejection).
 //!    - Duration satisfies the asymmetric tolerance `s + max(30, v / 5) >= v && s <= v * 2`
 //!      with both durations present and valid.
 //! 6. Do not allow weighted confidence scores to reject or reorder a valid `same_song` match.
-//! 7. Additionally supports the Android VR `album_queue` song-list substitution safeguard for
+//! 7. Direct YouTube Audio never inserts or selects the original YouTube video as a fallback.
+//! 8. Native YouTube Music collection tracks (`aeri_native_artist_release`, `aeri_native_album`,
+//!    `aeri_native_playlist`, `aeri_native_song`) are queued directly without rematching.
+//! 9. Additionally supports the Android VR `album_queue` song-list substitution safeguard for
 //!    genuine `OLAK*` album playlists when track counts align exactly and titles agree.
 
 use crate::artwork::{is_ordinary_video_thumbnail_url, upgrade_ytm_square_artwork_url};
@@ -36,11 +39,54 @@ use crate::text::{
     clean_topic_author, has_collection_position_suffix, normalize_whitespace,
     strip_collection_position_suffixes,
 };
-use crate::url_parser::{as_music_track_url, extract_video_id_from_url, is_valid_video_id};
-use crate::ytm_scraper::{classify_music_media, YouTubeMusicScraper};
+use crate::url_parser::{extract_video_id_from_url, is_valid_video_id};
+use crate::ytm_scraper::YouTubeMusicScraper;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::Value;
+
+/// Internal provenance tags identifying where a resolved YouTube Music song originated.
+pub const PROVENANCE_NATIVE_ARTIST_RELEASE: &str = "aeri_native_artist_release";
+pub const PROVENANCE_NATIVE_ALBUM: &str = "aeri_native_album";
+pub const PROVENANCE_NATIVE_PLAYLIST: &str = "aeri_native_playlist";
+pub const PROVENANCE_NATIVE_SONG: &str = "aeri_native_song";
+pub const PROVENANCE_SEARCHED_SONG: &str = "aeri_searched_song";
+
+/// Returns `true` when `track` already came directly from native YouTube Music catalogue data
+/// (artist release, official album, native playlist, or verified song), carries a valid 11-char
+/// video/song ID, and is NOT flagged as an explicit music video (`OMV`/`UGC`/`OFFICIAL_SOURCE_MUSIC`).
+/// Such tracks must be queued directly without re-running any matcher.
+pub fn is_native_aeri_song_track(track: &TrackMetadata) -> bool {
+    let Some(src) = track.provenance.get("aeri_source").map(String::as_str) else {
+        return false;
+    };
+    let is_native = matches!(
+        src,
+        PROVENANCE_NATIVE_ARTIST_RELEASE
+            | PROVENANCE_NATIVE_ALBUM
+            | PROVENANCE_NATIVE_PLAYLIST
+            | PROVENANCE_NATIVE_SONG
+    );
+    if !is_native {
+        return false;
+    }
+    let has_valid_song_id = track
+        .source_ids
+        .get("youtube")
+        .is_some_and(|id| is_valid_video_id(id));
+    if !has_valid_song_id {
+        return false;
+    }
+    !track.video_type.as_deref().is_some_and(|mvt| {
+        let up = mvt.trim().to_ascii_uppercase();
+        matches!(
+            up.as_str(),
+            "MUSIC_VIDEO_TYPE_OMV"
+                | "MUSIC_VIDEO_TYPE_UGC"
+                | "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"
+        )
+    })
+}
 
 /// Maximum number of leading Songs-filter results evaluated for automatic selection.
 pub const AERI_FIRST_PAGE_CANDIDATE_LIMIT: usize = 5;
@@ -133,10 +179,22 @@ const HARMLESS_QUALIFIER_PREFIXES: &[&str] = &[
 
 /// Separators recognized inside unlinked compound artist credits.
 const ARTIST_CREDIT_SEPARATORS: &[&str] = &[
-    " | ", " & ", ", ", " x ", " × ", " feat. ", " ft. ", " and ", " with ",
+    " | ",
+    " & ",
+    ", ",
+    " x ",
+    " × ",
+    " feat. ",
+    " ft. ",
+    " feat ",
+    " ft ",
+    " featuring ",
+    " and ",
+    " with ",
 ];
 
 static DASH_PREFIX_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+[-–—]\s+").unwrap());
+static DOT_TRACK_NUM_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\d{1,3})\.\s+(.+)$").unwrap());
 static FEAT_SEGMENT_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)(?:feat\.?|ft\.?|featuring)\s+(.+)").unwrap());
 
@@ -505,35 +563,18 @@ pub fn same_artist(source: &ArtistCredit, candidate: &ArtistCredit) -> bool {
         .any(|p| normalize_words(p) == target)
 }
 
-/// Check whether `target_artist` appears explicitly inside a `feat.`/`ft.`/`featuring`
-/// bracketed or unbracketed credit in `cand_title` (used to block matches where the source's
-/// primary artist only appears as a featured guest on another artist's song).
-fn is_only_featured_in_title(target_artist: &ArtistCredit, cand_title: &str) -> bool {
-    let target = normalize_words(&target_artist.name);
-    if target.is_empty() {
+/// Evaluate order-independent Aeri artist matching:
+/// - Both source and candidate artist lists must be non-empty.
+/// - Every credited source artist must match at least one candidate artist via exact
+///   normalized identity or linked YouTube Music artist ID (no substring matching).
+/// - Artist order is irrelevant (`["Black Atlas", "OVERWERK"]` matches `["OVERWERK", "Black Atlas"]`).
+pub fn aeri_artists_match(source: &[ArtistCredit], candidate: &[ArtistCredit]) -> bool {
+    if source.is_empty() || candidate.is_empty() {
         return false;
     }
-    let matches_guest_list = |guests_raw: &str| {
-        split_credit_segments(guests_raw)
-            .into_iter()
-            .any(|p| normalize_words(p) == target)
-    };
-    for seg in extract_bracket_qualifiers(cand_title) {
-        if let Some(caps) = FEAT_SEGMENT_RE.captures(&seg) {
-            let guests_raw = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            if matches_guest_list(guests_raw) {
-                return true;
-            }
-        }
-    }
-    let outside = strip_bracket_groups(cand_title);
-    if let Some(caps) = FEAT_SEGMENT_RE.captures(&outside) {
-        let guests_raw = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        if matches_guest_list(guests_raw) {
-            return true;
-        }
-    }
-    false
+    source
+        .iter()
+        .all(|sa| candidate.iter().any(|ca| same_artist(sa, ca)))
 }
 
 /// Strip balanced `(...)` and `[...]` segments without normalizing punctuation/case.
@@ -667,16 +708,20 @@ fn match_candidate_confirmed_prefix(
     }
 }
 
-/// Remove a leading `"NN - "` track-number prefix ONLY when the integer exactly equals
+/// Remove a leading `"NN - "` or `"NN. "` track-number prefix ONLY when the integer exactly equals
 /// the source entry's known `collection_position` or `track_number`.
 fn strip_corroborated_track_number_prefix(
     title: &str,
     collection_position: Option<u32>,
     track_number: Option<u32>,
 ) -> Option<(String, u32)> {
-    let m = DASH_PREFIX_RE.find(title)?;
-    let lead = title[..m.start()].trim();
-    let tail = title[m.end()..].trim();
+    let (lead, tail) = if let Some(m) = DASH_PREFIX_RE.find(title) {
+        (title[..m.start()].trim(), title[m.end()..].trim())
+    } else if let Some(caps) = DOT_TRACK_NUM_RE.captures(title.trim()) {
+        (caps.get(1)?.as_str().trim(), caps.get(2)?.as_str().trim())
+    } else {
+        return None;
+    };
     if lead.is_empty()
         || lead.len() > 3
         || !lead.bytes().all(|b| b.is_ascii_digit())
@@ -1228,22 +1273,7 @@ pub fn evaluate_same_song(
     let (quals_ok, raw_quals_detail) = qualifier_agreement_detail(&cmp_src_title, &cmp_cand_title);
     let canonical_orig_mix_applied = orig_mix_pair && variants_ok && quals_ok;
 
-    let artist_ok = if prepared.artist_credits.is_empty() || cand_artists.is_empty() {
-        false
-    } else {
-        let all_present = prepared
-            .artist_credits
-            .iter()
-            .all(|sa| cand_artists.iter().any(|ca| same_artist(sa, ca)));
-        let primary_guest_only = {
-            let lead_src = &prepared.artist_credits[0];
-            let matches_lead_cand = cand_artists
-                .first()
-                .is_some_and(|ca| same_artist(lead_src, ca));
-            !matches_lead_cand && is_only_featured_in_title(lead_src, &cand.title)
-        };
-        all_present && !primary_guest_only
-    };
+    let artist_ok = aeri_artists_match(&prepared.artist_credits, &cand_artists);
 
     let dur_ok = if canonical_orig_mix_applied {
         close_duration_within(
@@ -1824,61 +1854,32 @@ pub async fn resolve_song_with_aeri_for_source(
     }
 }
 
-/// Apply an `AeriResolutionOutcome` directly to a `TrackJob` for Audio-mode YouTube entries.
-/// Returns `true` when the job is authorized & `Ready` for download, or `false` when held in
-/// `NeedsReview` with exact predicate diagnostics.
+/// Apply an `AeriResolutionOutcome` directly to a `TrackJob` for `DirectYouTubeAeri` Audio jobs.
+///
+/// Strictly forbids original YouTube video fallbacks:
+/// - Never constructs, appends, or selects the original uploaded YouTube video as an audio source.
+/// - Never honors `allow_youtube_video_fallback` on `DirectYouTubeAeri` jobs.
+/// - Preserves genuine Aeri search candidates and rejection diagnostics for manual review.
+/// - Returns `true` when Aeri found a valid song and the job is `Ready`, or `false` when unresolved.
 pub fn apply_resolved_song_to_job(
     job: &mut TrackJob,
     outcome: &AeriResolutionOutcome,
     orig_vid: Option<&str>,
-    orig_mvt: &str,
-    orig_thumb: Option<String>,
-    src_url: &str,
-    allow_fallback: bool,
+    _orig_mvt: &str,
+    _orig_thumb: Option<String>,
+    _src_url: &str,
+    _allow_fallback_ignored: bool,
 ) -> bool {
-    let orig_music_url = orig_vid
-        .map(as_music_track_url)
-        .unwrap_or_else(|| src_url.to_string());
-    let orig_media_class = classify_music_media(orig_mvt, false, false);
-    let parsed_artist = outcome
-        .prepared
-        .as_ref()
-        .and_then(|p| p.artist_credits.first().map(|a| a.name.clone()))
-        .unwrap_or_else(|| job.track.effective_primary_artist());
-    let parsed_artists = outcome
-        .prepared
-        .as_ref()
-        .map(|p| p.artist_credits.iter().map(|a| a.name.clone()).collect())
-        .unwrap_or_default();
-
-    let fallback_cand = MatchCandidate {
-        url: orig_music_url,
-        title: format!("{} [Fallback: YouTube Video]", job.track.title),
-        artist: (!parsed_artist.is_empty()).then_some(parsed_artist),
-        artists: parsed_artists,
-        uploader: job.track.channel_name.clone().unwrap_or_default(),
-        channel: job.track.channel_name.clone().unwrap_or_default(),
-        duration_seconds: job.track.duration_seconds,
-        provider: "youtube_fallback".into(),
-        thumbnail_url: orig_thumb,
-        is_authorized_source: false,
-        authorization_basis: "fallback_youtube_video".into(),
-        confidence: 0.45,
-        music_video_type: (!orig_mvt.is_empty()).then_some(orig_mvt.to_string()),
-        media_class: orig_media_class,
-        source_provenance: "youtube_original_upload".into(),
-        is_fallback_source: true,
-        selection_note: Some(
-            "Original YouTube video upload (not a verified Music catalogue song)".into(),
-        ),
-        catalogue_validation_passed: Some(false),
-        catalogue_validation_reasons: vec![
-            "Original YouTube video upload is a fallback source, not a verified YouTube Music catalogue song".into(),
-        ],
-        ..Default::default()
-    };
-
-    let mut all_candidates = outcome.candidates.clone();
+    // Keep only genuine YouTube Music search candidates (never inject or keep original video fallback).
+    let genuine_candidates: Vec<MatchCandidate> = outcome
+        .candidates
+        .iter()
+        .filter(|c| {
+            c.source_provenance != "youtube_original_upload"
+                && c.authorization_basis != "fallback_youtube_video"
+        })
+        .cloned()
+        .collect();
 
     if let Some(mut song) = outcome.selected.clone() {
         let rank_1based = outcome.selected_rank.unwrap_or(0) + 1;
@@ -1897,7 +1898,7 @@ pub fn apply_resolved_song_to_job(
         song.is_fallback_source = false;
         song.selection_note = Some(note.clone());
 
-        // Preserve raw source title in original_metadata before applying official song metadata.
+        // Preserve raw source title and original video ID as optional provenance.
         let original_title = job.track.title.clone();
         job.track
             .original_metadata
@@ -1946,14 +1947,16 @@ pub fn apply_resolved_song_to_job(
         if let Some(song_vid) = extract_video_id_from_url(&song.url) {
             job.track.source_ids.insert("youtube".into(), song_vid);
         }
-        // Preserve honest MVT status: never invent ATV when absent.
+        // Preserve honest MVT status and tag Aeri provenance.
         job.track.video_type = song.music_video_type.clone();
+        job.track
+            .provenance
+            .insert("aeri_source".to_string(), PROVENANCE_SEARCHED_SONG.to_string());
         if song.is_explicit {
             job.track.is_explicit = Some(true);
         }
 
-        all_candidates.push(fallback_cand);
-        job.candidates = all_candidates;
+        job.candidates = genuine_candidates;
         job.media_class = Some(song.media_class);
         job.matching_basis = song.matching_basis.clone();
         job.selected_candidate = Some(song);
@@ -1976,43 +1979,24 @@ pub fn apply_resolved_song_to_job(
     let reason = outcome
         .failure_reason
         .clone()
-        .unwrap_or_else(|| "No matching YouTube Music song was found.".to_string());
+        .unwrap_or_else(|| "Official YouTube Music catalogue match was not found.".to_string());
     let msg = format!(
-        "{reason} Normal YouTube video upload is available only as an explicit fallback."
+        "{reason} Official music catalogue match was not found; ordinary YouTube video uploads are not used as Audio fallbacks."
     );
-    all_candidates.push(fallback_cand.clone());
-    job.candidates = all_candidates;
-    job.is_fallback_source = true;
-    job.media_class = Some(orig_media_class);
-
-    if allow_fallback {
-        let mut fb = fallback_cand;
-        fb.is_authorized_source = true;
-        fb.thumbnail_url = None;
-        job.selected_candidate = Some(fb);
-        job.match_decision = MatchDecision::AutoApproved;
-        job.user_authorized = true;
-        job.source_kind = Some("fallback_video".into());
-        job.matching_basis = Some("Explicit video fallback setting enabled".into());
-        job.selection_note = Some(msg);
-        job.stages.matching = StageStatus::Done;
-        job.stages.downloading = StageStatus::Ready;
-        job.current_stage = "ready".into();
-        job.error_message = None;
-        return true;
-    }
-
-    // Do not commit provisional artwork while awaiting review.
+    job.candidates = genuine_candidates;
+    job.selected_candidate = None;
+    job.is_fallback_source = false;
+    job.media_class = None;
+    job.user_authorized = false;
     job.artwork_status = "pending review (not committed)".into();
-    job.selected_candidate = Some(fallback_cand);
     job.match_decision = if outcome.candidates.is_empty() {
         MatchDecision::NoMatch
     } else {
         MatchDecision::Ambiguous
     };
     job.stages.matching = StageStatus::NeedsReview;
-    job.current_stage = "needs review (no Aeri same_song match)".into();
-    job.source_kind = Some("fallback_pending_review".into());
+    job.current_stage = "needs review (no official YTM song match)".into();
+    job.source_kind = Some("aeri_unresolved".into());
     job.matching_basis = Some(reason);
     job.selection_note = Some(msg.clone());
     job.error_message = Some(msg);
@@ -2137,9 +2121,9 @@ pub fn apply_album_song_swaps(
         track
             .source_ids
             .insert("youtube".to_string(), song.id.clone());
-        track.source_url = Some(as_music_track_url(&song.id));
+        track.source_url = Some(format!("https://music.youtube.com/watch?v={}", song.id));
         track.duration_seconds = song.duration_seconds.or(track.duration_seconds);
-        // Clear stale explicit-video MVT; InnerTube `next` will verify true song MVT honestly.
+        // Clear stale explicit-video MVT; native album song list confirmed this is the album's song.
         track.video_type = None;
         track.provenance.insert(
             "album_queue_swap".to_string(),

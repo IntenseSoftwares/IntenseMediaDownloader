@@ -1,6 +1,6 @@
 # Intense Media Downloader Wiki
 
-Welcome to the official documentation for **Intense Media Downloader (v4.3.4)**, a free, open-source Windows desktop media downloader and universal local format converter (no ads, no telemetry) built by **Parijat Das / Intense Softwares** using Rust, Tauri v2, and Svelte 5.
+Welcome to the official documentation for **Intense Media Downloader (v4.4.0)**, a free, open-source Windows desktop media downloader and universal local format converter (no ads, no telemetry) built by **Parijat Das / Intense Softwares** using Rust, Tauri v2, and Svelte 5.
 
 - **Repository:** https://github.com/IntenseSoftwares/IntenseMediaDownloader
 - **Website:** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/
@@ -16,10 +16,10 @@ Welcome to the official documentation for **Intense Media Downloader (v4.3.4)**,
 - [Bulk Import](Bulk-Import) — File imports, Telegram Desktop HTML/JSON/ZIP exports, pasted paragraphs, provider routing, and duplicate detection.
 - [Social Media](Social-Media) — Anonymous public Instagram, Threads, and Facebook resolution, carousels, optional DPAPI sessions, and combined outputs.
 - [Universal Downloader](Universal-Downloader) — Direct HTTP downloads, webpage resource discovery, extensionless files, redirects, and download-and-convert.
+- [Converter](Conversion) — Dedicated left-sidebar local batch converter for images, SVG, audio, video, documents, and archives plus optional engines.
 - [M3U8 & Direct](M3U8-and-Direct) — Direct HTTP streams, HLS playlists, variant selection, live recordings, and FFmpeg merging.
 - [Music Library](Music-Library) — Scanning local folders, metadata editing, artwork inspection, duplicates, and folder maintenance.
 - [Downloads and Failed](Downloads-and-Failed) — Unified activity lifecycle (**Active**, **Completed**, **All**), Sessions & Batches, Failed diagnostics, record removal vs. disk deletion.
-- [Conversion](Conversion) — Local image, SVG, audio, video, document, and archive conversions plus optional engines.
 - [Settings](Settings) — Every settings category in sidebar order.
 - [Tutorials and Help](Tutorials-and-Help) — First-launch tour, strict top-to-bottom per-page walkthroughs, and persistence.
 - [Dependencies](Dependencies) — Core tools (`yt-dlp`, `Deno`, `FFmpeg`, `FFprobe`), optional engines (`LibreOffice`, `Pandoc`, `libvips`, `7-Zip`), SHA-256 verification, and rollback.

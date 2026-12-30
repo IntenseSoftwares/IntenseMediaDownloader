@@ -6,12 +6,13 @@ Intense Media Downloader is built with a **Rust + Tauri v2** backend (`src-tauri
 
 ```text
 Svelte 5 + TypeScript (src/)
-  ├── App.svelte                  Shell, sidebar (9 pages, no History item), events, modals
+  ├── App.svelte                  Shell, sidebar (10 pages, dedicated Converter tab, no History item), events, modals
   ├── views/                      MusicVideoView, BulkImportView, SocialView, UniversalView,
-  │                               M3u8View, DownloadsView (Active/Completed/All), FailedView,
-  │                               LibraryView, SettingsView
+  │                               ConverterView, M3u8View, DownloadsView (Active/Completed/All),
+  │                               FailedView, LibraryView, SettingsView
   ├── components/                 TutorialOverlay, WelcomeTutorialModal, CandidateReviewModal,
-  │                               ClipboardConsentModal, ConfirmDialog, TrackEditorModal, UpdaterPanel
+  │                               ClipboardConsentModal, ConversionOptionsPanel, ConfirmDialog,
+  │                               TrackEditorModal, UpdaterPanel
   └── lib/                        types.ts, format.ts, windowTitle.ts, tutorials.ts
           │
           │  Typed invoke() commands & event streams:
@@ -28,9 +29,11 @@ Rust / Tauri v2 Backend (src-tauri/src/)
   ├── url_parser.rs               Spotify / YouTube / Music / Channel tab classification & rewriting
   ├── spotify.rs                  Zero-credential oEmbed + embed JSON + OG + CSV/JSON/M3U parsing
   ├── ytm_scraper.rs              Dynamic InnerTube WEB_REMIX client (24h cached version/visitorData/GL,
-  │                               English Songs filter, list-item artist/album IDs, Android VR album_queue)
-  ├── ytm_aeri_resolver.rs        Direct YouTube Audio (`DirectYouTubeAeri`): independent Aeri-style song discovery (first-5 Songs same_song selection,
-  │                               narrow 5s canonical Original Mix rule, single alternate query, Android VR OLAK* album song-swap safeguards)
+  │                               navigation/resolve_url, native artist pages + paginated release grids,
+  │                               native album/playlist continuation parsing, English Songs filter, Android VR album_queue)
+  ├── ytm_aeri_resolver.rs        Direct YouTube Audio (`DirectYouTubeAeri`): native provenance passthrough,
+  │                               order-independent Aeri `same_song` matching (no `primary_guest_only`, zero original-video fallback),
+  │                               narrow 5s canonical Original Mix rule, single alternate query, Android VR OLAK* album song-swap safeguards
   ├── matcher.rs                  Restored original Spotify-to-YTM matcher (`SpotifyLegacyMatcher`, `build_spotify_ytm_query`) + supplemental Score display (`CandidateMatcher`)
   ├── enrichers.rs                MusicBrainz WS/2 (1 req/s), Cover Art Archive, iTunes Search
   ├── artwork.rs                  Strict Audio artwork eligibility, square validation, atomic cache

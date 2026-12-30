@@ -2203,7 +2203,7 @@ dependencies = [
 
 [[package]]
 name = "intense-media-downloader"
-version = "4.3.4"
+version = "4.4.0"
 dependencies = [
  "anyhow",
  "async-trait",

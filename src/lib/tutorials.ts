@@ -259,23 +259,15 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
   {
     page: 'universal',
     label: 'Universal Downloader',
-    shortDesc: 'URL inspection, webpage resource discovery, download & convert, and local converter',
+    shortDesc: 'URL inspection, webpage resource discovery, and download & convert',
     steps: [
       {
         id: 'uni-header',
         page: 'universal',
-        title: 'Universal Downloader & Converter',
+        title: 'Universal Downloader',
         description:
-          'Download arbitrary HTTP/HTTPS files (including extensionless links), inspect webpages for downloadable assets, run download-and-convert in one step, or batch-convert local files privately with zero cloud uploads.',
+          'Download arbitrary HTTP/HTTPS files (including extensionless links), inspect webpages for downloadable assets, and optionally convert right after download. For local files already on disk, use the Converter tab in the sidebar.',
         target: 'uni-header',
-      },
-      {
-        id: 'uni-tabs',
-        page: 'universal',
-        title: 'Switch between Download and Convert',
-        description:
-          'Use Download for web URLs, webpages, and HLS streams; switch to Convert for files and folders already on your computer. Click Manage in Downloads anytime to view everything together.',
-        target: 'uni-tabs',
       },
       {
         id: 'uni-url',
@@ -314,20 +306,53 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
         fallbackTarget: 'uni-main-panel',
       },
       {
-        id: 'uni-local',
-        page: 'universal',
-        title: 'Local Convert tab & optional engines',
-        description:
-          'Switch to the Convert tab to drag-and-drop files or folders, pick built-in presets, preserve folder hierarchy, and apply batch output formats. Only pairs supported by built-in Rust engines, FFmpeg, or installed optional tools (libvips, Pandoc, LibreOffice, 7-Zip) are offered.',
-        whenMissing: 'explain',
-      },
-      {
         id: 'uni-queue',
         page: 'universal',
-        title: 'Universal Queue progress & details',
+        title: 'Universal Download Queue progress & details',
         description:
           'Tracks separate download and conversion progress bars with independent concurrency bounds. Expand Details on any job to inspect errors, warnings, engine used, and output path, or manage all jobs inside Downloads.',
         target: 'uni-queue-section',
+      },
+    ],
+  },
+  {
+    page: 'converter',
+    label: 'Converter',
+    shortDesc: 'Dedicated local file & folder converter with presets and signature detection',
+    steps: [
+      {
+        id: 'conv-header',
+        page: 'converter',
+        title: 'Local Converter overview',
+        description:
+          'Convert local images, video, audio, documents, and archives privately on your machine with zero cloud uploads. Powered by built-in Rust engines, FFmpeg, and any detected optional tools (libvips, Pandoc, LibreOffice, 7-Zip).',
+        target: 'conv-header',
+      },
+      {
+        id: 'conv-add',
+        page: 'converter',
+        title: 'Add files or folders (or drag & drop)',
+        description:
+          'Click Add Files or Add Folder, or drag files directly into the window. Real file types are detected by magic-byte signature rather than just extension.',
+        target: 'conv-add-btns',
+        fallbackTarget: 'conv-main-panel',
+      },
+      {
+        id: 'conv-presets',
+        page: 'converter',
+        title: 'Quick presets & output options',
+        description:
+          'Pick a preset to configure compatible staged files at once, choose Same as source or a Custom folder, preserve folder hierarchy, and pick a conflict policy.',
+        target: 'conv-output-opts',
+        fallbackTarget: 'conv-main-panel',
+      },
+      {
+        id: 'conv-queue',
+        page: 'converter',
+        title: 'Conversion Queue & safety',
+        description:
+          'Monitors bounded local conversions with live progress. Original source files are preserved until converted outputs are verified complete.',
+        target: 'conv-queue-section',
       },
     ],
   },
@@ -708,8 +733,16 @@ export const FULL_TOUR_STEPS: TutorialStep[] = [
     page: 'universal',
     title: 'Universal Downloader',
     description:
-      'Inspect arbitrary URLs and webpages, download and convert files in one step, or batch-convert local images, media, documents, and archives privately.',
+      'Inspect arbitrary URLs and webpages, download files or HLS streams, and optionally convert right after download.',
     target: 'nav-universal',
+  },
+  {
+    id: 'tour-converter',
+    page: 'converter',
+    title: 'Converter',
+    description:
+      'Dedicated local file & folder converter — batch-convert images, video, audio, documents, and archives privately with zero cloud uploads.',
+    target: 'nav-converter',
   },
   {
     id: 'tour-m3u8',

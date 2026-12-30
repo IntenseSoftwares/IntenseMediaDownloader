@@ -20,6 +20,25 @@
   let saving = $state(false);
   let errorMsg = $state('');
 
+  let isDirectYouTubeAeri = $derived(
+    job.resolution_strategy === 'direct_youtube_aeri' ||
+      job.origin_provider === 'youtube' ||
+      job.origin_provider === 'youtube_music' ||
+      (!job.resolution_strategy &&
+        (job.provider === 'youtube' || job.provider === 'youtube_music')),
+  );
+
+  let visibleCandidates = $derived(
+    isDirectYouTubeAeri
+      ? job.candidates.filter(
+          (c) =>
+            !c.is_fallback_source &&
+            c.source_provenance !== 'youtube_original_upload' &&
+            c.authorization_basis !== 'fallback_youtube_video',
+        )
+      : job.candidates,
+  );
+
   let lastJobId = '';
   $effect(() => {
     if (job.job_id !== lastJobId) {
@@ -27,7 +46,7 @@
       authorized = false;
       errorMsg = '';
       if (job.selected_candidate) {
-        const found = job.candidates.findIndex((c) => c.url === job.selected_candidate?.url);
+        const found = visibleCandidates.findIndex((c) => c.url === job.selected_candidate?.url);
         selectedIdx = found >= 0 ? found : 0;
       } else {
         selectedIdx = 0;
@@ -43,7 +62,7 @@
     }
   }
 
-  let selectedCandidate = $derived<MatchCandidate | null>(job.candidates[selectedIdx] ?? null);
+  let selectedCandidate = $derived<MatchCandidate | null>(visibleCandidates[selectedIdx] ?? null);
   let needsAuthCheckbox = $derived.by(() => {
     const c = selectedCandidate;
     if (!c) return false;
@@ -177,7 +196,13 @@
         <div class="notice notice-err">{errorMsg}</div>
       {/if}
 
-      {#if job.candidates.length > 0}
+      {#if isDirectYouTubeAeri}
+        <div class="notice notice-info">
+          Direct YouTube Audio mode uses native YouTube Music catalogue songs only. Ordinary YouTube video uploads are never offered or downloaded as automatic Audio fallbacks.
+        </div>
+      {/if}
+
+      {#if visibleCandidates.length > 0}
         <div class="table-wrap">
           <table class="data-table">
             <thead>
@@ -192,7 +217,7 @@
               </tr>
             </thead>
             <tbody>
-              {#each job.candidates as c, idx}
+              {#each visibleCandidates as c, idx}
                 {@const valReasons = validationReasons(c)}
                 {@const pct = Math.round(c.confidence * 100)}
                 {@const diag = c.validation_diagnostics}
@@ -281,8 +306,14 @@
         </div>
       {:else}
         <div class="empty-state">
-          <h3>No candidates discovered</h3>
-          <p>Supply an authorized direct audio URL below to download this track.</p>
+          <h3>No official catalogue candidates available</h3>
+          <p>
+            {#if isDirectYouTubeAeri}
+              No YouTube Music song match passed Aeri verification, and original YouTube video uploads are not used as Audio fallbacks. You may supply a verified Music URL below.
+            {:else}
+              Supply an authorized direct audio URL below to download this track.
+            {/if}
+          </p>
         </div>
       {/if}
 

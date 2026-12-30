@@ -4,6 +4,33 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [4.4.0] — Native YouTube Music Collection Resolution, Zero Direct-Audio Fallback & Dedicated Converter Tab
+
+### Added
+- **Native YouTube Music collection architecture (`src-tauri/src/ytm_scraper.rs`, `src-tauri/src/pipeline.rs`):**
+  - Added `YtmTarget`, `normalize_url_for_ytm_resolve()`, `parse_ytm_resolve_url_response()`, and `YouTubeMusicScraper::resolve_url()` using public InnerTube `navigation/resolve_url` (rewriting `youtube.com` hosts to `music.youtube.com`, stripping trailing channel tabs so `/@artist/releases` resolves cleanly to `UC...`, and rejecting system destinations like `FEmusic_home`).
+  - Added `fetch_artist()`, `parse_ytm_artist_page()`, `fetch_artist_releases_page()`, `parse_ytm_artist_releases_page()`, and `fetch_all_artist_releases()` to load artist names, browse IDs, square avatars, top songs, playlists, and **paginated** Albums / Singles & EPs grids beyond the first page while preserving original catalogue order and official release artwork.
+  - Added `fetch_album()` and `parse_ytm_album_page()` to load official `MPRE...` albums, singles, and EPs with track ordering, artist credits & IDs, durations, explicit metadata, release year, and official square album artwork — automatically applying the strict Android VR `album_queue` song replacement for `OLAK*` album playlists when rows are explicit music videos, counts match identically, and titles agree (ignoring trailing guest tags), preserving `original_video_id` on `MusicTrackRow` and `TrackMetadata.original_metadata`.
+  - Upgraded `fetch_music_playlist_info()` with `parse_ytm_playlist_page()` and `parse_ytm_playlist_continuation()` to paginate sequentially across long playlists, skip greyed-out unplayable rows, preserve official playlist artwork, and exclude recommendation/suggestion shelves.
+  - Added direct single-song fast path in `resolve_preview()` for verified `MUSIC_VIDEO_TYPE_ATV` YouTube Music URLs without running `yt-dlp` pre-inspection.
+- **Native Aeri provenance & direct passthrough (`src-tauri/src/ytm_aeri_resolver.rs`, `src-tauri/src/pipeline.rs`):**
+  - Added `PROVENANCE_NATIVE_ARTIST_RELEASE`, `PROVENANCE_NATIVE_ALBUM`, `PROVENANCE_NATIVE_PLAYLIST`, `PROVENANCE_NATIVE_SONG`, `PROVENANCE_SEARCHED_SONG`, and `is_native_aeri_song_track()`.
+  - Tracks arriving directly from native YouTube Music collections are queued immediately with their exact song ID, Music URL, metadata, and artwork — zero rematching through `SpotifyLegacyMatcher`, `CandidateMatcher`, or `evaluate_ytm_catalogue_upgrade()`.
+- **Dedicated Converter tab in the left sidebar (`src/views/ConverterView.svelte`, `src/components/ConversionOptionsPanel.svelte`, `src/App.svelte`, `src/lib/types.ts`, `src/lib/tutorials.ts`):**
+  - Extracted local batch file & folder conversion out of `UniversalView.svelte` into its own top-level **Converter** tab (`#converter`) with live badge count, drag-and-drop routing, presets, output destination mode, batch format apply, shared `ConversionOptionsPanel`, and dedicated conversion queue (`kind === 'local_convert'`).
+  - Kept `UniversalView.svelte` focused cleanly on URL/webpage/HLS downloads and optional download-and-convert, reusing the single existing `UniversalService` backend queue.
+- **Comprehensive regression suite (`src-tauri/tests/native_ytm_collections.rs`):**
+  - Covers exact Part 1 artist-array regressions (`["Black Atlas", "OVERWERK"]` vs `["OVERWERK", "Black Atlas"]`, `["OVERWERK"]` vs `["MASH (EG)"]`, subset rejection, substring rejection), Example A (`Moments ft. Black Atlas`) & Example B (`Move Your Body (Sia Cover) ft. MARS`), original-video fallback elimination even with `allow_youtube_video_fallback = true`, native provenance passthrough, `navigation/resolve_url` normalization/guards, paginated artist releases, Android VR album queue swap on `MPREb_18o8kxzs0Kw` (`xfV6iqmw70g` → `fN5y4imt2rc`), multi-page playlist continuation with greyed-out & suggestion exclusion, and live network verification for `@OVERWERK/releases` and `SpotifyLegacy`.
+
+### Fixed
+- **Removed extra `primary_guest_only` rejection from `DirectYouTubeAeri` (`src-tauri/src/ytm_aeri_resolver.rs`):**
+  - Added order-independent `aeri_artists_match()` matching Aeri's actual `same_song()` semantics (every credited source artist must match a candidate artist via exact normalized identity or linked YouTube Music artist ID, with no substring matching and no artist-order rejection).
+- **Eliminated original YouTube video fallback from `DirectYouTubeAeri` Audio mode (`src-tauri/src/ytm_aeri_resolver.rs`, `src-tauri/src/pipeline.rs`, `src/components/CandidateReviewModal.svelte`):**
+  - `apply_resolved_song_to_job()` no longer constructs, appends, or selects `fallback_cand` and ignores `allow_youtube_video_fallback` on `DirectYouTubeAeri` jobs. Unresolved items stay in `NeedsReview` with `selected_candidate = None`, `source_kind = "aeri_unresolved"`, and genuine Aeri search candidates/reasons only.
+  - `CandidateReviewModal.svelte` hides any legacy cached original-video fallback entries on `DirectYouTubeAeri` jobs and clearly explains the policy.
+  - `SpotifyLegacy` and Video Mode remain completely unchanged and independent.
+- **Release preview artwork (`src/views/MusicVideoView.svelte`):** Displays official square YouTube Music release/playlist artwork thumbnails in the channel release selector.
+
 ## [4.3.4] — Separate Direct YouTube Aeri Resolver from Original Spotify-to-YTM Matching
 
 ### Changed

@@ -1,6 +1,6 @@
 # Conversion
 
-All format conversions run **100% locally** with zero cloud uploads. The central capability registry (`src-tauri/src/converter/registry.rs`) declares every valid `(input, output)` pair, its required engine, support level (`full` vs. `best_effort`), lossless/lossy indicators, and hides pairs whose optional engine is not installed.
+Local file and folder batch conversion lives in its own dedicated **Converter** tab in the left sidebar (also accessible from the **Converter** button inside [Universal Downloader](Universal-Downloader)). All format conversions run **100% locally** with zero cloud uploads. The central capability registry (`src-tauri/src/converter/registry.rs`) declares every valid `(input, output)` pair, its required engine, support level (`full` vs. `best_effort`), lossless/lossy indicators, and hides pairs whose optional engine is not installed.
 
 ## Supported Categories
 

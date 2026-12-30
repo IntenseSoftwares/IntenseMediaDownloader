@@ -4,13 +4,13 @@ pub const APP_NAME: &str = "Intense Media Downloader";
 pub const COMPANY_NAME: &str = "Intense Softwares";
 /// Private compatibility alias for one-time migration of legacy app data.
 pub const LEGACY_APP_NAME: &str = "SpotifYT";
-pub const APP_VERSION: &str = "4.3.4";
+pub const APP_VERSION: &str = "4.4.0";
 pub const REPO_URL: &str = "https://github.com/IntenseSoftwares/IntenseMediaDownloader";
 pub const WEBSITE_URL: &str = "https://intensesoftwares.github.io/IntenseSoftwares/";
 pub const UPDATER_LATEST_JSON_URL: &str =
     "https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/latest.json";
 pub const USER_AGENT: &str =
-    "IntenseMediaDownloader/4.3.4 (https://intensesoftwares.github.io/IntenseSoftwares/; desktop-media-manager)";
+    "IntenseMediaDownloader/4.4.0 (https://intensesoftwares.github.io/IntenseSoftwares/; desktop-media-manager)";
 pub const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 pub const SUPPORTED_OUTPUT_FORMATS: &[&str] = &["mp3", "m4a", "aac", "opus", "flac", "wav"];

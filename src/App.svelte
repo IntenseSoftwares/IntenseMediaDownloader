@@ -18,6 +18,7 @@
   import DownloadsView from './views/DownloadsView.svelte';
   import M3u8View from './views/M3u8View.svelte';
   import UniversalView from './views/UniversalView.svelte';
+  import ConverterView from './views/ConverterView.svelte';
   import LibraryView from './views/LibraryView.svelte';
   import FailedView from './views/FailedView.svelte';
   import SettingsView from './views/SettingsView.svelte';
@@ -91,7 +92,7 @@
       }
       const norm = normalizePageId(hash);
       const valid: AppPage[] = [
-        'music_video', 'bulk', 'social', 'universal', 'm3u8',
+        'music_video', 'bulk', 'social', 'universal', 'converter', 'm3u8',
         'downloads', 'failed', 'library', 'settings',
       ];
       return (valid.includes(norm as AppPage) ? norm : 'music_video') as AppPage;
@@ -139,7 +140,7 @@
   let incomingBulkFilePath = $state('');
   let incomingM3u8Url = $state('');
   let incomingUniversalUrl = $state('');
-  let incomingUniversalPaths = $state<string[]>([]);
+  let incomingConverterPaths = $state<string[]>([]);
   let isDragOver = $state(false);
   let dragOverlayLabel = $state('Drop URL or Telegram export file to import');
 
@@ -586,7 +587,14 @@
   let activeUniversalCount = $derived(
     activities.filter(
       (a) =>
-        (a.source === 'universal' || a.source === 'conversion') &&
+        a.source === 'universal' &&
+        ['downloading', 'converting', 'resolving', 'verifying'].includes(a.status),
+    ).length,
+  );
+  let activeConverterCount = $derived(
+    activities.filter(
+      (a) =>
+        a.source === 'conversion' &&
         ['downloading', 'converting', 'resolving', 'verifying'].includes(a.status),
     ).length,
   );
@@ -752,8 +760,9 @@
               isDragOver = false;
               const paths = event.payload.paths;
               if (paths && paths.length > 0) {
-                if (activePage === 'universal') {
-                  incomingUniversalPaths = paths;
+                if (activePage === 'converter' || activePage === 'universal') {
+                  incomingConverterPaths = paths;
+                  activePage = 'converter';
                 } else {
                   incomingBulkFilePath = paths[0];
                   activePage = 'bulk';
@@ -831,12 +840,24 @@
         class="nav-item"
         class:active={activePage === 'universal'}
         data-tour="nav-universal"
-        title="Inspect URLs/webpages, download files, and convert locally"
+        title="Inspect URLs/webpages, download files, and optionally convert on download"
         onclick={() => navigateTo('universal')}
       >
         <Icon name="globe" /> <span>Universal Downloader</span>
         {#if activeUniversalCount > 0}
           <span class="nav-badge">{activeUniversalCount}</span>
+        {/if}
+      </button>
+      <button
+        class="nav-item"
+        class:active={activePage === 'converter'}
+        data-tour="nav-converter"
+        title="Batch-convert local images, video, audio, documents, and archives privately"
+        onclick={() => navigateTo('converter')}
+      >
+        <Icon name="swap" /> <span>Converter</span>
+        {#if activeConverterCount > 0}
+          <span class="nav-badge">{activeConverterCount}</span>
         {/if}
       </button>
       <button
@@ -911,7 +932,7 @@
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '4.3.4'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '4.4.0'}</div>
     </div>
   </aside>
 
@@ -987,16 +1008,25 @@
           {settings}
           jobs={universalJobs}
           incomingUrl={incomingUniversalUrl}
-          incomingPaths={incomingUniversalPaths}
           onClearIncoming={() => (incomingUniversalUrl = '')}
-          onClearIncomingPaths={() => (incomingUniversalPaths = [])}
           onSendToMusicVideo={(url) => {
             incomingMusicVideoInput = url;
             activePage = 'music_video';
           }}
+          onOpenConverter={() => (activePage = 'converter')}
           onNavigateDownloads={() => (activePage = 'downloads')}
           onRefresh={refreshAll}
           onStartTutorial={() => startPageTutorial('universal')}
+        />
+      {:else if activePage === 'converter'}
+        <ConverterView
+          {settings}
+          jobs={universalJobs}
+          incomingPaths={incomingConverterPaths}
+          onClearIncomingPaths={() => (incomingConverterPaths = [])}
+          onNavigateDownloads={() => (activePage = 'downloads')}
+          onRefresh={refreshAll}
+          onStartTutorial={() => startPageTutorial('converter')}
         />
       {:else if activePage === 'm3u8'}
         <M3u8View
