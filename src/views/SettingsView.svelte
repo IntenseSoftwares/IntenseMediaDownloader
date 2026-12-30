@@ -5,14 +5,17 @@
   import imdIcon from '../assets/imd-icon.svg';
   import { api } from '../lib/api';
   import { formatBytes } from '../lib/format';
+  import { PAGE_TUTORIALS } from '../lib/tutorials';
   import type {
     AppInfo,
+    AppPage,
     AppSettings,
     AppUpdateStatus,
     CookieProfile,
     DependencyReport,
     LogEvent,
     OptionalEngineStatus,
+    TutorialState,
   } from '../lib/types';
 
   interface Props {
@@ -20,12 +23,16 @@
     appInfo: AppInfo | null;
     depReport: DependencyReport | null;
     updateStatus: AppUpdateStatus | null;
+    tutorialState: TutorialState;
     onSave: (next: AppSettings) => Promise<void>;
     onCheckDeps: (force: boolean) => Promise<void>;
     onDepReportUpdated?: (rep: DependencyReport) => void;
     onUpdateStatusChange: (next: AppUpdateStatus) => void;
     onThemePreview: (theme: string, accent: string) => void;
     onRequestClipboardConsent?: () => void;
+    onStartFullTour: () => void;
+    onStartPageTutorial: (page: AppPage) => void;
+    onResetTutorials: (resetFirstRun: boolean) => Promise<void>;
     initialSection?: string;
   }
 
@@ -34,12 +41,16 @@
     appInfo,
     depReport,
     updateStatus,
+    tutorialState,
     onSave,
     onCheckDeps,
     onDepReportUpdated,
     onUpdateStatusChange,
     onThemePreview,
     onRequestClipboardConsent,
+    onStartFullTour,
+    onStartPageTutorial,
+    onResetTutorials,
     initialSection = 'general',
   }: Props = $props();
 
@@ -56,6 +67,7 @@
     { id: 'notifications', label: 'Notifications & Sounds' },
     { id: 'dependencies', label: 'Updates & Dependencies' },
     { id: 'appearance', label: 'Appearance' },
+    { id: 'tutorials', label: 'Tutorials & Help' },
     { id: 'advanced', label: 'Advanced & Logs' },
     { id: 'about', label: 'About & Privacy' },
   ];
@@ -131,10 +143,10 @@
     }
   });
 
-  async function refreshOptionalEngines() {
+  async function refreshOptionalEngines(force = false) {
     checkingOptional = true;
     try {
-      optionalEngines = await api.universalCheckOptionalEngines();
+      optionalEngines = await api.universalCheckOptionalEngines(force);
     } catch {
       // Non-fatal
     } finally {
@@ -321,6 +333,9 @@
         {feedback}
       </span>
     {/if}
+    <button class="btn btn-ghost btn-sm" onclick={() => onStartPageTutorial('settings')} title="Open Settings tutorial">
+      <Icon name="help" size={14} /> Tutorial
+    </button>
     <button class="btn btn-primary" onclick={save} disabled={saving}>
       <Icon name="check" size={14} /> {saving ? 'Saving…' : 'Save Settings'}
     </button>
@@ -328,9 +343,13 @@
 </div>
 
 <div class="settings-layout">
-  <nav class="settings-nav" aria-label="Settings categories">
+  <nav class="settings-nav" aria-label="Settings categories" data-tour="settings-nav">
     {#each sections as sec}
-      <button class:active={activeSection === sec.id} onclick={() => (activeSection = sec.id)}>
+      <button
+        class:active={activeSection === sec.id}
+        data-tour={sec.id === 'dependencies' ? 'settings-nav-deps' : sec.id === 'tutorials' ? 'settings-nav-tutorials' : undefined}
+        onclick={() => (activeSection = sec.id)}
+      >
         {sec.label}
       </button>
     {/each}
@@ -1081,7 +1100,7 @@
             <h3 class="section-title">Optional Conversion Engines (Universal Downloader)</h3>
             <p class="muted" style="margin: 2px 0 0;">Optional tools are never downloaded automatically at startup. Existing system or WinGet installs are detected automatically.</p>
           </div>
-          <button class="btn btn-sm" onclick={refreshOptionalEngines} disabled={checkingOptional}>
+          <button class="btn btn-sm" onclick={() => refreshOptionalEngines(true)} disabled={checkingOptional}>
             <Icon name="refresh" size={13} /> {checkingOptional ? 'Checking…' : 'Detect Engines'}
           </button>
         </div>
@@ -1292,13 +1311,77 @@
         </div>
       </div>
 
+    {:else if activeSection === 'tutorials'}
+      <div class="panel" style="display: flex; flex-direction: column; gap: 12px;">
+        <div class="section-head" style="margin-bottom: 0;">
+          <div>
+            <h3 class="section-title"><Icon name="compass" size={14} /> Complete Application Tour</h3>
+            <p class="muted" style="margin: 2px 0 0;">
+              Walks through all 10 sections of Intense Media Downloader in order.
+              {#if tutorialState.full_tutorial_completed}
+                <strong style="color: var(--ok);">Completed</strong>
+              {:else}
+                {tutorialState.completed_tutorials.length} of {PAGE_TUTORIALS.length} page tutorial(s) completed
+              {/if}
+            </p>
+          </div>
+          <button class="btn btn-primary" onclick={onStartFullTour}>
+            <Icon name="compass" size={14} /> {tutorialState.full_tutorial_completed ? 'Replay Full Tour' : 'Start Complete Application Tour'}
+          </button>
+        </div>
+        <div class="row-wrap" style="border-top: 1px solid var(--border); padding-top: 10px; justify-content: space-between;">
+          <span class="muted">
+            First-launch prompt: {tutorialState.first_run_completed ? (tutorialState.initial_tutorial_choice === 'started' ? 'Started on first launch' : 'Skipped on first launch') : 'Will show on next launch'}
+          </span>
+          <div class="row">
+            <button class="btn btn-sm" onclick={async () => { await onResetTutorials(false); setNote('All tutorial completion flags cleared.', 'ok'); }}>
+              Restart All Tutorials
+            </button>
+            <button class="btn btn-sm" onclick={async () => { await onResetTutorials(true); setNote('First-launch welcome prompt will show again on next restart.', 'ok'); }}>
+              Reset First-Launch Prompt
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="section-head">
+          <h3 class="section-title">Page Tutorials</h3>
+          <span class="muted" style="font-size: 11.5px;">Launch or replay any section's guided walkthrough</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>Section</th><th>What it covers</th><th>Status</th><th>Action</th></tr>
+            </thead>
+            <tbody>
+              {#each PAGE_TUTORIALS as pt (pt.page)}
+                {@const isDone = tutorialState.completed_tutorials.includes(pt.page)}
+                <tr>
+                  <td style="font-weight: 500; white-space: nowrap;">{pt.label}</td>
+                  <td class="muted">{pt.shortDesc}</td>
+                  <td>
+                    <span class="badge {isDone ? 'badge-ok' : ''}">{isDone ? 'Completed' : 'Not started'}</span>
+                  </td>
+                  <td>
+                    <button class="btn btn-sm" onclick={() => onStartPageTutorial(pt.page)}>
+                      {isDone ? 'Replay' : 'Start'}
+                    </button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
     {:else if activeSection === 'about'}
       <div class="panel" style="display: flex; align-items: center; gap: 16px;">
         <img src={imdIcon} alt="Intense Media Downloader" style="width: 64px; height: 64px; border-radius: 14px;" />
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '4.0.1'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '4.1.0'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>

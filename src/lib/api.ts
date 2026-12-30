@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
+  ActivityJob,
   ActivitySummary,
   AppInfo,
   AppSettings,
@@ -40,6 +41,7 @@ import type {
   TagVerificationResult,
   TrackJob,
   TrackMetadata,
+  TutorialState,
   UniversalDownloadRequest,
   UniversalInspectResult,
   UniversalJob,
@@ -50,6 +52,32 @@ export const api = {
   getSettings: () => invoke<AppSettings>('get_settings'),
   saveSettings: (next: AppSettings) => invoke<AppSettings>('save_settings', { next }),
   getActivitySummary: () => invoke<ActivitySummary>('get_activity_summary'),
+
+  // Unified Activity Manager (all providers)
+  activityList: (limit = 1000) => invoke<ActivityJob[]>('activity_list', { limit }),
+  activityListFailed: (limit = 500) => invoke<ActivityJob[]>('activity_list_failed', { limit }),
+  activityListHistory: (limit = 1000) => invoke<ActivityJob[]>('activity_list_history', { limit }),
+  activityGetDetails: (id: string) => invoke<ActivityJob | null>('activity_get_details', { id }),
+  activityPause: (id: string) => invoke<void>('activity_pause', { id }),
+  activityResume: (id: string) => invoke<void>('activity_resume', { id }),
+  activityCancel: (id: string) => invoke<void>('activity_cancel', { id }),
+  activityRetry: (id: string) => invoke<void>('activity_retry', { id }),
+  activityRetryBulk: (ids: string[]) => invoke<number>('activity_retry_bulk', { ids }),
+  activityRetryAllFailed: () => invoke<number>('activity_retry_all_failed'),
+  activityRemove: (id: string) => invoke<boolean>('activity_remove', { id }),
+  activityRemoveBulk: (ids: string[]) => invoke<number>('activity_remove_bulk', { ids }),
+  activityClearByStatus: (statuses: string[]) =>
+    invoke<number>('activity_clear_by_status', { statuses }),
+  activityClearHistory: () => invoke<number>('activity_clear_history'),
+  activityPauseAll: () => invoke<void>('activity_pause_all'),
+  activityCancelAll: () => invoke<void>('activity_cancel_all'),
+  activityDeleteFile: (id: string) => invoke<boolean>('activity_delete_file', { id }),
+
+  // Guided Tutorials
+  getTutorialState: () => invoke<TutorialState>('get_tutorial_state'),
+  saveTutorialState: (next: TutorialState) => invoke<TutorialState>('save_tutorial_state', { next }),
+  resetTutorialState: (resetFirstRun = false) =>
+    invoke<TutorialState>('reset_tutorial_state', { resetFirstRun }),
   readClipboardText: () => invoke<string | null>('read_clipboard_text_explicit'),
   readClipboardUrlIfEnabled: () => invoke<string | null>('read_clipboard_url_if_enabled'),
   writeClipboardText: (text: string) => invoke<void>('write_clipboard_text', { text }),
@@ -180,8 +208,8 @@ export const api = {
       inputFormat,
       includeUnavailable,
     }),
-  universalCheckOptionalEngines: () =>
-    invoke<OptionalEngineStatus[]>('universal_check_optional_engines'),
+  universalCheckOptionalEngines: (forceRefresh = false) =>
+    invoke<OptionalEngineStatus[]>('universal_check_optional_engines', { forceRefresh }),
   universalEnqueueDownload: (request: UniversalDownloadRequest) =>
     invoke<UniversalJob>('universal_enqueue_download', { request }),
   universalEnqueueLocalConvert: (request: LocalConvertRequest) =>
@@ -305,4 +333,8 @@ export function onSocialJobUpdated(cb: (job: SocialDownloadJob) => void): Promis
 
 export function onSocialBatchUpdated(cb: (batch: SocialBatchRecord) => void): Promise<UnlistenFn> {
   return listen<SocialBatchRecord>('social-batch-updated', (ev) => cb(ev.payload));
+}
+
+export function onActivityUpdated(cb: (job: ActivityJob) => void): Promise<UnlistenFn> {
+  return listen<ActivityJob>('activity-updated', (ev) => cb(ev.payload));
 }

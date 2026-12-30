@@ -126,14 +126,51 @@ pub async fn convert_with_libreoffice(
         profile_dir.to_string_lossy().replace('\\', "/").trim_start_matches('/')
     );
 
-    let mut cmd = Command::new(soffice);
+    // On Windows, prefer sibling `soffice.com` (console-mode wrapper) with CREATE_NO_WINDOW
+    // so LibreOffice runs strictly synchronously with stderr attached and zero visible window.
+    let launch_exe = {
+        #[cfg(target_os = "windows")]
+        {
+            if soffice
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("soffice.exe"))
+            {
+                let sibling_com = soffice.with_file_name("soffice.com");
+                if sibling_com.is_file() {
+                    sibling_com
+                } else {
+                    soffice.clone()
+                }
+            } else {
+                soffice.clone()
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            soffice.clone()
+        }
+    };
+
+    let mut cmd = Command::new(&launch_exe);
     cmd.kill_on_drop(true);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.arg(format!("-env:UserInstallation={profile_uri}"))
-        .args(["--headless", "--nologo", "--nofirststartwizard", "--norestore", "--safe-mode", "--convert-to", lo_fmt, "--outdir"])
+        .args([
+            "--headless",
+            "--nologo",
+            "--nofirststartwizard",
+            "--norestore",
+            "--nodefault",
+            "--nolockcheck",
+            "--convert-to",
+            lo_fmt,
+            "--outdir",
+        ])
         .arg(&out_dir)
         .arg(input_path)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -288,6 +325,7 @@ async fn run_pandoc_raw(
         cmd.args(["-f", "markdown"]);
     }
     cmd.arg(input_path)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 

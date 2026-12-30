@@ -24,9 +24,11 @@
     batches: SocialBatchRecord[];
     onRefresh: () => void;
     onOpenSettings: (section: string) => void;
+    onNavigateDownloads?: () => void;
+    onStartTutorial?: () => void;
   }
 
-  let { settings, jobs, batches, onRefresh, onOpenSettings }: Props = $props();
+  let { settings, jobs, batches, onRefresh, onOpenSettings, onNavigateDownloads, onStartTutorial }: Props = $props();
 
   interface AssetSelectionState {
     selected: boolean;
@@ -533,13 +535,26 @@
 
 <header class="page-header">
   <div>
-    <h1>Social Media</h1>
-    <p class="muted" style="margin: 2px 0 0;">
+    <h1 class="page-title">Social Media</h1>
+    <p class="page-subtitle">
       Anonymous-first extraction for public Instagram, Threads, and Facebook posts. Login is requested only when the platform requires it.
     </p>
   </div>
   <div class="row" style="gap: 8px;">
-    <button class="btn" onclick={onRefresh}><Icon name="refresh" size={14} /> Refresh Queue</button>
+    {#if onStartTutorial}
+      <button class="btn btn-ghost btn-sm" onclick={onStartTutorial} title="Open Social Media tutorial">
+        <Icon name="help" size={14} /> Tutorial
+      </button>
+    {/if}
+    {#if onNavigateDownloads}
+      <button class="btn btn-sm" onclick={onNavigateDownloads}>
+        <Icon name="download" size={14} /> Manage in Downloads
+      </button>
+    {/if}
+    <button class="btn btn-ghost btn-sm" data-tour="social-auth-link" onclick={() => onOpenSettings('social')} title="Optional social authentication settings">
+      <Icon name="lock" size={13} /> Auth
+    </button>
+    <button class="btn" onclick={onRefresh}><Icon name="refresh" size={14} /> Refresh</button>
   </div>
 </header>
 
@@ -558,7 +573,7 @@
   {/if}
 
   <!-- Input panel -->
-  <section class="panel">
+  <section class="panel" data-tour="social-input">
     <div class="row" style="justify-content: space-between; margin-bottom: 8px; flex-wrap: wrap; gap: 8px;">
       <div style="font-weight: 600; font-size: 13.5px;">Paste links or text containing URLs</div>
       <div class="row" style="gap: 6px; flex-wrap: wrap;">
@@ -591,7 +606,7 @@
         <button class="btn" disabled={resolving || !inputText.trim()} onclick={() => resolveAll(true)}>
           <Icon name="refresh" size={14} /> Refresh
         </button>
-        <button class="btn btn-primary" disabled={resolving || !inputText.trim()} onclick={() => resolveAll(false)}>
+        <button class="btn btn-primary" data-tour="social-resolve-btn" disabled={resolving || !inputText.trim()} onclick={() => resolveAll(false)}>
           <Icon name="search" size={14} /> {resolving ? 'Resolving…' : 'Resolve Previews'}
         </button>
       </div>
@@ -599,14 +614,14 @@
 
     {#if unsupportedUrls.length > 0}
       <div class="muted" style="margin-top: 8px; font-size: 11.5px;">
-        Ignored {unsupportedUrls.length} non-Meta link(s) (use Dashboard for Spotify/YouTube or Universal for direct files/webpages).
+        Ignored {unsupportedUrls.length} non-Meta link(s) (use Music &amp; Video for Spotify/YouTube, Bulk Import for mixed lists, or Universal Downloader for direct files/webpages).
       </div>
     {/if}
   </section>
 
   <!-- Batch & output strategy bar -->
   {#if allDownloadableAssets.length > 0}
-    <section class="panel" style="display: flex; flex-direction: column; gap: 12px;">
+    <section class="panel" data-tour="social-batch-bar" style="display: flex; flex-direction: column; gap: 12px;">
       <div class="row" style="justify-content: space-between; flex-wrap: wrap; gap: 8px;">
         <div class="row" style="gap: 6px; flex-wrap: wrap;">
           <span class="badge badge-accent">{selectedItems.length} / {allDownloadableAssets.length} selected</span>

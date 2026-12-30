@@ -21,6 +21,7 @@
     onSettingsChange: (next: AppSettings) => Promise<void>;
     onQueued: () => Promise<void>;
     onNavigateDownloads: () => void;
+    onStartTutorial?: () => void;
   }
 
   let {
@@ -30,6 +31,7 @@
     onSettingsChange,
     onQueued,
     onNavigateDownloads,
+    onStartTutorial,
   }: Props = $props();
 
   type InputTab = 'file' | 'paste' | 'history';
@@ -109,11 +111,11 @@
     errorMsg = '';
 
     if (res.supported_count === 0 && res.unsupported_count === 0) {
-      statusMsg = 'No supported Spotify or YouTube links were found in this source.';
+      statusMsg = 'No valid HTTP/HTTPS or Spotify links were found in this source.';
     } else if (res.supported_count === 0) {
-      statusMsg = `Found ${res.unsupported_count} unsupported link(s), but no supported Spotify or YouTube links.`;
+      statusMsg = `Found ${res.unsupported_count} unsupported link(s), but no supported links.`;
     } else {
-      statusMsg = `Extracted ${res.supported_count} supported link(s) (${res.valid_count} ready, ${res.duplicate_count} duplicate, ${res.unsupported_count} unsupported).`;
+      statusMsg = `Extracted ${res.supported_count} link(s) across all providers (${res.valid_count} ready, ${res.duplicate_count} duplicate, ${res.unsupported_count} unsupported).`;
     }
   }
 
@@ -567,30 +569,37 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Bulk Import</h1>
-    <p class="page-subtitle">Import Telegram chat exports, pasted paragraphs, or multiple Spotify and YouTube links</p>
+    <p class="page-subtitle">Extract Spotify, YouTube, Instagram, Threads, Facebook, M3U8, direct files, and webpages from exports or text</p>
   </div>
-  <div class="segmented" role="group" aria-label="Import download mode">
-    <button class:active={mode === 'audio'} onclick={() => setMode('audio')}>
-      <Icon name="audio" size={14} /> Audio
-    </button>
-    <button class:active={mode === 'video'} onclick={() => setMode('video')}>
-      <Icon name="video" size={14} /> Video
-    </button>
+  <div class="row">
+    {#if onStartTutorial}
+      <button class="btn btn-ghost btn-sm" onclick={onStartTutorial} title="Open Bulk Import tutorial">
+        <Icon name="help" size={14} /> Tutorial
+      </button>
+    {/if}
+    <div class="segmented" role="group" aria-label="Import download mode" data-tour="bulk-mode-toggle">
+      <button class:active={mode === 'audio'} onclick={() => setMode('audio')}>
+        <Icon name="audio" size={14} /> Audio
+      </button>
+      <button class:active={mode === 'video'} onclick={() => setMode('video')}>
+        <Icon name="video" size={14} /> Video
+      </button>
+    </div>
   </div>
 </div>
 
 <div class="page-body">
   <!-- Input Panel -->
-  <section class="panel" style="display: flex; flex-direction: column; gap: 12px;">
+  <section class="panel" style="display: flex; flex-direction: column; gap: 12px;" data-tour="bulk-drop-or-text">
     <div class="row" style="justify-content: space-between; flex-wrap: wrap;">
-      <div class="segmented" role="tablist" aria-label="Import source">
+      <div class="segmented" role="tablist" aria-label="Import source" data-tour="bulk-source-tabs">
         <button role="tab" aria-selected={activeTab === 'file'} class:active={activeTab === 'file'} onclick={() => (activeTab = 'file')}>
           <Icon name="upload" size={13} /> Import File
         </button>
         <button role="tab" aria-selected={activeTab === 'paste'} class:active={activeTab === 'paste'} onclick={() => (activeTab = 'paste')}>
           <Icon name="paste" size={13} /> Paste Text / Links
         </button>
-        <button role="tab" aria-selected={activeTab === 'history'} class:active={activeTab === 'history'} onclick={() => { activeTab = 'history'; loadHistory(); }}>
+        <button role="tab" aria-selected={activeTab === 'history'} class:active={activeTab === 'history'} data-tour="bulk-history-tab" onclick={() => { activeTab = 'history'; loadHistory(); }}>
           <Icon name="history" size={13} /> Import History{#if history.length > 0} ({history.length}){/if}
         </button>
       </div>
@@ -631,7 +640,7 @@
           class="textarea"
           style="min-height: 118px;"
           bind:value={pasteText}
-          placeholder={'Download these songs later.\n\nhttps://music.youtube.com/watch?v=pacvx0CKG_w\nhttps://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT\nhttps://music.youtube.com/playlist?list=...\nhttps://www.youtube.com/@Timecop1983/releases'}
+          placeholder={'Paste paragraphs with mixed links:\nhttps://open.spotify.com/track/...\nhttps://music.youtube.com/watch?v=...\nhttps://www.instagram.com/reel/...\nhttps://www.threads.net/@user/post/...\nhttps://cdn.example.com/stream.m3u8\nhttps://example.com/document.pdf'}
           aria-label="Paste text or multiple URLs"
         ></textarea>
         <div class="row" style="justify-content: flex-end;">
@@ -846,7 +855,7 @@
       <!-- Compact Supported Links Table -->
       {#if supportedItems.length === 0}
         <div class="empty-state" style="padding: 24px;">
-          <h3>No supported Spotify or YouTube links found</h3>
+          <h3>No supported links found</h3>
           <p>Try selecting another export file, switching Audio/Video mode, or checking the unsupported URLs section below.</p>
         </div>
       {:else}

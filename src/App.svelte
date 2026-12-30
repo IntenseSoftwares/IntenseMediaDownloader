@@ -10,7 +10,9 @@
   import Icon from './components/Icon.svelte';
   import CandidateReviewModal from './components/CandidateReviewModal.svelte';
   import ClipboardConsentModal from './components/ClipboardConsentModal.svelte';
-  import DashboardView from './views/DashboardView.svelte';
+  import TutorialOverlay from './components/TutorialOverlay.svelte';
+  import WelcomeTutorialModal from './components/WelcomeTutorialModal.svelte';
+  import MusicVideoView from './views/MusicVideoView.svelte';
   import BulkImportView from './views/BulkImportView.svelte';
   import SocialView from './views/SocialView.svelte';
   import DownloadsView from './views/DownloadsView.svelte';
@@ -22,6 +24,7 @@
   import SettingsView from './views/SettingsView.svelte';
   import {
     api,
+    onActivityUpdated,
     onDepsUpdated,
     onDirectJobUpdated,
     onJobUpdated,
@@ -33,12 +36,24 @@
     onUniversalJobUpdated,
     onUpdaterStatus,
   } from './lib/api';
-  import { formatDepSidebarLabel, isNewerStableSemver, jobOverallStatus } from './lib/format';
-  import { createEmptyBatchSnapshot, resolveWindowTitle } from './lib/windowTitle';
+  import {
+    formatDepSidebarLabel,
+    isNewerStableSemver,
+    normalizePageId,
+  } from './lib/format';
+  import {
+    FULL_TOUR_STEPS,
+    getPageTutorial,
+    type TutorialStep,
+  } from './lib/tutorials';
+  import { resolveUnifiedWindowTitle } from './lib/windowTitle';
   import type {
+    ActivityJob,
     AppInfo,
+    AppPage,
     AppSettings,
     AppUpdateStatus,
+    BulkImportRecord,
     DependencyReport,
     DirectDownloadJob,
     MatchCandidate,
@@ -48,10 +63,10 @@
     SocialBatchRecord,
     SocialDownloadJob,
     TrackJob,
+    TutorialState,
     UniversalJob,
   } from './lib/types';
 
-  type Page = 'dashboard' | 'bulk' | 'social' | 'downloads' | 'universal' | 'm3u8' | 'library' | 'history' | 'failed' | 'settings';
   interface ToastItem {
     id: number;
     title: string;
@@ -59,30 +74,64 @@
     kind: 'info' | 'ok' | 'err' | 'warn';
   }
 
-  let activePage = $state<Page>('dashboard');
+  interface ActiveTutorial {
+    kind: 'full' | 'page';
+    label: string;
+    page?: AppPage;
+    steps: TutorialStep[];
+    index: number;
+  }
+
+  function initialPageFromLocation(): AppPage {
+    try {
+      const hash = window.location.hash.replace(/^#\/?/, '').trim();
+      const norm = normalizePageId(hash);
+      const valid: AppPage[] = [
+        'music_video', 'bulk', 'social', 'downloads', 'universal',
+        'm3u8', 'library', 'history', 'failed', 'settings',
+      ];
+      return (valid.includes(norm as AppPage) ? norm : 'music_video') as AppPage;
+    } catch {
+      return 'music_video';
+    }
+  }
+
+  let activePage = $state<AppPage>(initialPageFromLocation());
   let settingsInitialSection = $state('general');
   let settings = $state<AppSettings | null>(null);
   let appInfo = $state<AppInfo | null>(null);
   let depReport = $state<DependencyReport | null>(null);
   let updateStatus = $state<AppUpdateStatus | null>(null);
+  let activities = $state<ActivityJob[]>([]);
   let jobs = $state<TrackJob[]>([]);
   let directDownloads = $state<DirectDownloadJob[]>([]);
   let universalJobs = $state<UniversalJob[]>([]);
   let socialJobs = $state<SocialDownloadJob[]>([]);
   let socialBatches = $state<SocialBatchRecord[]>([]);
+  let bulkImports = $state<BulkImportRecord[]>([]);
   let sessions = $state<SessionManifest[]>([]);
-  let failedJobs = $state<TrackJob[]>([]);
   let reviewJob = $state<TrackJob | null>(null);
   let statusText = $state('Ready');
   let toasts = $state<ToastItem[]>([]);
   let nextToastId = 1;
+
+  // Guided tutorial state (persisted in SQLite `tutorial_state`)
+  let tutorialState = $state<TutorialState>({
+    first_run_completed: true,
+    initial_tutorial_choice: null,
+    full_tutorial_completed: false,
+    completed_tutorials: [],
+    last_tutorial_version: null,
+  });
+  let showWelcomeModal = $state(false);
+  let activeTutorial = $state<ActiveTutorial | null>(null);
 
   // QoL states
   let showRecoveryBanner = $state(false);
   let showClipboardConsent = $state(false);
   let clipboardOfferUrl = $state('');
   let lastSeenClip = '';
-  let incomingDashboardInput = $state('');
+  let incomingMusicVideoInput = $state('');
   let incomingBulkFilePath = $state('');
   let incomingM3u8Url = $state('');
   let incomingUniversalUrl = $state('');
@@ -90,11 +139,14 @@
   let isDragOver = $state(false);
   let dragOverlayLabel = $state('Drop URL or Telegram export file to import');
 
-  // Single authoritative window title tracker (reconciled against live jobs & direct downloads)
   let windowFocused = $state(true);
   let windowMinimized = $state(false);
-  const titleBatchSnapshot = createEmptyBatchSnapshot();
   let lastAppliedTitle = '';
+
+  function navigateTo(rawPage: string) {
+    const norm = normalizePageId(rawPage) as AppPage;
+    activePage = norm;
+  }
 
   function applyTheme(theme: string, accent: string) {
     let resolved = theme;
@@ -123,7 +175,7 @@
       const audio = new Audio(uri);
       await audio.play();
     } catch {
-      // Non-fatal: never block downloads
+      // Non-fatal
     }
   }
 
@@ -138,7 +190,7 @@
         sendNotification({ title, body });
       }
     } catch {
-      // Non-fatal on restricted environments
+      // Non-fatal
     }
   }
 
@@ -171,74 +223,183 @@
   }
 
   async function refreshAll() {
-    const [sesList, recJobs, failJobs, directList, uniList, socJobs, socBatches] = await Promise.all([
-      api.listSessions(200),
-      api.listRecentJobs(500),
-      api.listFailedJobs(500),
-      api.directListDownloads(200),
-      api.universalListJobs(300),
-      api.socialListJobs(300),
-      api.socialListBatches(100),
-    ]);
+    const [actList, sesList, recJobs, directList, uniList, socJobs, socBatches, bulkList] =
+      await Promise.all([
+        api.activityList(1000),
+        api.listSessions(200),
+        api.listRecentJobs(500),
+        api.directListDownloads(200),
+        api.universalListJobs(300),
+        api.socialListJobs(300),
+        api.socialListBatches(100),
+        api.bulkListImports(100),
+      ]);
+    activities = actList;
     sessions = sesList;
     jobs = recJobs;
-    failedJobs = failJobs;
     directDownloads = directList;
     universalJobs = uniList;
     socialJobs = socJobs;
     socialBatches = socBatches;
+    bulkImports = bulkList;
+  }
+
+  function upsertActivity(updated: ActivityJob) {
+    const idx = activities.findIndex((a) => a.id === updated.id);
+    if (idx >= 0) {
+      const next = activities.map((a, i) => (i === idx ? updated : a));
+      next.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      activities = next;
+    } else {
+      activities = [updated, ...activities];
+    }
   }
 
   function upsertJob(updated: TrackJob) {
     const idx = jobs.findIndex((j) => j.job_id === updated.job_id);
-    if (idx >= 0) {
-      jobs = jobs.map((j, i) => (i === idx ? updated : j));
-    } else {
-      jobs = [updated, ...jobs];
-    }
-    const st = jobOverallStatus(updated);
-    if (['failed', 'needs_review', 'needs_authorization', 'paused'].includes(st)) {
-      const fIdx = failedJobs.findIndex((j) => j.job_id === updated.job_id);
-      if (fIdx >= 0) failedJobs = failedJobs.map((j, i) => (i === fIdx ? updated : j));
-      else failedJobs = [updated, ...failedJobs];
-    } else {
-      failedJobs = failedJobs.filter((j) => j.job_id !== updated.job_id);
-    }
+    if (idx >= 0) jobs = jobs.map((j, i) => (i === idx ? updated : j));
+    else jobs = [updated, ...jobs];
   }
 
   function upsertDirectJob(updated: DirectDownloadJob) {
     const idx = directDownloads.findIndex((d) => d.id === updated.id);
-    if (idx >= 0) {
-      directDownloads = directDownloads.map((d, i) => (i === idx ? updated : d));
-    } else {
-      directDownloads = [updated, ...directDownloads];
-    }
+    if (idx >= 0) directDownloads = directDownloads.map((d, i) => (i === idx ? updated : d));
+    else directDownloads = [updated, ...directDownloads];
   }
 
   function upsertUniversalJob(updated: UniversalJob) {
     const idx = universalJobs.findIndex((u) => u.id === updated.id);
-    if (idx >= 0) {
-      universalJobs = universalJobs.map((u, i) => (i === idx ? updated : u));
-    } else {
-      universalJobs = [updated, ...universalJobs];
-    }
+    if (idx >= 0) universalJobs = universalJobs.map((u, i) => (i === idx ? updated : u));
+    else universalJobs = [updated, ...universalJobs];
   }
 
   function upsertSocialJob(updated: SocialDownloadJob) {
     const idx = socialJobs.findIndex((s) => s.job_id === updated.job_id);
-    if (idx >= 0) {
-      socialJobs = socialJobs.map((s, i) => (i === idx ? updated : s));
-    } else {
-      socialJobs = [updated, ...socialJobs];
-    }
+    if (idx >= 0) socialJobs = socialJobs.map((s, i) => (i === idx ? updated : s));
+    else socialJobs = [updated, ...socialJobs];
   }
 
   function upsertSocialBatch(updated: SocialBatchRecord) {
     const idx = socialBatches.findIndex((b) => b.batch_id === updated.batch_id);
-    if (idx >= 0) {
-      socialBatches = socialBatches.map((b, i) => (i === idx ? updated : b));
-    } else {
-      socialBatches = [updated, ...socialBatches];
+    if (idx >= 0) socialBatches = socialBatches.map((b, i) => (i === idx ? updated : b));
+    else socialBatches = [updated, ...socialBatches];
+  }
+
+  // ── Guided Tutorial Flow ─────────────────────────────────────────────────
+  async function persistTutorial(next: TutorialState) {
+    tutorialState = next;
+    try {
+      tutorialState = await api.saveTutorialState(next);
+    } catch {
+      // Keep local state usable
+    }
+  }
+
+  async function acceptWelcomeTour() {
+    showWelcomeModal = false;
+    await persistTutorial({
+      ...tutorialState,
+      first_run_completed: true,
+      initial_tutorial_choice: 'started',
+      last_tutorial_version: appInfo?.version ?? '4.1.0',
+    });
+    startFullTour();
+  }
+
+  async function skipWelcomeTour() {
+    showWelcomeModal = false;
+    await persistTutorial({
+      ...tutorialState,
+      first_run_completed: true,
+      initial_tutorial_choice: 'skipped',
+      last_tutorial_version: appInfo?.version ?? '4.1.0',
+    });
+  }
+
+  function applyTutorialStepNavigation(step: TutorialStep | undefined) {
+    if (!step) return;
+    if (activePage !== step.page) activePage = step.page;
+    if (step.page === 'settings' && step.settingsSection) {
+      settingsInitialSection = step.settingsSection;
+    }
+  }
+
+  function startFullTour() {
+    const first = FULL_TOUR_STEPS[0];
+    applyTutorialStepNavigation(first);
+    activeTutorial = {
+      kind: 'full',
+      label: 'Application Tour',
+      steps: FULL_TOUR_STEPS,
+      index: 0,
+    };
+  }
+
+  function startPageTutorial(page: AppPage) {
+    const pt = getPageTutorial(page);
+    if (!pt || pt.steps.length === 0) return;
+    if (activePage !== page) activePage = page;
+    if (pt.steps[0].settingsSection) {
+      settingsInitialSection = pt.steps[0].settingsSection;
+    }
+    activeTutorial = {
+      kind: 'page',
+      label: `${pt.label} Tutorial`,
+      page,
+      steps: pt.steps,
+      index: 0,
+    };
+  }
+
+  async function finishActiveTutorial() {
+    const tut = activeTutorial;
+    activeTutorial = null;
+    if (!tut) return;
+    if (tut.kind === 'full') {
+      await persistTutorial({
+        ...tutorialState,
+        first_run_completed: true,
+        full_tutorial_completed: true,
+        last_tutorial_version: appInfo?.version ?? '4.1.0',
+      });
+      pushToast('Tour complete', 'You can replay the tour or any page tutorial from Settings → Tutorials & Help.', 'ok');
+    } else if (tut.page) {
+      const done = Array.from(new Set([...tutorialState.completed_tutorials, tut.page]));
+      await persistTutorial({
+        ...tutorialState,
+        completed_tutorials: done,
+        last_tutorial_version: appInfo?.version ?? '4.1.0',
+      });
+    }
+  }
+
+  function advanceTutorial() {
+    if (!activeTutorial) return;
+    if (activeTutorial.index + 1 >= activeTutorial.steps.length) {
+      void finishActiveTutorial();
+      return;
+    }
+    const nextIdx = activeTutorial.index + 1;
+    applyTutorialStepNavigation(activeTutorial.steps[nextIdx]);
+    activeTutorial = { ...activeTutorial, index: nextIdx };
+  }
+
+  function retreatTutorial() {
+    if (!activeTutorial || activeTutorial.index <= 0) return;
+    const prevIdx = activeTutorial.index - 1;
+    applyTutorialStepNavigation(activeTutorial.steps[prevIdx]);
+    activeTutorial = { ...activeTutorial, index: prevIdx };
+  }
+
+  function closeTutorial() {
+    activeTutorial = null;
+  }
+
+  async function resetTutorials(resetFirstRun: boolean) {
+    try {
+      tutorialState = await api.resetTutorialState(resetFirstRun);
+    } catch {
+      // Ignore
     }
   }
 
@@ -279,10 +440,7 @@
     showClipboardConsent = false;
     if (!settings) return;
     if (settings.clipboard_watch_enabled) {
-      await saveSettings({
-        ...settings,
-        clipboard_watch_enabled: false,
-      });
+      await saveSettings({ ...settings, clipboard_watch_enabled: false });
     }
   }
 
@@ -301,6 +459,28 @@
     if (!reviewJob) return;
     await api.approveCandidate(reviewJob.job_id, candidate, authorized, remember);
     statusText = `Approved source for "${reviewJob.track.title}"`;
+  }
+
+  function handleReviewActivity(item: ActivityJob) {
+    if (item.source === 'music_video') {
+      const found = jobs.find((j) => j.job_id === item.source_job_id);
+      if (found) {
+        reviewJob = found;
+        return;
+      }
+      api.listRecentJobs(500).then((all) => {
+        jobs = all;
+        const tj = all.find((j) => j.job_id === item.source_job_id);
+        if (tj) reviewJob = tj;
+      }).catch(() => {});
+    } else if (item.source === 'social') {
+      pushToast(
+        'Authorization required',
+        'Review private post session settings in Settings → Social Media, or retry the public link in Social Media.',
+        'warn',
+      );
+      openSettingsSection('social');
+    }
   }
 
   function openSession(ses: SessionManifest) {
@@ -327,7 +507,7 @@
         clipboardOfferUrl = foundUrl;
       }
     } catch {
-      // Non-fatal: clipboard busy or unavailable on platform
+      // Non-fatal
     }
   }
 
@@ -339,8 +519,8 @@
       incomingM3u8Url = url;
       activePage = 'm3u8';
     } else {
-      incomingDashboardInput = url;
-      activePage = 'dashboard';
+      incomingMusicVideoInput = url;
+      activePage = 'music_video';
     }
   }
 
@@ -366,33 +546,39 @@
         incomingM3u8Url = firstLine;
         activePage = 'm3u8';
       } else {
-        incomingDashboardInput = text.trim();
-        activePage = 'dashboard';
+        incomingMusicVideoInput = text.trim();
+        activePage = 'music_video';
       }
     }
   }
 
-  let titleState = $derived.by(() =>
-    resolveWindowTitle(jobs, directDownloads, windowFocused && !windowMinimized, titleBatchSnapshot),
+  // Unified real-time derived state across EVERY subsystem
+  let failedActivities = $derived(
+    activities.filter((a) =>
+      a.status === 'failed' || a.status === 'awaiting_review' || a.status === 'awaiting_authorization',
+    ),
   );
-  let activeCount = $derived(titleState.counts.activeDownloading);
+  let historyActivities = $derived(
+    activities.filter((a) =>
+      ['completed', 'skipped', 'failed', 'cancelled'].includes(a.status),
+    ),
+  );
+  let unifiedTitleState = $derived.by(() =>
+    resolveUnifiedWindowTitle(activities, windowFocused && !windowMinimized),
+  );
+  let activeCount = $derived(unifiedTitleState.activeCount);
+  let attentionCount = $derived(unifiedTitleState.attentionCount);
   let activeUniversalCount = $derived(
-    universalJobs.filter((u) =>
-      [
-        'pending',
-        'inspecting_url',
-        'resolving_resource',
-        'downloading',
-        'download_completed',
-        'preparing_conversion',
-        'converting',
-        'verifying_output',
-      ].includes(u.status),
+    activities.filter(
+      (a) =>
+        (a.source === 'universal' || a.source === 'conversion') &&
+        (a.status === 'downloading' || a.status === 'converting'),
     ).length,
   );
   let activeSocialCount = $derived(
-    socialJobs.filter((s) =>
-      ['resolving', 'pending', 'downloading', 'converting', 'verifying'].includes(s.status),
+    activities.filter(
+      (a) =>
+        a.source === 'social' && (a.status === 'downloading' || a.status === 'converting'),
     ).length,
   );
   let clipboardMonitoringActive = $derived(
@@ -415,9 +601,8 @@
       updateStatus.available_version !== settings?.dismissed_update_version,
   );
 
-  // Apply the single authoritative computed OS window title (never flashes or shows ghost counts).
   $effect(() => {
-    const nextTitle = titleState.title;
+    const nextTitle = unifiedTitleState.title;
     if (nextTitle !== lastAppliedTitle) {
       lastAppliedTitle = nextTitle;
       getCurrentWindow().setTitle(nextTitle).catch(() => {});
@@ -438,7 +623,6 @@
         windowMinimized = false;
       }
       if (windowFocused && !windowMinimized) {
-        // Native opt-in check only (never reads clipboard by default or on startup).
         if (settings?.clipboard_watch_enabled && settings?.clipboard_consent_granted) {
           checkClipboardIfOptedIn();
         }
@@ -449,16 +633,24 @@
     window.addEventListener('blur', () => (windowFocused = false));
 
     (async () => {
-      const [s, info, cachedDeps, upd] = await Promise.all([
+      const [s, info, cachedDeps, upd, tutState] = await Promise.all([
         api.getSettings(),
         api.getAppInfo(),
         api.getCachedDependencies(),
         api.getAppUpdateStatus().catch(() => null),
+        api.getTutorialState().catch(() => ({
+          first_run_completed: true,
+          initial_tutorial_choice: null,
+          full_tutorial_completed: false,
+          completed_tutorials: [],
+          last_tutorial_version: null,
+        })),
       ]);
       settings = s;
       appInfo = info;
       depReport = cachedDeps;
       updateStatus = upd;
+      tutorialState = tutState;
       applyTheme(s.theme, s.accent);
       if (info.incomplete_queue_count > 0) {
         showRecoveryBanner = true;
@@ -468,10 +660,16 @@
       }
       await refreshAll();
 
+      // Prompt once on first launch after initialization finishes.
+      if (!tutState.first_run_completed) {
+        showWelcomeModal = true;
+      }
+
       if (s.check_app_updates_on_startup) {
         api.checkAppUpdate().then((u) => (updateStatus = u)).catch(() => {});
       }
 
+      unlisteners.push(await onActivityUpdated((a) => upsertActivity(a)));
       unlisteners.push(await onJobUpdated((job) => upsertJob(job)));
       unlisteners.push(await onDirectJobUpdated((dj) => upsertDirectJob(dj)));
       unlisteners.push(await onUniversalJobUpdated((uj) => upsertUniversalJob(uj)));
@@ -582,46 +780,113 @@
     </div>
 
     <nav class="nav-list" aria-label="Main navigation">
-      <button class="nav-item" class:active={activePage === 'dashboard'} onclick={() => (activePage = 'dashboard')}>
-        <Icon name="dashboard" /> <span>Dashboard</span>
+      <div class="nav-section-label">Sources</div>
+      <button
+        class="nav-item"
+        class:active={activePage === 'music_video'}
+        data-tour="nav-music_video"
+        title="Download music and videos from Spotify, YouTube and YouTube Music"
+        onclick={() => navigateTo('music_video')}
+      >
+        <Icon name="music_video" /> <span>Music &amp; Video</span>
       </button>
-      <button class="nav-item" class:active={activePage === 'bulk'} onclick={() => (activePage = 'bulk')}>
+      <button
+        class="nav-item"
+        class:active={activePage === 'bulk'}
+        data-tour="nav-bulk"
+        title="Import Telegram exports, pasted paragraphs, and mixed link lists"
+        onclick={() => navigateTo('bulk')}
+      >
         <Icon name="upload" /> <span>Bulk Import</span>
       </button>
-      <button class="nav-item" class:active={activePage === 'social'} onclick={() => (activePage = 'social')}>
+      <button
+        class="nav-item"
+        class:active={activePage === 'social'}
+        data-tour="nav-social"
+        title="Download public Instagram, Threads, and Facebook posts and carousels"
+        onclick={() => navigateTo('social')}
+      >
         <Icon name="social" /> <span>Social Media</span>
         {#if activeSocialCount > 0}
           <span class="nav-badge">{activeSocialCount}</span>
         {/if}
       </button>
-      <button class="nav-item" class:active={activePage === 'downloads'} onclick={() => (activePage = 'downloads')}>
+      <button
+        class="nav-item"
+        class:active={activePage === 'universal'}
+        data-tour="nav-universal"
+        title="Inspect URLs/webpages, download files, and convert locally"
+        onclick={() => navigateTo('universal')}
+      >
+        <Icon name="globe" /> <span>Universal Downloader</span>
+        {#if activeUniversalCount > 0}
+          <span class="nav-badge">{activeUniversalCount}</span>
+        {/if}
+      </button>
+      <button
+        class="nav-item"
+        class:active={activePage === 'm3u8'}
+        data-tour="nav-m3u8"
+        title="Direct HTTP downloads and HLS (.m3u8) playlists"
+        onclick={() => navigateTo('m3u8')}
+      >
+        <Icon name="link" /> <span>M3U8 &amp; Direct</span>
+      </button>
+
+      <div class="nav-section-label">Activity</div>
+      <button
+        class="nav-item"
+        class:active={activePage === 'downloads'}
+        data-tour="nav-downloads"
+        title="Unified download and conversion manager across all providers"
+        onclick={() => navigateTo('downloads')}
+      >
         <Icon name="download" /> <span>Downloads</span>
         {#if activeCount > 0}
           <span class="nav-badge">{activeCount}</span>
         {/if}
       </button>
-      <button class="nav-item" class:active={activePage === 'universal'} onclick={() => (activePage = 'universal')}>
-        <Icon name="globe" /> <span>Universal</span>
-        {#if activeUniversalCount > 0}
-          <span class="nav-badge">{activeUniversalCount}</span>
-        {/if}
-      </button>
-      <button class="nav-item" class:active={activePage === 'm3u8'} onclick={() => (activePage = 'm3u8')}>
-        <Icon name="link" /> <span>M3U8 &amp; Direct</span>
-      </button>
-      <button class="nav-item" class:active={activePage === 'library'} onclick={() => (activePage = 'library')}>
-        <Icon name="library" /> <span>Music Library</span>
-      </button>
-      <button class="nav-item" class:active={activePage === 'history'} onclick={() => (activePage = 'history')}>
+      <button
+        class="nav-item"
+        class:active={activePage === 'history'}
+        data-tour="nav-history"
+        title="Unified history across all completed downloads and conversions"
+        onclick={() => navigateTo('history')}
+      >
         <Icon name="history" /> <span>History</span>
       </button>
-      <button class="nav-item" class:active={activePage === 'failed'} onclick={() => (activePage = 'failed')}>
+      <button
+        class="nav-item"
+        class:active={activePage === 'failed'}
+        data-tour="nav-failed"
+        title="Failures and items awaiting review across all providers"
+        onclick={() => navigateTo('failed')}
+      >
         <Icon name="alert" /> <span>Failed</span>
-        {#if failedJobs.length > 0}
-          <span class="nav-badge warn">{failedJobs.length}</span>
+        {#if attentionCount > 0}
+          <span class="nav-badge warn">{attentionCount}</span>
         {/if}
       </button>
-      <button class="nav-item" class:active={activePage === 'settings'} onclick={() => openSettingsSection('general')}>
+
+      <div class="nav-section-label">Library</div>
+      <button
+        class="nav-item"
+        class:active={activePage === 'library'}
+        data-tour="nav-library"
+        title="Scan local music folders, edit tags, artwork, and detect duplicates"
+        onclick={() => navigateTo('library')}
+      >
+        <Icon name="library" /> <span>Music Library</span>
+      </button>
+
+      <div class="nav-section-label">Application</div>
+      <button
+        class="nav-item"
+        class:active={activePage === 'settings'}
+        data-tour="nav-settings"
+        title="Configure preferences, dependencies, appearance, privacy, and tutorials"
+        onclick={() => openSettingsSection('general')}
+      >
         <Icon name="settings" /> <span>Settings</span>
       </button>
     </nav>
@@ -639,7 +904,7 @@
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '4.0.1'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '4.1.0'}</div>
     </div>
   </aside>
 
@@ -667,15 +932,16 @@
     {/if}
 
     {#if settings}
-      {#if activePage === 'dashboard'}
-        <DashboardView
+      {#if activePage === 'music_video'}
+        <MusicVideoView
           {settings}
           recentJobs={jobs}
-          incomingInput={incomingDashboardInput}
-          onClearIncoming={() => (incomingDashboardInput = '')}
+          incomingInput={incomingMusicVideoInput}
+          onClearIncoming={() => (incomingMusicVideoInput = '')}
           onSettingsChange={saveSettings}
           onQueued={async () => { await refreshAll(); }}
           onNavigateDownloads={() => (activePage = 'downloads')}
+          onStartTutorial={() => startPageTutorial('music_video')}
         />
       {:else if activePage === 'bulk'}
         <BulkImportView
@@ -685,6 +951,7 @@
           onSettingsChange={saveSettings}
           onQueued={async () => { await refreshAll(); }}
           onNavigateDownloads={() => (activePage = 'downloads')}
+          onStartTutorial={() => startPageTutorial('bulk')}
         />
       {:else if activePage === 'social'}
         <SocialView
@@ -693,12 +960,15 @@
           batches={socialBatches}
           onRefresh={refreshAll}
           onOpenSettings={openSettingsSection}
+          onNavigateDownloads={() => (activePage = 'downloads')}
+          onStartTutorial={() => startPageTutorial('social')}
         />
       {:else if activePage === 'downloads'}
         <DownloadsView
-          {jobs}
-          onReviewJob={(job) => (reviewJob = job)}
+          {activities}
+          onReviewActivity={handleReviewActivity}
           onRefresh={refreshAll}
+          onStartTutorial={() => startPageTutorial('downloads')}
         />
       {:else if activePage === 'universal'}
         <UniversalView
@@ -708,11 +978,13 @@
           incomingPaths={incomingUniversalPaths}
           onClearIncoming={() => (incomingUniversalUrl = '')}
           onClearIncomingPaths={() => (incomingUniversalPaths = [])}
-          onSendToDashboard={(url) => {
-            incomingDashboardInput = url;
-            activePage = 'dashboard';
+          onSendToMusicVideo={(url) => {
+            incomingMusicVideoInput = url;
+            activePage = 'music_video';
           }}
+          onNavigateDownloads={() => (activePage = 'downloads')}
           onRefresh={refreshAll}
+          onStartTutorial={() => startPageTutorial('universal')}
         />
       {:else if activePage === 'm3u8'}
         <M3u8View
@@ -720,30 +992,52 @@
           downloads={directDownloads}
           incomingUrl={incomingM3u8Url}
           onClearIncoming={() => (incomingM3u8Url = '')}
+          onNavigateDownloads={() => (activePage = 'downloads')}
           onRefresh={refreshAll}
+          onStartTutorial={() => startPageTutorial('m3u8')}
         />
       {:else if activePage === 'library'}
-        <LibraryView defaultDir={settings.output_dir} />
+        <LibraryView
+          defaultDir={settings.output_dir}
+          onStartTutorial={() => startPageTutorial('library')}
+        />
       {:else if activePage === 'history'}
-        <HistoryView {sessions} onOpenSession={openSession} onRefresh={refreshAll} />
+        <HistoryView
+          historyItems={historyActivities}
+          {sessions}
+          {socialBatches}
+          {bulkImports}
+          onOpenSession={openSession}
+          onRefresh={refreshAll}
+          onStartTutorial={() => startPageTutorial('history')}
+        />
       {:else if activePage === 'failed'}
-        <FailedView jobs={failedJobs} onReviewJob={(job) => (reviewJob = job)} onRefresh={refreshAll} />
+        <FailedView
+          items={failedActivities}
+          onReviewActivity={handleReviewActivity}
+          onRefresh={refreshAll}
+          onStartTutorial={() => startPageTutorial('failed')}
+        />
       {:else if activePage === 'settings'}
         <SettingsView
           {settings}
           {appInfo}
-            {depReport}
-            {updateStatus}
-            initialSection={settingsInitialSection}
-            onSave={saveSettings}
-            onCheckDeps={checkDeps}
-            onDepReportUpdated={(rep) => {
-              depReport = rep;
-              statusText = rep.summary;
-            }}
-            onUpdateStatusChange={(st) => (updateStatus = st)}
+          {depReport}
+          {updateStatus}
+          {tutorialState}
+          initialSection={settingsInitialSection}
+          onSave={saveSettings}
+          onCheckDeps={checkDeps}
+          onDepReportUpdated={(rep) => {
+            depReport = rep;
+            statusText = rep.summary;
+          }}
+          onUpdateStatusChange={(st) => (updateStatus = st)}
           onThemePreview={applyTheme}
           onRequestClipboardConsent={() => (showClipboardConsent = true)}
+          onStartFullTour={startFullTour}
+          onStartPageTutorial={startPageTutorial}
+          onResetTutorials={resetTutorials}
         />
       {/if}
     {:else}
@@ -792,6 +1086,22 @@
     </div>
   {/if}
 </div>
+
+{#if showWelcomeModal}
+  <WelcomeTutorialModal onStart={acceptWelcomeTour} onSkip={skipWelcomeTour} />
+{/if}
+
+{#if activeTutorial}
+  <TutorialOverlay
+    label={activeTutorial.label}
+    steps={activeTutorial.steps}
+    stepIndex={activeTutorial.index}
+    onNext={advanceTutorial}
+    onBack={retreatTutorial}
+    onSkip={closeTutorial}
+    onExit={closeTutorial}
+  />
+{/if}
 
 {#if showClipboardConsent}
   <ClipboardConsentModal

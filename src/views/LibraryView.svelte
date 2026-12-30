@@ -8,8 +8,9 @@
 
   interface Props {
     defaultDir: string;
+    onStartTutorial?: () => void;
   }
-  let { defaultDir }: Props = $props();
+  let { defaultDir, onStartTutorial }: Props = $props();
 
   let entries = $state<LibraryEntry[]>([]);
   let duplicates = $state<DuplicateGroup[] | null>(null);
@@ -93,8 +94,13 @@
     <h1 class="page-title">Music Library</h1>
     <p class="page-subtitle">{entries.length} indexed audio file(s) · Existing files are never modified without confirmation</p>
   </div>
-  <div class="row">
-    <button class="btn" onclick={checkDuplicates} disabled={entries.length === 0}>Find Duplicates</button>
+  <div class="row" data-tour="lib-actions">
+    {#if onStartTutorial}
+      <button class="btn btn-ghost btn-sm" onclick={onStartTutorial} title="Open Music Library tutorial">
+        <Icon name="help" size={14} /> Tutorial
+      </button>
+    {/if}
+    <button class="btn" data-tour="lib-dups-btn" onclick={checkDuplicates} disabled={entries.length === 0}>Find Duplicates</button>
     <button class="btn" onclick={() => scanFolder(true)} disabled={scanning}>Choose Folder…</button>
     <button class="btn btn-primary" onclick={() => scanFolder(false)} disabled={scanning}>
       <Icon name="refresh" size={14} /> {scanning ? 'Scanning…' : 'Scan Library'}
@@ -107,7 +113,7 @@
     <div class="notice notice-info">{notice}</div>
   {/if}
 
-  <div class="row">
+  <div class="row" data-tour="lib-filters">
     <input class="input" style="max-width: 300px;" bind:value={search} placeholder="Search title, artist, album…" />
     <select class="select" style="max-width: 140px;" bind:value={formatFilter}>
       <option value="all">All formats</option>

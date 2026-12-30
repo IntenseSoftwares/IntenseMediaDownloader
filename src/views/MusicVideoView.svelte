@@ -26,6 +26,7 @@
     onSettingsChange: (next: AppSettings) => Promise<void>;
     onQueued: (sessionId: string) => void;
     onNavigateDownloads: () => void;
+    onStartTutorial?: () => void;
   }
 
   let {
@@ -36,6 +37,7 @@
     onSettingsChange,
     onQueued,
     onNavigateDownloads,
+    onStartTutorial,
   }: Props = $props();
 
   let inputText = $state('');
@@ -272,16 +274,23 @@
 
 <div class="page-header">
   <div>
-    <h1 class="page-title">Dashboard</h1>
-    <p class="page-subtitle">Paste Spotify tracks, albums, playlists, or YouTube songs, videos, playlists, and channels</p>
+    <h1 class="page-title">Music &amp; Video</h1>
+    <p class="page-subtitle">Download music and videos from Spotify, YouTube and YouTube Music.</p>
   </div>
-  <div class="segmented" role="group" aria-label="Download mode">
-    <button class:active={mode === 'audio'} onclick={() => setMode('audio')}>
-      <Icon name="audio" size={14} /> Audio
-    </button>
-    <button class:active={mode === 'video'} onclick={() => setMode('video')}>
-      <Icon name="video" size={14} /> Video
-    </button>
+  <div class="row">
+    {#if onStartTutorial}
+      <button class="btn btn-ghost btn-sm" onclick={onStartTutorial} title="Open Music &amp; Video tutorial">
+        <Icon name="help" size={14} /> Tutorial
+      </button>
+    {/if}
+    <div class="segmented" role="group" aria-label="Download mode" data-tour="mv-mode-toggle">
+      <button class:active={mode === 'audio'} onclick={() => setMode('audio')}>
+        <Icon name="audio" size={14} /> Audio
+      </button>
+      <button class:active={mode === 'video'} onclick={() => setMode('video')}>
+        <Icon name="video" size={14} /> Video
+      </button>
+    </div>
   </div>
 </div>
 
@@ -309,6 +318,7 @@
 
     <textarea
       class="textarea"
+      data-tour="mv-link-input"
       bind:value={inputText}
       placeholder={mode === 'audio'
         ? 'Paste one or more URLs per line:\nhttps://music.youtube.com/playlist?list=...\nhttps://www.youtube.com/@ChannelName/releases\nhttps://open.spotify.com/album/... or spotify:playlist:...'
@@ -340,7 +350,7 @@
     {/if}
 
     <!-- Compact Mode-specific Options + Destination -->
-    <div class="grid-4">
+    <div class="grid-4" data-tour="mv-output-settings">
       <div class="field" style="grid-column: span 2;">
         <span class="field-label">Output location</span>
         <div class="row">
@@ -418,10 +428,10 @@
     </div>
 
     <div class="row" style="justify-content: flex-end;">
-      <button class="btn" onclick={() => handlePreview(null)} disabled={resolving || queueing || !inputText.trim()}>
+      <button class="btn" data-tour="mv-preview-btn" onclick={() => handlePreview(null)} disabled={resolving || queueing || !inputText.trim()}>
         <Icon name="search" size={14} /> {resolving ? 'Inspecting…' : 'Preview'}
       </button>
-      <button class="btn btn-primary" onclick={handleQuickQueue} disabled={resolving || queueing || !inputText.trim()}>
+      <button class="btn btn-primary" data-tour="mv-queue-btn" onclick={handleQuickQueue} disabled={resolving || queueing || !inputText.trim()}>
         <Icon name="download" size={14} /> {queueing ? 'Queueing…' : 'Add to Queue'}
       </button>
     </div>

@@ -1,6 +1,6 @@
 [package]
 name = "intense-media-downloader"
-version = "4.0.1"
+version = "4.1.0"
 description = "Intense Media Downloader by Parijat Das, Intense Softwares — desktop downloader for Spotify, YouTube, social media, HTTP/HLS, and local conversion"
 authors = ["Parijat Das <Intense Softwares>"]
 license-file = "../LICENSE"

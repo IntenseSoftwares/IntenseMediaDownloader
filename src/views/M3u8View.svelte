@@ -12,9 +12,11 @@
     onRefresh: () => void;
     incomingUrl?: string;
     onClearIncoming?: () => void;
+    onNavigateDownloads?: () => void;
+    onStartTutorial?: () => void;
   }
 
-  let { defaultDir, downloads, onRefresh, incomingUrl = '', onClearIncoming }: Props = $props();
+  let { defaultDir, downloads, onRefresh, incomingUrl = '', onClearIncoming, onNavigateDownloads, onStartTutorial }: Props = $props();
 
   let inputText = $state('');
   let destDir = $state('');
@@ -171,19 +173,29 @@
   }
 </script>
 
-<div class="page-header">
+<div class="page-header" data-tour="m3u8-header">
   <div>
-    <h1 class="page-title">M3U8 &amp; Direct Downloads</h1>
+    <h1 class="page-title">M3U8 &amp; Direct</h1>
     <p class="page-subtitle">Streamed HTTP files and HLS (.m3u8) playlists via FFmpeg — {downloads.length} item(s), {activeCount} active</p>
   </div>
   <div class="row">
+    {#if onStartTutorial}
+      <button class="btn btn-ghost btn-sm" onclick={onStartTutorial} title="Open M3U8 &amp; Direct tutorial">
+        <Icon name="help" size={14} /> Tutorial
+      </button>
+    {/if}
+    {#if onNavigateDownloads}
+      <button class="btn btn-sm" onclick={onNavigateDownloads}>
+        <Icon name="download" size={14} /> Manage in Downloads
+      </button>
+    {/if}
     <button class="btn" onclick={askClearHistory}>Clear History</button>
     <button class="btn" onclick={onRefresh}><Icon name="refresh" size={14} /> Refresh</button>
   </div>
 </div>
 
 <div class="page-body">
-  <section class="panel" style="display: flex; flex-direction: column; gap: 12px;">
+  <section class="panel" data-tour="m3u8-input" style="display: flex; flex-direction: column; gap: 12px;">
     <div class="section-head" style="margin-bottom: 0;">
       <h2 class="section-title">Download URLs (.m3u8, .mp4, .mkv, .mp3, .flac, .zip, .pdf, images…)</h2>
       <div class="row">
@@ -218,7 +230,7 @@
     <div class="row" style="justify-content: space-between;">
       <span class="muted">Authorized resources only. DRM-protected streams and access controls are never bypassed.</span>
       <div class="row">
-        <button class="btn" onclick={inspectFirst} disabled={busy || !inputText.trim()}>
+        <button class="btn" data-tour="m3u8-inspect-btn" onclick={inspectFirst} disabled={busy || !inputText.trim()}>
           <Icon name="search" size={14} /> Inspect URL
         </button>
         <button class="btn btn-primary" onclick={startDownloads} disabled={busy || !inputText.trim()}>

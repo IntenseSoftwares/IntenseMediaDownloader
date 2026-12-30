@@ -1,5 +1,6 @@
 //! Tauri 2 application state, IPC commands, event streaming, updater, direct/HLS downloader, and graceful shutdown.
 
+pub mod activity;
 pub mod artwork;
 pub mod bulk_import;
 pub mod clipboard;
@@ -45,12 +46,12 @@ use crate::ffmpeg::FFmpegTools;
 use crate::library::MusicLibraryManager;
 use crate::logging::{init_tracing, ActivityBus};
 use crate::models::{
-    utc_now_iso, ActivitySummary, AppUpdateState, AppUpdateStatus, BulkExtractResult,
-    BulkImportDetail, BulkImportItem, BulkImportRecord, BulkQueueRequest, BulkQueueResult,
-    CollectionMetadata, CookieProfile, DependencyReport, DependencyStatus, DirectDownloadJob,
-    DirectInspectResult, DownloadMode, DuplicateGroup, LibraryEntry, LogEvent, MatchCandidate,
-    MigrationReport, OptionalEngineStatus, ParsedInput, PreviewResult, SessionManifest,
-    TagVerificationResult, TrackJob, TrackMetadata, UniversalJob,
+    utc_now_iso, ActivityJob, ActivitySummary, AppUpdateState, AppUpdateStatus, BulkExtractResult,
+    BulkImportDetail, BulkImportItem, BulkImportRecord, BulkItemStatus, BulkQueueRequest,
+    BulkQueueResult, CollectionMetadata, CookieProfile, DependencyReport, DependencyStatus,
+    DirectDownloadJob, DirectInspectResult, DownloadMode, DuplicateGroup, LibraryEntry, LogEvent,
+    MatchCandidate, MigrationReport, OptionalEngineStatus, ParsedInput, PreviewResult,
+    SessionManifest, TagVerificationResult, TrackJob, TrackMetadata, TutorialState, UniversalJob,
 };
 use crate::naming::render_track_filename;
 use crate::notifications::{builtin_sound_data_uri, load_custom_sound_data_uri};
@@ -85,6 +86,7 @@ pub struct AppState {
     pub updater: AppUpdaterState,
     pub migration_report: Mutex<Option<MigrationReport>>,
     pub last_dep_report: Mutex<Option<DependencyReport>>,
+    pub optional_engines_cache: Mutex<Option<(String, Vec<OptionalEngineStatus>)>>,
 }
 
 #[derive(serde::Serialize)]
@@ -135,7 +137,260 @@ async fn save_settings(state: State<'_, AppState>, next: AppSettings) -> Result<
 
 #[tauri::command]
 fn get_activity_summary(state: State<'_, AppState>) -> ActivitySummary {
-    state.pipeline.activity_summary()
+    crate::activity::compute_unified_summary(&state.db, &state.pipeline, &state.social)
+}
+
+// ── Unified Activity Manager (all providers, single normalized projection) ──
+#[tauri::command]
+fn activity_list(state: State<'_, AppState>, limit: Option<usize>) -> Vec<ActivityJob> {
+    crate::activity::list_all(&state.db, &state.social, limit.unwrap_or(1000))
+}
+
+#[tauri::command]
+fn activity_list_failed(state: State<'_, AppState>, limit: Option<usize>) -> Vec<ActivityJob> {
+    crate::activity::list_failed(&state.db, &state.social, limit.unwrap_or(500))
+}
+
+#[tauri::command]
+fn activity_list_history(state: State<'_, AppState>, limit: Option<usize>) -> Vec<ActivityJob> {
+    crate::activity::list_history(&state.db, &state.social, limit.unwrap_or(1000))
+}
+
+#[tauri::command]
+fn activity_get_details(state: State<'_, AppState>, id: String) -> Option<ActivityJob> {
+    crate::activity::get_details(&state.db, &state.social, &id)
+}
+
+#[tauri::command]
+async fn activity_pause(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::activity::pause(&state.pipeline, &state.direct_dl, &state.universal, &id).await
+}
+
+#[tauri::command]
+async fn activity_resume(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::activity::retry_or_resume(
+        &state.pipeline,
+        &state.direct_dl,
+        &state.universal,
+        &state.social,
+        state.settings.get(),
+        &id,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn activity_cancel(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::activity::cancel(
+        &state.pipeline,
+        &state.direct_dl,
+        &state.universal,
+        &state.social,
+        &id,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn activity_retry(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::activity::retry_or_resume(
+        &state.pipeline,
+        &state.direct_dl,
+        &state.universal,
+        &state.social,
+        state.settings.get(),
+        &id,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn activity_retry_bulk(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<usize, String> {
+    let settings = state.settings.get();
+    let mut retried = 0usize;
+    for id in ids {
+        if crate::activity::retry_or_resume(
+            &state.pipeline,
+            &state.direct_dl,
+            &state.universal,
+            &state.social,
+            settings.clone(),
+            &id,
+        )
+        .await
+        .is_ok()
+        {
+            retried += 1;
+        }
+    }
+    Ok(retried)
+}
+
+#[tauri::command]
+async fn activity_retry_all_failed(state: State<'_, AppState>) -> Result<usize, String> {
+    let settings = state.settings.get();
+    let ids: Vec<String> = crate::activity::list_failed(&state.db, &state.social, 1000)
+        .into_iter()
+        .filter(|j| j.can_retry)
+        .map(|j| j.id)
+        .collect();
+    let mut retried = 0usize;
+    for id in ids {
+        if crate::activity::retry_or_resume(
+            &state.pipeline,
+            &state.direct_dl,
+            &state.universal,
+            &state.social,
+            settings.clone(),
+            &id,
+        )
+        .await
+        .is_ok()
+        {
+            retried += 1;
+        }
+    }
+    Ok(retried)
+}
+
+#[tauri::command]
+async fn activity_remove(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let n = crate::activity::remove_bulk(
+        &state.pipeline,
+        &state.direct_dl,
+        &state.universal,
+        &state.social,
+        vec![id],
+    )
+    .await?;
+    Ok(n > 0)
+}
+
+#[tauri::command]
+async fn activity_remove_bulk(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<usize, String> {
+    crate::activity::remove_bulk(
+        &state.pipeline,
+        &state.direct_dl,
+        &state.universal,
+        &state.social,
+        ids,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn activity_clear_by_status(
+    state: State<'_, AppState>,
+    statuses: Vec<String>,
+) -> Result<usize, String> {
+    crate::activity::clear_by_status(
+        &state.db,
+        &state.pipeline,
+        &state.direct_dl,
+        &state.universal,
+        &state.social,
+        statuses,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn activity_clear_history(state: State<'_, AppState>) -> Result<usize, String> {
+    crate::activity::clear_history(
+        &state.pipeline,
+        &state.direct_dl,
+        &state.universal,
+        &state.social,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn activity_pause_all(state: State<'_, AppState>) -> Result<(), String> {
+    state.pipeline.pause_all().await;
+    state.direct_dl.pause_all().await;
+    state.universal.pause_all().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn activity_cancel_all(state: State<'_, AppState>) -> Result<(), String> {
+    state.pipeline.cancel_all().await;
+    let active_direct: Vec<String> = state
+        .db
+        .list_direct_downloads(500)
+        .into_iter()
+        .filter(|d| {
+            matches!(
+                d.status,
+                crate::models::DirectDownloadStatus::Pending
+                    | crate::models::DirectDownloadStatus::Inspecting
+                    | crate::models::DirectDownloadStatus::Downloading
+            )
+        })
+        .map(|d| d.id)
+        .collect();
+    for id in active_direct {
+        state.direct_dl.pause_or_cancel(&id, false).await;
+    }
+    let active_uni: Vec<String> = state
+        .db
+        .list_universal_jobs(500)
+        .into_iter()
+        .filter(|u| {
+            matches!(
+                u.status,
+                crate::models::UniversalJobStatus::Pending
+                    | crate::models::UniversalJobStatus::InspectingUrl
+                    | crate::models::UniversalJobStatus::ResolvingResource
+                    | crate::models::UniversalJobStatus::Downloading
+                    | crate::models::UniversalJobStatus::DownloadCompleted
+                    | crate::models::UniversalJobStatus::PreparingConversion
+                    | crate::models::UniversalJobStatus::Converting
+                    | crate::models::UniversalJobStatus::VerifyingOutput
+            )
+        })
+        .map(|u| u.id)
+        .collect();
+    for id in active_uni {
+        state.universal.pause_or_cancel(&id, false).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn activity_delete_file(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    crate::activity::delete_disk_file(&state.db, &state.pipeline, &state.social, &id).await
+}
+
+// ── Guided Tutorial State Persistence ───────────────────────────────────────
+#[tauri::command]
+fn get_tutorial_state(state: State<'_, AppState>) -> TutorialState {
+    state.db.get_tutorial_state()
+}
+
+#[tauri::command]
+fn save_tutorial_state(
+    state: State<'_, AppState>,
+    next: TutorialState,
+) -> Result<TutorialState, String> {
+    state.db.save_tutorial_state(&next)
+}
+
+#[tauri::command]
+fn reset_tutorial_state(
+    state: State<'_, AppState>,
+    reset_first_run: Option<bool>,
+) -> Result<TutorialState, String> {
+    state
+        .db
+        .reset_tutorial_state(reset_first_run.unwrap_or(false))
 }
 
 /// Explicit user-triggered native clipboard read (Paste button).
@@ -242,14 +497,121 @@ fn bulk_extract_from_text(
 #[tauri::command]
 async fn bulk_resolve_item_metadata(
     state: State<'_, AppState>,
-    item: BulkImportItem,
+    mut item: BulkImportItem,
     mode: DownloadMode,
 ) -> Result<BulkImportItem, String> {
     let settings = state.settings.get();
-    Ok(state
-        .pipeline
-        .resolve_bulk_item_metadata(item, mode, &settings)
-        .await)
+    match item.route.as_str() {
+        "social" => {
+            let batch = state
+                .social
+                .resolve_text(&item.original_url, &settings, false, true)
+                .await;
+            if let Some(prev) = batch.previews.into_iter().next() {
+                item.title = prev
+                    .caption
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.lines().next().unwrap_or(s).chars().take(80).collect())
+                    .or_else(|| {
+                        Some(format!(
+                            "{} {}",
+                            prev.platform.display_name(),
+                            prev.content_type.display_name()
+                        ))
+                    });
+                item.artist = prev.username.or(prev.author_name);
+                item.artwork_url = prev.thumbnail_url;
+                item.display_type = format!(
+                    "{} {}",
+                    prev.platform.display_name(),
+                    prev.content_type.display_name()
+                );
+                if prev.error_kind.requires_auth() {
+                    item.status = BulkItemStatus::NeedsAuthorization;
+                    item.error_message = prev
+                        .error_message
+                        .or_else(|| Some("Login required for this private post.".into()));
+                } else if let Some(err) = prev.error_message {
+                    item.error_message = Some(err);
+                } else if !prev.assets.is_empty() {
+                    item.error_message = None;
+                }
+            } else {
+                item.error_message = Some("Could not resolve social media metadata.".into());
+            }
+            Ok(item)
+        }
+        "m3u8" => {
+            match state.direct_dl.inspect(&item.original_url).await {
+                Ok(info) => {
+                    item.title = Some(info.filename);
+                    item.duration_seconds = info.total_duration_seconds;
+                    item.display_type = if info.kind == "hls_master" {
+                        format!("HLS ({} quality)", info.variants.len())
+                    } else if info.is_live {
+                        "HLS Live Stream".into()
+                    } else {
+                        "HLS / M3U8 Stream".into()
+                    };
+                    item.error_message = info.error;
+                }
+                Err(e) => {
+                    item.error_message = Some(e);
+                }
+            }
+            Ok(item)
+        }
+        "universal" | "universal_inspect" => {
+            let tools = state.deps.resolve_all_paths(&settings);
+            match crate::universal_resolver::inspect_universal_url(
+                &item.original_url,
+                &tools,
+                settings.network_timeout_seconds,
+                settings.universal_allow_local_network,
+            )
+            .await
+            {
+                Ok(info) => {
+                    item.title = Some(info.filename.clone());
+                    if info.kind == "webpage" {
+                        let count = info.resources.len();
+                        item.display_type = if count > 0 {
+                            format!("Webpage ({count} resource(s))")
+                        } else {
+                            "Webpage (No direct file)".into()
+                        };
+                        if count == 0 {
+                            item.error_message = Some(
+                                "Webpage inspected — no direct downloadable media/file resources found."
+                                    .into(),
+                            );
+                        } else {
+                            item.error_message = None;
+                        }
+                    } else if info.kind == "encrypted_unsupported" {
+                        item.error_message = info
+                            .error
+                            .or_else(|| Some("Protected/encrypted stream is not supported.".into()));
+                    } else {
+                        if let Some(ref d) = info.detected {
+                            item.display_type = format!("Direct File ({})", d.format.to_uppercase());
+                        }
+                        item.error_message = None;
+                    }
+                }
+                Err(e) => {
+                    item.error_message = Some(e);
+                }
+            }
+            Ok(item)
+        }
+        _ => Ok(state
+            .pipeline
+            .resolve_bulk_item_metadata(item, mode, &settings)
+            .await),
+    }
 }
 
 #[tauri::command]
@@ -258,7 +620,326 @@ async fn bulk_submit_import(
     request: BulkQueueRequest,
 ) -> Result<BulkQueueResult, String> {
     let settings = state.settings.get();
-    state.pipeline.submit_bulk_import(request, settings).await
+    let has_other_routes = request
+        .items
+        .iter()
+        .any(|i| !i.route.is_empty() && i.route != "music_video" && i.route != "unsupported");
+    if !has_other_routes {
+        return state.pipeline.submit_bulk_import(request, settings).await;
+    }
+
+    let import_id = request
+        .import_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| crate::models::new_id("imp"));
+
+    let mut mv_items = Vec::new();
+    let mut other_items = Vec::new();
+    for item in request.items {
+        if item.route.is_empty() || item.route == "music_video" {
+            mv_items.push(item);
+        } else {
+            other_items.push(item);
+        }
+    }
+
+    let mut queued_items = 0usize;
+    let mut queued_jobs = 0usize;
+    let mut failed_items = 0usize;
+    let mut skipped_duplicates = 0usize;
+    let mut skipped_active = 0usize;
+    let mut batch_session_id = None;
+    let mut collection_session_ids = Vec::new();
+    let mut warnings = Vec::new();
+    let mut all_final_items = Vec::new();
+
+    if !mv_items.is_empty() {
+        let mv_req = BulkQueueRequest {
+            import_id: Some(import_id.clone()),
+            source_type: request.source_type.clone(),
+            source_label: request.source_label.clone(),
+            chat_title: request.chat_title.clone(),
+            media_mode: request.media_mode,
+            duplicate_mode: request.duplicate_mode,
+            items: mv_items,
+        };
+        let mv_res = state
+            .pipeline
+            .submit_bulk_import(mv_req, settings.clone())
+            .await?;
+        queued_items += mv_res.queued_items;
+        queued_jobs += mv_res.queued_jobs;
+        failed_items += mv_res.failed_items;
+        skipped_duplicates += mv_res.skipped_duplicates;
+        skipped_active += mv_res.skipped_active;
+        batch_session_id = mv_res.batch_session_id;
+        collection_session_ids.extend(mv_res.collection_session_ids);
+        warnings.extend(mv_res.warnings);
+        all_final_items.extend(mv_res.items);
+    }
+
+    for mut item in other_items {
+        if !item.selected {
+            all_final_items.push(item);
+            continue;
+        }
+        match item.route.as_str() {
+            "social" => {
+                let res = state
+                    .social
+                    .resolve_text(&item.original_url, &settings, false, true)
+                    .await;
+                let Some(prev) = res.previews.into_iter().next() else {
+                    item.status = BulkItemStatus::Failed;
+                    item.error_message =
+                        Some("Could not resolve social media post from URL.".into());
+                    failed_items += 1;
+                    all_final_items.push(item);
+                    continue;
+                };
+                if prev.error_kind.requires_auth() {
+                    item.status = BulkItemStatus::NeedsAuthorization;
+                    item.error_message = prev
+                        .error_message
+                        .or_else(|| Some("Login required — review in Social Media.".into()));
+                    warnings.push(format!(
+                        "'{}' requires authorization in Social Media.",
+                        item.original_url
+                    ));
+                    all_final_items.push(item);
+                    continue;
+                }
+                let specs: Vec<crate::social::SocialItemDownloadSpec> = prev
+                    .assets
+                    .iter()
+                    .filter(|a| a.downloadable && !a.is_poster_only)
+                    .map(|a| {
+                        let first_var = a.variants.first();
+                        crate::social::SocialItemDownloadSpec {
+                            post_permalink: prev.permalink.clone(),
+                            platform: prev.platform,
+                            post_id: prev.post_id.clone(),
+                            author_name: prev.author_name.clone(),
+                            username: prev.username.clone(),
+                            caption: prev.caption.clone(),
+                            published_at: prev.published_at.clone(),
+                            asset_index: a.index,
+                            asset_id: a.asset_id.clone(),
+                            media_type: a.media_type.clone(),
+                            original_format: a.original_format.clone(),
+                            filename_hint: a.filename_hint.clone(),
+                            variant_id: first_var.map(|v| v.variant_id.clone()),
+                            target_format: "original".to_string(),
+                            conversion_options: None,
+                            ephemeral_url: a
+                                .media_url
+                                .clone()
+                                .or_else(|| first_var.and_then(|v| v.url.clone())),
+                            is_ytdlp_source: first_var.is_some_and(|v| v.is_ytdlp_format),
+                            ytdlp_format_id: first_var.and_then(|v| v.ytdlp_format_id.clone()),
+                        }
+                    })
+                    .collect();
+                if specs.is_empty() {
+                    item.status = BulkItemStatus::Failed;
+                    item.error_message = prev.error_message.or_else(|| {
+                        Some("No publicly downloadable media found for this post.".into())
+                    });
+                    failed_items += 1;
+                } else {
+                    let sreq = crate::social::SocialBatchRequest {
+                        items: specs,
+                        strategy: crate::social::SocialOutputStrategy::Separate,
+                        retain_individual_files: true,
+                        destination_dir: None,
+                        folder_template: None,
+                        conflict_policy: None,
+                        save_metadata_sidecar: None,
+                        package_name: None,
+                        allow_reencode_combine: false,
+                        use_authenticated_session: false,
+                    };
+                    match state.social.enqueue_batch(sreq, settings.clone()).await {
+                        Ok(enq) => {
+                            if let Some(first_j) = enq.jobs.first() {
+                                item.job_id = Some(first_j.job_id.clone());
+                                item.session_id = Some(first_j.session_id.clone());
+                            }
+                            item.status = BulkItemStatus::Queued;
+                            item.error_message = None;
+                            queued_items += 1;
+                            queued_jobs += enq.jobs.len();
+                            skipped_duplicates += enq.skipped_duplicates;
+                            warnings.extend(enq.warnings);
+                        }
+                        Err(e) => {
+                            item.status = BulkItemStatus::Failed;
+                            item.error_message = Some(e);
+                            failed_items += 1;
+                        }
+                    }
+                }
+            }
+            "m3u8" => {
+                match state
+                    .direct_dl
+                    .enqueue(
+                        item.original_url.clone(),
+                        settings.output_dir.clone(),
+                        None,
+                        None,
+                        settings.clone(),
+                    )
+                    .await
+                {
+                    Ok(dj) => {
+                        item.title = Some(dj.filename);
+                        item.job_id = Some(dj.id);
+                        item.status = BulkItemStatus::Queued;
+                        item.error_message = None;
+                        queued_items += 1;
+                        queued_jobs += 1;
+                    }
+                    Err(e) => {
+                        item.status = BulkItemStatus::Failed;
+                        item.error_message = Some(e);
+                        failed_items += 1;
+                    }
+                }
+            }
+            "universal" | "universal_inspect" => {
+                if item.route == "universal_inspect" {
+                    let tools = state.deps.resolve_all_paths(&settings);
+                    match crate::universal_resolver::inspect_universal_url(
+                        &item.original_url,
+                        &tools,
+                        settings.network_timeout_seconds,
+                        settings.universal_allow_local_network,
+                    )
+                    .await
+                    {
+                        Ok(info) if info.kind == "webpage" => {
+                            item.title = Some(info.filename);
+                            item.status = BulkItemStatus::Failed;
+                            item.error_message = Some(format!(
+                                "Webpage detected ({} resource(s)). Open in Universal Downloader to pick specific files.",
+                                info.resources.len()
+                            ));
+                            failed_items += 1;
+                            all_final_items.push(item);
+                            continue;
+                        }
+                        Ok(info) if info.kind == "encrypted_unsupported" => {
+                            item.status = BulkItemStatus::Failed;
+                            item.error_message = info.error.or_else(|| {
+                                Some("Protected/encrypted stream is not supported.".into())
+                            });
+                            failed_items += 1;
+                            all_final_items.push(item);
+                            continue;
+                        }
+                        Err(e) => {
+                            item.status = BulkItemStatus::Failed;
+                            item.error_message = Some(e);
+                            failed_items += 1;
+                            all_final_items.push(item);
+                            continue;
+                        }
+                        Ok(_) => {}
+                    }
+                }
+                let ureq = UniversalDownloadRequest {
+                    url: item.original_url.clone(),
+                    destination_dir: None,
+                    filename_override: None,
+                    target_format: None,
+                    convert_after_download: false,
+                    keep_original: None,
+                    delete_temp_on_success: None,
+                    conflict_policy: None,
+                    variant_index: None,
+                    conversion_options: None,
+                };
+                match state
+                    .universal
+                    .enqueue_download(ureq, settings.clone())
+                    .await
+                {
+                    Ok(uj) => {
+                        item.title = Some(uj.filename);
+                        item.job_id = Some(uj.id);
+                        item.status = BulkItemStatus::Queued;
+                        item.error_message = None;
+                        queued_items += 1;
+                        queued_jobs += 1;
+                    }
+                    Err(e) => {
+                        item.status = BulkItemStatus::Failed;
+                        item.error_message = Some(e);
+                        failed_items += 1;
+                    }
+                }
+            }
+            _ => {
+                item.status = BulkItemStatus::Unsupported;
+                failed_items += 1;
+            }
+        }
+        all_final_items.push(item);
+    }
+
+    all_final_items.sort_by_key(|i| i.item_order);
+    let now = utc_now_iso();
+    let total_found = all_final_items.len();
+    let supported_count = all_final_items
+        .iter()
+        .filter(|i| i.status != BulkItemStatus::Unsupported)
+        .count();
+    let unsupported_count = total_found.saturating_sub(supported_count);
+    let duplicate_count = all_final_items
+        .iter()
+        .filter(|i| {
+            i.status == BulkItemStatus::Duplicate
+                || (i.status == BulkItemStatus::Skipped && i.duplicate_reason.is_some())
+        })
+        .count();
+    let record = BulkImportRecord {
+        import_id: import_id.clone(),
+        source_type: request.source_type,
+        source_label: request.source_label,
+        chat_title: request.chat_title,
+        media_mode: request.media_mode,
+        total_found,
+        supported_count,
+        unsupported_count,
+        duplicate_count,
+        accepted_count: queued_items,
+        skipped_count: skipped_duplicates + skipped_active,
+        completed_count: 0,
+        failed_count: failed_items,
+        active_count: queued_jobs,
+        review_count: all_final_items
+            .iter()
+            .filter(|i| i.status == BulkItemStatus::NeedsAuthorization)
+            .count(),
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    let _ = state.db.save_bulk_import_batch(&record, &all_final_items);
+
+    Ok(BulkQueueResult {
+        import_record: record,
+        batch_session_id,
+        collection_session_ids,
+        queued_items,
+        queued_jobs,
+        skipped_duplicates,
+        skipped_active,
+        failed_items,
+        items: all_final_items,
+        warnings,
+    })
 }
 
 #[tauri::command]
@@ -722,9 +1403,27 @@ fn universal_list_valid_outputs(
 #[tauri::command]
 async fn universal_check_optional_engines(
     state: State<'_, AppState>,
+    force_refresh: Option<bool>,
 ) -> Result<Vec<OptionalEngineStatus>, String> {
     let cfg = state.settings.get();
-    Ok(state.deps.inspect_optional_engines(&cfg).await)
+    let cache_key = format!(
+        "{}|{}|{}|{}",
+        cfg.sevenzip_path, cfg.pandoc_path, cfg.libreoffice_path, cfg.libvips_path
+    );
+    if !force_refresh.unwrap_or(false) {
+        if let Ok(g) = state.optional_engines_cache.lock() {
+            if let Some((ref k, ref cached)) = *g {
+                if k == &cache_key {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+    }
+    let inspected = state.deps.inspect_optional_engines(&cfg).await;
+    if let Ok(mut g) = state.optional_engines_cache.lock() {
+        *g = Some((cache_key, inspected.clone()));
+    }
+    Ok(inspected)
 }
 
 #[tauri::command]
@@ -1555,6 +2254,7 @@ pub fn run() {
         updater,
         migration_report: Mutex::new(Some(mig_report)),
         last_dep_report: Mutex::new(None),
+        optional_engines_cache: Mutex::new(None),
     };
 
     tauri::Builder::default()
@@ -1586,21 +2286,43 @@ pub fn run() {
 
             let h_pipe = handle.clone();
             pipeline.set_emitter(Arc::new(move |event, payload| {
-                let _ = h_pipe.emit(event, payload);
+                let _ = h_pipe.emit(event, &payload);
+                if event == "job-updated" {
+                    if let Ok(tj) = serde_json::from_value::<TrackJob>(payload) {
+                        let _ = h_pipe.emit("activity-updated", crate::activity::from_track_job(&tj));
+                    }
+                }
             }));
 
             let h_dir = handle.clone();
             direct_dl.set_emitter(Arc::new(move |event, payload| {
-                let _ = h_dir.emit(event, payload);
+                let _ = h_dir.emit(event, &payload);
+                if event == "direct-job-updated" {
+                    if let Ok(dj) = serde_json::from_value::<DirectDownloadJob>(payload) {
+                        let _ = h_dir.emit("activity-updated", crate::activity::from_direct_job(&dj));
+                    }
+                }
             }));
 
             let h_uni = handle.clone();
             universal.set_emitter(Arc::new(move |event, payload| {
-                let _ = h_uni.emit(event, payload);
+                let _ = h_uni.emit(event, &payload);
+                if event == "universal-job-updated" {
+                    if let Ok(uj) = serde_json::from_value::<UniversalJob>(payload) {
+                        let _ = h_uni.emit("activity-updated", crate::activity::from_universal_job(&uj));
+                    }
+                }
             }));
             let h_soc = handle.clone();
             social.set_emitter(Arc::new(move |event, payload| {
-                let _ = h_soc.emit(event, payload);
+                let _ = h_soc.emit(event, &payload);
+                if event == "social-job-updated" {
+                    if let Ok(sj) =
+                        serde_json::from_value::<crate::social::SocialDownloadJob>(payload)
+                    {
+                        let _ = h_soc.emit("activity-updated", crate::activity::from_social_job(&sj));
+                    }
+                }
             }));
             let u_lim = universal.clone();
             let lim_cfg = initial_cfg.clone();
@@ -1667,6 +2389,26 @@ pub fn run() {
             get_settings,
             save_settings,
             get_activity_summary,
+            activity_list,
+            activity_list_failed,
+            activity_list_history,
+            activity_get_details,
+            activity_pause,
+            activity_resume,
+            activity_cancel,
+            activity_retry,
+            activity_retry_bulk,
+            activity_retry_all_failed,
+            activity_remove,
+            activity_remove_bulk,
+            activity_clear_by_status,
+            activity_clear_history,
+            activity_pause_all,
+            activity_cancel_all,
+            activity_delete_file,
+            get_tutorial_state,
+            save_tutorial_state,
+            reset_tutorial_state,
             read_clipboard_text_explicit,
             read_clipboard_url_if_enabled,
             write_clipboard_text,

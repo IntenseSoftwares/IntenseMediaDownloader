@@ -4,7 +4,8 @@ use crate::models::{
     compute_session_status, utc_now_iso, BulkImportDetail, BulkImportItem, BulkImportRecord,
     BulkItemStatus, CollectionMetadata, CookieProfile, DirectDownloadJob, DirectDownloadStatus,
     DownloadMode, LibraryEntry, LogEvent, MatchCandidate, MetadataFreshness, MigrationReport,
-    ResourceType, SessionManifest, StageStatus, TrackJob, UniversalJob, UniversalJobStatus,
+    ResourceType, SessionManifest, StageStatus, TrackJob, TutorialState, UniversalJob,
+    UniversalJobStatus,
 };
 use crate::paths::{
     get_artwork_cache_dir, get_backups_dir, get_cookies_dir, get_db_path, get_legacy_spotifyt_dir,
@@ -272,6 +273,18 @@ CREATE TABLE IF NOT EXISTS social_batches (
 CREATE INDEX IF NOT EXISTS idx_social_batches_status ON social_batches(status);
 "#;
 
+const SCHEMA_V8_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS tutorial_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    first_run_completed INTEGER NOT NULL DEFAULT 0,
+    initial_tutorial_choice TEXT,
+    full_tutorial_completed INTEGER NOT NULL DEFAULT 0,
+    completed_tutorials_json TEXT NOT NULL DEFAULT '[]',
+    last_tutorial_version TEXT,
+    updated_at TEXT NOT NULL
+);
+"#;
+
 #[derive(Debug, Clone, Default)]
 pub struct CachedReleaseInfo {
     pub latest_version: Option<String>,
@@ -446,6 +459,44 @@ impl Database {
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at, description) VALUES (7, ?1, ?2)",
                 params![utc_now_iso(), "Social Media Downloader preview cache, jobs, and batch outputs"],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        let has_v8: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 8)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !has_v8 {
+            conn.execute_batch(SCHEMA_V8_SQL)
+                .map_err(|e| format!("Schema v8 migration failed: {e}"))?;
+            let (has_table, has_route_col): (bool, bool) = {
+                let mut stmt = conn
+                    .prepare("PRAGMA table_info(bulk_import_items)")
+                    .map_err(|e| format!("Schema v8 inspection failed: {e}"))?;
+                let cols: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| format!("Schema v8 inspection failed: {e}"))?
+                    .filter_map(Result::ok)
+                    .collect();
+                (
+                    !cols.is_empty(),
+                    cols.iter().any(|c| c.eq_ignore_ascii_case("route")),
+                )
+            };
+            if has_table && !has_route_col {
+                conn.execute(
+                    "ALTER TABLE bulk_import_items ADD COLUMN route TEXT NOT NULL DEFAULT 'music_video'",
+                    [],
+                )
+                .map_err(|e| format!("Schema v8 route column migration failed: {e}"))?;
+            }
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (8, ?1, ?2)",
+                params![utc_now_iso(), "Universal bulk import routing and guided tutorial state persistence"],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -2529,10 +2580,10 @@ impl Database {
             tx.execute(
                 "INSERT INTO bulk_import_items (
                     item_id, import_id, item_order, original_url, canonical_url, canonical_key,
-                    provider, resource_type, display_type, title, artist, duration_seconds,
+                    provider, route, resource_type, display_type, title, artist, duration_seconds,
                     artwork_url, status, duplicate_reason, message_date, error_message,
                     session_id, job_id
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
                 params![
                     item.item_id,
                     record.import_id,
@@ -2541,6 +2592,7 @@ impl Database {
                     item.canonical_url,
                     item.canonical_key,
                     item.provider,
+                    item.route,
                     rtype_str,
                     item.display_type,
                     item.title,
@@ -2694,6 +2746,89 @@ impl Database {
         tx.commit().map_err(|e| e.to_string())?;
         Ok(deleted)
     }
+
+    // ── Guided Tutorial State Persistence ───────────────────────────────────
+    pub fn get_tutorial_state(&self) -> TutorialState {
+        let Ok(conn) = self.conn.lock() else {
+            return TutorialState::default();
+        };
+        conn.query_row(
+            "SELECT first_run_completed, initial_tutorial_choice, full_tutorial_completed,
+                    completed_tutorials_json, last_tutorial_version
+             FROM tutorial_state WHERE id = 1",
+            [],
+            |r| {
+                let completed_json: String = r.get(3)?;
+                let completed_tutorials: Vec<String> =
+                    serde_json::from_str(&completed_json).unwrap_or_default();
+                Ok(TutorialState {
+                    first_run_completed: r.get::<_, i64>(0)? != 0,
+                    initial_tutorial_choice: r.get(1)?,
+                    full_tutorial_completed: r.get::<_, i64>(2)? != 0,
+                    completed_tutorials,
+                    last_tutorial_version: r.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    pub fn save_tutorial_state(&self, state: &TutorialState) -> Result<TutorialState, String> {
+        let mut dedup = Vec::new();
+        for id in &state.completed_tutorials {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && !dedup.iter().any(|x| x == trimmed) {
+                dedup.push(trimmed.to_string());
+            }
+        }
+        let cleaned = TutorialState {
+            first_run_completed: state.first_run_completed,
+            initial_tutorial_choice: state.initial_tutorial_choice.clone(),
+            full_tutorial_completed: state.full_tutorial_completed,
+            completed_tutorials: dedup,
+            last_tutorial_version: state.last_tutorial_version.clone(),
+        };
+        let completed_json =
+            serde_json::to_string(&cleaned.completed_tutorials).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO tutorial_state (
+                id, first_run_completed, initial_tutorial_choice, full_tutorial_completed,
+                completed_tutorials_json, last_tutorial_version, updated_at
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                first_run_completed=excluded.first_run_completed,
+                initial_tutorial_choice=excluded.initial_tutorial_choice,
+                full_tutorial_completed=excluded.full_tutorial_completed,
+                completed_tutorials_json=excluded.completed_tutorials_json,
+                last_tutorial_version=excluded.last_tutorial_version,
+                updated_at=excluded.updated_at",
+            params![
+                cleaned.first_run_completed as i64,
+                cleaned.initial_tutorial_choice,
+                cleaned.full_tutorial_completed as i64,
+                completed_json,
+                cleaned.last_tutorial_version,
+                utc_now_iso(),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(cleaned)
+    }
+
+    pub fn reset_tutorial_state(&self, reset_first_run: bool) -> Result<TutorialState, String> {
+        let mut current = self.get_tutorial_state();
+        current.full_tutorial_completed = false;
+        current.completed_tutorials.clear();
+        if reset_first_run {
+            current.first_run_completed = false;
+            current.initial_tutorial_choice = None;
+        }
+        self.save_tutorial_state(&current)
+    }
 }
 
 fn load_bulk_items_with_live_status(
@@ -2703,7 +2838,7 @@ fn load_bulk_items_with_live_status(
 ) -> Vec<BulkImportItem> {
     let Ok(mut stmt) = conn.prepare(
         "SELECT item_id, item_order, original_url, canonical_url, canonical_key,
-                provider, resource_type, display_type, title, artist, duration_seconds,
+                provider, route, resource_type, display_type, title, artist, duration_seconds,
                 artwork_url, status, duplicate_reason, message_date, error_message,
                 session_id, job_id
          FROM bulk_import_items
@@ -2714,13 +2849,14 @@ fn load_bulk_items_with_live_status(
     };
     let mut items: Vec<BulkImportItem> = stmt
         .query_map(params![import_id], |r| {
-            let rtype_str: String = r.get(6)?;
-            let status_str: String = r.get(12)?;
+            let rtype_str: String = r.get(7)?;
+            let status_str: String = r.get(13)?;
             let resource_type: ResourceType =
                 serde_json::from_value(serde_json::Value::String(rtype_str)).unwrap_or_default();
             let status: BulkItemStatus =
                 serde_json::from_value(serde_json::Value::String(status_str)).unwrap_or_default();
-            let display_type: String = r.get(7)?;
+            let display_type: String = r.get(8)?;
+            let route: String = r.get(6)?;
             Ok(BulkImportItem {
                 item_id: r.get(0)?,
                 item_order: r.get::<_, i64>(1)?.max(0) as usize,
@@ -2728,23 +2864,28 @@ fn load_bulk_items_with_live_status(
                 canonical_url: r.get(3)?,
                 canonical_key: r.get(4)?,
                 provider: r.get(5)?,
+                route: if route.is_empty() {
+                    "music_video".to_string()
+                } else {
+                    route
+                },
                 display_type: if display_type.is_empty() {
                     crate::bulk_import::bulk_display_type(&resource_type, mode)
                 } else {
                     display_type
                 },
                 resource_type,
-                title: r.get(8)?,
-                artist: r.get(9)?,
-                duration_seconds: r.get(10)?,
-                artwork_url: r.get(11)?,
+                title: r.get(9)?,
+                artist: r.get(10)?,
+                duration_seconds: r.get(11)?,
+                artwork_url: r.get(12)?,
                 status,
-                duplicate_reason: r.get(13)?,
-                message_date: r.get(14)?,
-                error_message: r.get(15)?,
+                duplicate_reason: r.get(14)?,
+                message_date: r.get(15)?,
+                error_message: r.get(16)?,
                 selected: false,
-                session_id: r.get(16)?,
-                job_id: r.get(17)?,
+                session_id: r.get(17)?,
+                job_id: r.get(18)?,
             })
         })
         .ok()
@@ -2752,10 +2893,52 @@ fn load_bulk_items_with_live_status(
         .unwrap_or_default();
     drop(stmt);
 
-    // Reconcile linked jobs / sessions for live completion, failure, and review status.
+    // Reconcile linked jobs / sessions across ALL subsystems for live completion, failure, and review status.
     for item in &mut items {
         if let Some(ref jid) = item.job_id {
-            if let Ok(Some((overall, title, err))) = conn
+            if jid.starts_with("sjob_") {
+                if let Ok(Some(st)) = conn
+                    .query_row("SELECT status FROM social_jobs WHERE job_id = ?1", params![jid], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .optional()
+                {
+                    item.status = match st.as_str() {
+                        "completed" => BulkItemStatus::Completed,
+                        "failed" | "cancelled" => BulkItemStatus::Failed,
+                        "awaiting_authorization" => BulkItemStatus::NeedsAuthorization,
+                        "pending" | "resolving" | "downloading" | "converting" | "verifying"
+                        | "paused" => BulkItemStatus::Queued,
+                        _ => item.status,
+                    };
+                }
+            } else if jid.starts_with("ujob_") {
+                if let Ok(Some(st)) = conn
+                    .query_row("SELECT status FROM universal_jobs WHERE id = ?1", params![jid], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .optional()
+                {
+                    item.status = match st.as_str() {
+                        "completed" => BulkItemStatus::Completed,
+                        "failed" | "cancelled" => BulkItemStatus::Failed,
+                        _ => BulkItemStatus::Queued,
+                    };
+                }
+            } else if jid.starts_with("dl_") {
+                if let Ok(Some(st)) = conn
+                    .query_row("SELECT status FROM direct_downloads WHERE id = ?1", params![jid], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .optional()
+                {
+                    item.status = match st.as_str() {
+                        "completed" => BulkItemStatus::Completed,
+                        "failed" | "cancelled" => BulkItemStatus::Failed,
+                        _ => BulkItemStatus::Queued,
+                    };
+                }
+            } else if let Ok(Some((overall, title, err))) = conn
                 .query_row(
                     "SELECT overall_status, title, error_message FROM track_jobs WHERE job_id = ?1",
                     params![jid],

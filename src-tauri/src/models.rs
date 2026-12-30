@@ -975,6 +975,16 @@ pub struct ActivitySummary {
     pub universal_running: usize,
     #[serde(default)]
     pub universal_pending: usize,
+    #[serde(default)]
+    pub social_running: usize,
+    #[serde(default)]
+    pub social_pending: usize,
+    #[serde(default)]
+    pub conversion_running: usize,
+    #[serde(default)]
+    pub failed_total: usize,
+    #[serde(default)]
+    pub attention_total: usize,
     pub scheduler_running: usize,
     pub scheduler_queued: usize,
 }
@@ -1414,7 +1424,10 @@ pub struct BulkImportItem {
     pub original_url: String,
     pub canonical_url: Option<String>,
     pub canonical_key: Option<String>,
+    #[serde(default)]
     pub provider: String,
+    #[serde(default = "default_bulk_route")]
+    pub route: String,
     #[serde(default)]
     pub resource_type: ResourceType,
     pub display_type: String,
@@ -1435,6 +1448,10 @@ pub struct BulkImportItem {
 
 fn default_bulk_item_id() -> String {
     new_id("bitem")
+}
+
+fn default_bulk_route() -> String {
+    "music_video".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1593,4 +1610,77 @@ pub struct OptionalEngineStatus {
     pub license: String,
     pub website_url: String,
     pub install_hint: String,
+}
+
+// ── Unified Activity Projection & Tutorial Persistence ──────────────────────
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivityJob {
+    /// Namespaced composite ID: "<source>:<source_job_id>"
+    pub id: String,
+    pub source_job_id: String,
+    /// "music_video" | "social" | "universal" | "direct" | "m3u8" | "conversion"
+    pub source: String,
+    /// "spotify" | "youtube" | "youtube_music" | "instagram" | "threads" | "facebook" | "direct" | "hls" | "local" | etc.
+    pub provider: String,
+    pub provider_label: String,
+    pub original_url: String,
+    pub title: String,
+    pub subtitle: String,
+    pub description: String,
+    pub thumbnail_url: Option<String>,
+    /// "music" | "video" | "image" | "document" | "archive" | "other"
+    pub media_category: String,
+    pub input_format: Option<String>,
+    pub output_format: Option<String>,
+    /// "download" | "convert" | "download_convert"
+    pub operation: String,
+    /// "audio" | "video" | "file" | "image" | "document" | "archive" | "local_convert"
+    pub download_mode: String,
+    /// "pending" | "ready" | "downloading" | "converting" | "paused" | "awaiting_review" | "awaiting_authorization" | "completed" | "skipped" | "failed" | "cancelled"
+    pub status: String,
+    pub stage: String,
+    pub progress_percent: f64,
+    pub speed_text: String,
+    pub eta_text: String,
+    pub total_bytes: Option<u64>,
+    pub downloaded_bytes: u64,
+    pub output_path: Option<String>,
+    pub destination_dir: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+    pub error_message: Option<String>,
+    pub error_kind: Option<String>,
+    pub conversion_state: Option<String>,
+    pub retries_used: u32,
+    pub can_retry: bool,
+    pub can_pause: bool,
+    pub can_resume: bool,
+    pub can_cancel: bool,
+    pub can_review: bool,
+    pub can_remove: bool,
+    pub can_open_file: bool,
+    pub can_open_folder: bool,
+    pub can_delete_file: bool,
+    pub collection_name: Option<String>,
+    pub source_kind: Option<String>,
+    pub is_fallback_source: bool,
+    pub selection_note: Option<String>,
+    pub mode_note: Option<String>,
+    pub tool_used: Option<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    pub session_id: Option<String>,
+    pub batch_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TutorialState {
+    pub first_run_completed: bool,
+    /// "started" | "skipped" | None
+    pub initial_tutorial_choice: Option<String>,
+    pub full_tutorial_completed: bool,
+    pub completed_tutorials: Vec<String>,
+    pub last_tutorial_version: Option<String>,
 }

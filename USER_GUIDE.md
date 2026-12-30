@@ -1,8 +1,8 @@
 # User Guide — Intense Media Downloader
 
-## Audio Mode vs. Video Mode
+## Audio Mode vs. Video Mode (Music & Video)
 
-Use the segmented **Audio / Video** toggle in the Dashboard header:
+Open **Music & Video** (formerly Dashboard) to download music and videos from Spotify, YouTube, and YouTube Music. Use the segmented **Audio / Video** toggle in the header:
 
 - **Audio Mode**
   - Routes YouTube tracks, playlists, and channel Releases through `music.youtube.com`.
@@ -17,7 +17,7 @@ Use the segmented **Audio / Video** toggle in the Dashboard header:
 ## Clipboard & Importing Links
 
 - Automatic clipboard reading is **OFF by default**.
-- Click the **Paste** button on **Dashboard** or **M3U8 & Direct** to import clipboard text using native Windows clipboard access (no browser permission prompt). Pasting never starts a download automatically.
+- Click the **Paste** button on **Music & Video** or **M3U8 & Direct** to import clipboard text using native Windows clipboard access (no browser permission prompt). Pasting never starts a download automatically.
 - To opt into automatic detection of copied supported links when returning to the app, enable **Optional clipboard link monitoring** in **Settings → General**. An in-app consent dialog identifies Intense Media Downloader clearly and explains local processing. You can turn it off anytime, and a **Clipboard watch ON** indicator appears in the status bar while enabled.
 - Drag and drop URLs directly onto the window, or click **Import List** for `.json`, `.csv`, `.m3u`, and `.m3u8` files.
 
@@ -86,7 +86,7 @@ Open **Universal** in the sidebar for general-purpose file downloads and local f
 
 1. Paste one or more `http://` or `https://` URLs (no file extension required).
 2. Click **Inspect URL** to classify the link:
-   - **Spotify / YouTube / YouTube Music:** Automatically recognized and offered a one-click jump to **Dashboard** so Art Tracks, playlists, metadata, and square artwork matching stay intact.
+   - **Spotify / YouTube / YouTube Music:** Automatically recognized and offered a one-click jump to **Music & Video** so Art Tracks, playlists, metadata, and square artwork matching stay intact.
    - **Direct File:** Uses HTTP headers, `Content-Disposition`, MIME type, and leading magic bytes to identify the real file type even without an extension. Supports resumable downloads (`Range`) and any file type (including `.exe`, `.iso`, `.json`, `.csv`, fonts, binaries).
    - **HLS / `.m3u8`:** Reuses the FFmpeg HLS downloader with variant resolution selection and honest DRM refusal.
    - **Ordinary HTML Webpage:** Parses the DOM locally to list downloadable `<a>`, `download`, `<video>`, `<audio>`, `<source>`, and `<img>` resources (relative links and redirects resolved, scripts and tracking pixels ignored). Select the items you want and click **Download Selected**.
@@ -98,6 +98,18 @@ Open **Universal** in the sidebar for general-purpose file downloads and local f
 1. Click **Add Files**, **Add Folder**, or drag and drop files directly onto the Universal window.
 2. Each file's **real format** is detected using file signatures and container probes (flagging mismatches such as a PNG renamed `.jpg`).
 3. Pick a **Quick Preset** (only presets whose required engine is installed are shown) or choose a valid output format per file or in bulk.
+
+## Unified Downloads, History & Failed
+
+- **Downloads** is the single unified manager for **every** job in the app: Spotify, YouTube, YouTube Music, Instagram, Threads, Facebook, Direct HTTP, HLS (`.m3u8`), Universal Downloader, and local conversions. Filter by category, provider, operation, status, or date.
+- **History** displays all completed, skipped, failed, and cancelled records across every provider (plus a **Sessions & Batches** tab for grouped collections and imports). Removing history never deletes files on disk.
+- **Failed** aggregates errors across every subsystem, separates ordinary failures from **Needs Review / Auth**, and dispatches retries directly back to each job's original backend engine.
+
+## Guided Tutorials & Help
+
+- On first launch, choose **Start Tutorial** for a complete 10-page guided tour or **Skip for Now** (remembered persistently in SQLite).
+- Every main page has a **Tutorial** button in its header for its dedicated walkthrough.
+- Open **Settings → Tutorials & Help** to replay the full tour, launch any page tutorial, restart tutorial completion flags, or reset the first-launch welcome prompt.
 4. Expand **Quality Options** to adjust only settings relevant to that category (image dimensions/quality/background/transparency, video remux-vs-transcode/codec/CRF/resolution/subtitles/chapters, audio bitrate/sample rate/metadata, Markdown HTML sanitization, archive compression level/structure/optional 7Z password).
 5. All conversions run **100% locally** with zero cloud uploads.
 

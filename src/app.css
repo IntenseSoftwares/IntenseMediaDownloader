@@ -277,6 +277,20 @@ html, body, #app {
   flex-direction: column;
   gap: 2px;
   flex: 1;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.nav-section-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 10px 10px 3px;
+}
+.nav-section-label:first-child {
+  padding-top: 2px;
 }
 
 .nav-item {
@@ -1097,4 +1111,123 @@ table.data-table tbody tr.selected {
 .bulk-dropzone:hover {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+
+/* Activity thumbnails & category icons */
+.activity-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+.activity-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+/* Guided Tutorial Overlay */
+.tour-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  pointer-events: none;
+}
+.tour-dim {
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 12, 18, 0.56);
+  pointer-events: auto;
+}
+.tour-spotlight {
+  position: fixed;
+  border-radius: var(--radius-md);
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 9999px rgba(10, 12, 18, 0.56);
+  pointer-events: none;
+  transition: top 0.16s ease, left 0.16s ease, width 0.16s ease, height 0.16s ease;
+}
+.tour-card {
+  position: fixed;
+  z-index: 1201;
+  width: min(356px, calc(100vw - 32px));
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  padding: 14px 16px;
+  pointer-events: auto;
+  animation: imd-modal-in 0.14s ease-out;
+}
+.tour-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.tour-title {
+  margin: 0 0 4px;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.tour-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.tour-progress {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 12px 0 10px;
+}
+.tour-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+.tour-dot.done {
+  background: var(--accent);
+  opacity: 0.55;
+}
+.tour-dot.active {
+  width: 16px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+.tour-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Sidebar scroll usability on compact heights */
+@media (max-height: 740px) {
+  .sidebar {
+    padding-top: 10px;
+  }
+  .brand {
+    padding-bottom: 10px;
+    margin-bottom: 6px;
+  }
+  .nav-item {
+    padding: 6px 9px;
+  }
+  .nav-section-label {
+    padding-top: 7px;
+  }
 }

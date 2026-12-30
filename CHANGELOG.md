@@ -4,6 +4,38 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [4.1.0] — Music & Video, Unified Activity Management, Guided Tutorials & LibreOffice Fix
+
+### Added
+- **Unified Activity Model & Aggregation (`src-tauri/src/activity.rs`, `src-tauri/src/lib.rs`, `src/lib/types.ts`, `src/lib/api.ts`):**
+  - Introduced normalized `ActivityJob` projection with namespaced composite IDs (`music_video:*`, `social:*`, `universal:*`, `direct:*`, `m3u8:*`, `conversion:*`) aggregating all existing specialized job systems without creating duplicate queues or database tables.
+  - Added `activity_list`, `activity_list_failed`, `activity_list_history`, `activity_get_details`, `activity_pause`, `activity_resume`, `activity_cancel`, `activity_retry`, `activity_retry_bulk`, `activity_retry_all_failed`, `activity_remove`, `activity_remove_bulk`, `activity_clear_by_status`, `activity_clear_history`, `activity_pause_all`, `activity_cancel_all`, and `activity_delete_file`.
+  - Emits real-time `activity-updated` events whenever any subsystem updates a job so **Downloads**, **History**, **Failed**, sidebar badges, and the window title stay live without polling or manual refresh.
+- **Guided Onboarding & Per-Page Tutorials (`src/lib/tutorials.ts`, `src/components/WelcomeTutorialModal.svelte`, `src/components/TutorialOverlay.svelte`, `src/views/SettingsView.svelte`):**
+  - First-launch welcome prompt offering **Start Tutorial** or **Skip for Now** (persisted in SQLite `tutorial_state` via schema migration v8).
+  - Complete 10-page guided application tour across actual views with anchored spotlight overlays, missing-element fallback positioning, keyboard navigation (`ArrowLeft`/`ArrowRight`/`Escape`), and reduced-motion support.
+  - Dedicated contextual **Tutorial** button and walkthrough on every main page (`Music & Video`, `Bulk Import`, `Social Media`, `Downloads`, `Universal Downloader`, `M3U8 & Direct`, `Music Library`, `History`, `Failed`, `Settings`).
+  - Added **Settings → Tutorials & Help** subsection with completion progress, full tour replay, individual page tutorials, **Restart All Tutorials**, and **Reset First-Launch Prompt**.
+- **Universal Bulk Import (`src-tauri/src/bulk_import.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/db.rs`):**
+  - Extended generic URL extraction and classification to route Spotify/YouTube to **Music & Video**, Instagram/Threads/Facebook to **Social Media**, `.m3u8` to **HLS**, direct downloadable files to **Universal Downloader**, and unknown HTTP/HTTPS webpages to **Universal URL inspection**.
+  - Added `bulk_import_items.route` column via idempotent SQLite migration v8 and reconciled live status for social, universal, and direct job IDs.
+
+### Changed
+- **Renamed Dashboard to Music & Video:** Renamed page view (`MusicVideoView.svelte`), sidebar label, heading, description (`"Download music and videos from Spotify, YouTube and YouTube Music."`), tooltips, and docs while normalizing legacy `dashboard` route IDs cleanly.
+- **Grouped Sidebar Navigation (`src/App.svelte`, `src/app.css`):** Organized navigation into subtle **Sources**, **Activity**, **Library**, and **Application** sections with scrollable usability on smaller window heights.
+- **Unified Downloads, History & Failed Views (`src/views/DownloadsView.svelte`, `HistoryView.svelte`, `FailedView.svelte`):**
+  - **Downloads** now shows every category and provider with thumbnails/category icons, category/provider/operation/status/date filters, dynamic per-job actions, safe queue-only removal, and explicit confirmed disk deletion in Details.
+  - **History** defaults to unified **All Records** across all providers (plus **Sessions & Batches** tab for grouped collections and imports) with no duplicates when jobs transition from active to terminal.
+  - **Failed** aggregates failures and review/auth items across all subsystems, separates ordinary errors from **Needs Review / Auth**, and dispatches retries to the original owning subsystem preserving all options.
+- **Website product page:** Updated Intense Softwares product page copy for v4.1.0 and linked Privacy Policy & Terms directly to existing GitHub repository files (`README.md#privacy`, `LICENSE`, `NOTICE.md`, `THIRD_PARTY_NOTICES.md`) without creating duplicate policy pages.
+- **Version bumped to `4.1.0`:** Synchronized across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src-tauri/src/constants.rs`, `src/App.svelte`, `src/components/UpdaterPanel.svelte`, and `src/views/SettingsView.svelte`.
+
+### Fixed
+- **LibreOffice console/shell window on Windows (`src-tauri/src/deps.rs`, `src-tauri/src/converter/doc_conv.rs`, `src-tauri/src/lib.rs`):**
+  - Replaced `soffice.exe --version` subprocess probing during optional engine inspection with pure-filesystem version metadata reading (`bootstrap.ini` / `version.ini`) on Windows so LibreOffice never opens a visible shell or GUI window.
+  - Added optional-engine result caching in `AppState` (invalidated when custom paths change or on manual re-check).
+  - Updated headless conversion execution to prefer sibling `soffice.com` on Windows with `CREATE_NO_WINDOW`, `stdin(Stdio::null())`, isolated temp user profiles, `--headless --nologo --nofirststartwizard --norestore --nodefault --nolockcheck`, and synchronous stderr capture.
+
 ## [4.0.1] — Social Media Extraction Repair & Attribution License
 
 ### Fixed

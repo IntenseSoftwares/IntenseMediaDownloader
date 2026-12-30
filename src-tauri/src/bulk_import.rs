@@ -62,14 +62,14 @@ static TELEGRAM_MESSAGES_HTML_RE: Lazy<Regex> =
 
 static URL_SCAN_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r#"(?i)(?:https?://[^\s<>"'`]+|spotify:(?:track|album|playlist|artist|episode|show):[A-Za-z0-9]{22}|(?:^|[\s(\[{,;:'"])(?:(?:www\.|m\.|music\.)?youtube\.com|youtu\.be|open\.spotify\.com|play\.spotify\.com|spotify\.link)/[^\s<>"'`]+)"#,
+        r#"(?i)(?:https?://[^\s<>"'`]+|spotify:(?:track|album|playlist|artist|episode|show):[A-Za-z0-9]{22}|(?:^|[\s(\[{,;:'"])(?:(?:www\.|m\.|music\.)?youtube\.com|youtu\.be|open\.spotify\.com|play\.spotify\.com|spotify\.link|(?:www\.)?instagram\.com|(?:www\.)?threads\.(?:net|com)|(?:www\.|m\.)?facebook\.com|fb\.watch)/[^\s<>"'`]+)"#,
     )
     .unwrap()
 });
 
 static NEXT_URL_PREFIX_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r"(?i)[,;](?:https?://|spotify:|(?:www\.|m\.|music\.)?youtube\.com/|youtu\.be/|open\.spotify\.com/|play\.spotify\.com/|spotify\.link/)",
+        r"(?i)[,;](?:https?://|spotify:|(?:www\.|m\.|music\.)?youtube\.com/|youtu\.be/|open\.spotify\.com/|play\.spotify\.com/|spotify\.link/|(?:www\.)?instagram\.com/|(?:www\.)?threads\.(?:net|com)/|(?:www\.|m\.)?facebook\.com/|fb\.watch/)",
     )
     .unwrap()
 });
@@ -78,7 +78,7 @@ static MARKDOWN_ESCAPED_CHAR_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\\([_\-=&?./~()])").unwrap());
 
 static BARE_HOST_PREFIX_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)^(?:(?:www\.|m\.|music\.)?youtube\.com|youtu\.be|open\.spotify\.com|play\.spotify\.com|spotify\.link)/")
+    Regex::new(r"(?i)^(?:(?:www\.|m\.|music\.)?youtube\.com|youtu\.be|open\.spotify\.com|play\.spotify\.com|spotify\.link|(?:www\.)?instagram\.com|(?:www\.)?threads\.(?:net|com)|(?:www\.|m\.)?facebook\.com|fb\.watch)/")
         .unwrap()
 });
 
@@ -1345,71 +1345,131 @@ fn clean_and_validate_extracted_url(raw: &str, wrapped_underscore: bool) -> Opti
     Some(candidate)
 }
 
-/// Compute a canonical provider-ID deduplication key across equivalent Spotify and YouTube URLs.
+/// Compute a canonical deduplication key across equivalent Spotify, YouTube, Social, HLS, and direct URLs.
 /// Never keys by song title so distinct songs with similar titles are never merged.
 pub fn canonical_dedup_key(raw_url: &str, mode: DownloadMode) -> Option<String> {
     let parsed = parse_input(raw_url, mode);
-    if !is_supported_parsed_input(&parsed) {
-        return None;
-    }
-    match parsed.provider.as_str() {
-        "spotify" => {
-            if let (Some(uri), true) = (&parsed.spotify_uri, parsed.resource_id.is_some()) {
-                return Some(uri.to_lowercase_prefix());
-            }
-            if parsed
-                .canonical_url
-                .as_deref()
-                .is_some_and(|u| u.contains("spotify.link"))
-            {
-                let u = parsed.canonical_url.unwrap_or_else(|| raw_url.to_string());
-                let path = Url::parse(&u)
-                    .ok()
-                    .map(|x| x.path().trim_matches('/').to_string())
-                    .unwrap_or_default();
-                return (!path.is_empty()).then(|| format!("spotify:short:{path}"));
-            }
-            None
-        }
-        "youtube" | "youtube_music" => {
-            if parsed.resource_type == ResourceType::Playlist {
-                return parsed
-                    .playlist_id
-                    .as_deref()
-                    .or(parsed.resource_id.as_deref())
-                    .map(|id| format!("youtube:playlist:{id}"));
-            }
-            if parsed.resource_type == ResourceType::Track {
-                return parsed
-                    .video_id
-                    .as_deref()
-                    .or(parsed.resource_id.as_deref())
-                    .map(|id| format!("youtube:video:{id}"));
-            }
-            if matches!(parsed.resource_type, ResourceType::Album) {
-                return parsed
-                    .resource_id
-                    .as_deref()
-                    .map(|id| format!("youtube:album:{id}"));
-            }
-            if matches!(
-                parsed.resource_type,
-                ResourceType::Channel
-                    | ResourceType::ChannelReleases
-                    | ResourceType::ChannelPlaylists
-                    | ResourceType::ChannelVideos
-                    | ResourceType::ChannelShorts
-                    | ResourceType::ChannelStreams
-            ) {
-                let canon = parsed.canonical_url.as_deref().unwrap_or(raw_url);
-                if let Ok(u) = Url::parse(canon) {
-                    let norm_path = u.path().trim_end_matches('/').to_lowercase();
-                    return Some(format!("youtube:channel:{norm_path}"));
+    if is_supported_parsed_input(&parsed) {
+        match parsed.provider.as_str() {
+            "spotify" => {
+                if let (Some(uri), true) = (&parsed.spotify_uri, parsed.resource_id.is_some()) {
+                    return Some(uri.to_lowercase_prefix());
                 }
+                if parsed
+                    .canonical_url
+                    .as_deref()
+                    .is_some_and(|u| u.contains("spotify.link"))
+                {
+                    let u = parsed.canonical_url.unwrap_or_else(|| raw_url.to_string());
+                    let path = Url::parse(&u)
+                        .ok()
+                        .map(|x| x.path().trim_matches('/').to_string())
+                        .unwrap_or_default();
+                    return (!path.is_empty()).then(|| format!("spotify:short:{path}"));
+                }
+                return None;
             }
-            parsed.canonical_url.clone()
+            "youtube" | "youtube_music" => {
+                if parsed.resource_type == ResourceType::Playlist {
+                    return parsed
+                        .playlist_id
+                        .as_deref()
+                        .or(parsed.resource_id.as_deref())
+                        .map(|id| format!("youtube:playlist:{id}"));
+                }
+                if parsed.resource_type == ResourceType::Track {
+                    return parsed
+                        .video_id
+                        .as_deref()
+                        .or(parsed.resource_id.as_deref())
+                        .map(|id| format!("youtube:video:{id}"));
+                }
+                if matches!(parsed.resource_type, ResourceType::Album) {
+                    return parsed
+                        .resource_id
+                        .as_deref()
+                        .map(|id| format!("youtube:album:{id}"));
+                }
+                if matches!(
+                    parsed.resource_type,
+                    ResourceType::Channel
+                        | ResourceType::ChannelReleases
+                        | ResourceType::ChannelPlaylists
+                        | ResourceType::ChannelVideos
+                        | ResourceType::ChannelShorts
+                        | ResourceType::ChannelStreams
+                ) {
+                    let canon = parsed.canonical_url.as_deref().unwrap_or(raw_url);
+                    if let Ok(u) = Url::parse(canon) {
+                        let norm_path = u.path().trim_end_matches('/').to_lowercase();
+                        return Some(format!("youtube:channel:{norm_path}"));
+                    }
+                }
+                return parsed.canonical_url.clone();
+            }
+            _ => {}
         }
-        _ => None,
+    }
+
+    if let Some(social) = crate::social::url::parse_social_url(raw_url) {
+        if social.unsupported_reason.is_none() {
+            return Some(format!(
+                "social:{}:{}",
+                social.platform.as_str(),
+                social.post_id
+            ));
+        }
+    }
+
+    if let Ok(mut u) = Url::parse(raw_url) {
+        if matches!(u.scheme(), "http" | "https") {
+            u.set_fragment(None);
+            if is_m3u8_url(raw_url) {
+                return Some(format!("hls:{}", u.as_str()));
+            }
+            return Some(format!("url:{}", u.as_str()));
+        }
+    }
+    None
+}
+
+const DIRECT_FILE_EXTENSIONS: &[&str] = &[
+    // Audio
+    "mp3", "m4a", "aac", "opus", "ogg", "flac", "wav", "wma", "aiff", "alac",
+    // Video
+    "mp4", "mkv", "webm", "mov", "avi", "m4v", "mpg", "mpeg", "ts", "flv", "3gp", "wmv", "ogv",
+    // Image
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "tif", "ico", "svg", "avif", "heic",
+    "heif", "jxl",
+    // Documents
+    "pdf", "docx", "doc", "odt", "rtf", "txt", "md", "epub", "pptx", "ppt", "xlsx", "xls",
+    "ods", "odp", "csv", "json", "xml",
+    // Archives & installers
+    "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "exe", "msi", "apk", "iso", "dmg",
+];
+
+pub fn is_m3u8_url(raw_url: &str) -> bool {
+    let path = Url::parse(raw_url)
+        .ok()
+        .map(|u| u.path().to_lowercase())
+        .unwrap_or_else(|| raw_url.to_lowercase());
+    path.ends_with(".m3u8") || path.ends_with(".m3u")
+}
+
+pub fn direct_file_extension(raw_url: &str) -> Option<String> {
+    let u = Url::parse(raw_url).ok()?;
+    let path = u.path().to_lowercase();
+    for compound in [".tar.gz", ".tar.bz2", ".tar.xz"] {
+        if path.ends_with(compound) {
+            return Some(compound.trim_start_matches('.').to_string());
+        }
+    }
+    let last = path.rsplit('/').next()?;
+    let (_, ext) = last.rsplit_once('.')?;
+    if DIRECT_FILE_EXTENSIONS.contains(&ext) {
+        Some(ext.to_string())
+    } else {
+        None
     }
 }
 
@@ -1514,46 +1574,144 @@ fn finalize_extraction(
 
     for cand in raw.candidates {
         let parsed = parse_input(&cand.url, mode);
-        let supported = is_supported_parsed_input(&parsed);
+        let mv_supported = is_supported_parsed_input(&parsed);
+        let social_opt = if !mv_supported {
+            crate::social::url::parse_social_url(&cand.url)
+        } else {
+            None
+        };
+        let is_social = social_opt.is_some();
+        let is_m3u8 = !mv_supported && !is_social && is_m3u8_url(&cand.url);
+        let direct_ext = if !mv_supported && !is_social && !is_m3u8 {
+            direct_file_extension(&cand.url)
+        } else {
+            None
+        };
+        let parsed_http_url = Url::parse(&cand.url)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
 
-        if !supported {
+        // Reject only malformed Spotify/YouTube URLs, invalid social URLs, or non-HTTP(S) schemes.
+        let (provider, route, resource_type, display_type, canonical_url, unsupported_reason) =
+            if mv_supported {
+                let dt = if parsed.resource_type == ResourceType::Unknown
+                    && parsed
+                        .canonical_url
+                        .as_deref()
+                        .is_some_and(|u| u.contains("spotify.link"))
+                {
+                    "Short Link".to_string()
+                } else {
+                    bulk_display_type(&parsed.resource_type, mode)
+                };
+                (
+                    parsed.provider.clone(),
+                    "music_video".to_string(),
+                    parsed.resource_type.clone(),
+                    dt,
+                    parsed.canonical_url.clone(),
+                    None,
+                )
+            } else if matches!(
+                parsed.provider.as_str(),
+                "spotify" | "youtube" | "youtube_music"
+            ) {
+                (
+                    parsed.provider.clone(),
+                    "music_video".to_string(),
+                    ResourceType::Unknown,
+                    "Unsupported".to_string(),
+                    None,
+                    Some(
+                        parsed
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "Unsupported Spotify or YouTube link format.".to_string()),
+                    ),
+                )
+            } else if let Some(soc) = social_opt {
+                if let Some(reason) = soc.unsupported_reason {
+                    (
+                        soc.platform.as_str().to_string(),
+                        "social".to_string(),
+                        ResourceType::Unknown,
+                        format!("{} (Unsupported)", soc.platform.display_name()),
+                        Some(soc.normalized_url),
+                        Some(reason),
+                    )
+                } else {
+                    (
+                        soc.platform.as_str().to_string(),
+                        "social".to_string(),
+                        ResourceType::DirectUrl,
+                        format!("{} {}", soc.platform.display_name(), soc.content_type.display_name()),
+                        Some(soc.normalized_url),
+                        None,
+                    )
+                }
+            } else if is_m3u8 && parsed_http_url.is_some() {
+                (
+                    "hls".to_string(),
+                    "m3u8".to_string(),
+                    ResourceType::DirectUrl,
+                    "HLS / M3U8 Stream".to_string(),
+                    parsed_http_url.as_ref().map(|u| u.as_str().to_string()),
+                    None,
+                )
+            } else if let (Some(ext), Some(u)) = (direct_ext, &parsed_http_url) {
+                (
+                    "direct".to_string(),
+                    "universal".to_string(),
+                    ResourceType::DirectUrl,
+                    format!("Direct File ({})", ext.to_uppercase()),
+                    Some(u.as_str().to_string()),
+                    None,
+                )
+            } else if let Some(u) = parsed_http_url {
+                let host = u
+                    .host_str()
+                    .map(|h| h.trim_start_matches("www.").to_string())
+                    .unwrap_or_else(|| "web".to_string());
+                (
+                    host,
+                    "universal_inspect".to_string(),
+                    ResourceType::DirectUrl,
+                    "Webpage (Inspect)".to_string(),
+                    Some(u.as_str().to_string()),
+                    None,
+                )
+            } else {
+                let host = Url::parse(&cand.url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+                    .unwrap_or_else(|| "unknown".to_string());
+                (
+                    host,
+                    "unsupported".to_string(),
+                    ResourceType::Unknown,
+                    "Unsupported".to_string(),
+                    None,
+                    Some("Invalid or unsupported URL scheme.".to_string()),
+                )
+            };
+
+        if let Some(reason) = unsupported_reason {
             let dedup_u = cand.url.to_lowercase();
             if !seen_unsupported.insert(dedup_u) {
                 continue;
             }
-            let host = Url::parse(&cand.url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_string))
-                .unwrap_or_else(|| "unknown".to_string());
-            let reason = if parsed.provider == "spotify"
-                || parsed.provider == "youtube"
-                || parsed.provider == "youtube_music"
-            {
-                parsed
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "Unsupported Spotify or YouTube link format.".to_string())
-            } else {
-                format!("Unsupported website ({host}) — only Spotify and YouTube media links are supported.")
-            };
             let order = items.len() + 1;
             unsupported_count += 1;
             items.push(BulkImportItem {
                 item_id: new_id("bitem"),
                 item_order: order,
                 original_url: cand.url,
-                canonical_url: None,
+                canonical_url,
                 canonical_key: None,
-                provider: if matches!(
-                    parsed.provider.as_str(),
-                    "spotify" | "youtube" | "youtube_music"
-                ) {
-                    parsed.provider
-                } else {
-                    host
-                },
-                resource_type: ResourceType::Unknown,
-                display_type: "Unsupported".to_string(),
+                provider,
+                route,
+                resource_type,
+                display_type,
                 title: None,
                 artist: None,
                 duration_seconds: None,
@@ -1570,12 +1728,9 @@ fn finalize_extraction(
         }
 
         supported_count += 1;
-        let canon_key = canonical_dedup_key(&cand.url, mode).unwrap_or_else(|| {
-            parsed
-                .canonical_url
-                .clone()
-                .unwrap_or_else(|| cand.url.clone())
-        });
+        let canon_key = canonical_dedup_key(&cand.url, mode)
+            .or_else(|| canonical_url.clone())
+            .unwrap_or_else(|| cand.url.clone());
         let order = items.len() + 1;
 
         let (status, dup_reason) = if let Some(&first_order) = seen_in_import.get(&canon_key) {
@@ -1619,26 +1774,16 @@ fn finalize_extraction(
             }
         };
 
-        let display_type = if parsed.resource_type == ResourceType::Unknown
-            && parsed
-                .canonical_url
-                .as_deref()
-                .is_some_and(|u| u.contains("spotify.link"))
-        {
-            "Short Link".to_string()
-        } else {
-            bulk_display_type(&parsed.resource_type, mode)
-        };
-
         let selected = status == BulkItemStatus::Valid;
         items.push(BulkImportItem {
             item_id: new_id("bitem"),
             item_order: order,
             original_url: cand.url,
-            canonical_url: parsed.canonical_url,
+            canonical_url,
             canonical_key: Some(canon_key),
-            provider: parsed.provider,
-            resource_type: parsed.resource_type,
+            provider,
+            route,
+            resource_type,
             display_type,
             title: None,
             artist: None,
@@ -1655,10 +1800,10 @@ fn finalize_extraction(
     }
 
     if supported_count == 0 && unsupported_count == 0 {
-        warnings.push("No supported Spotify or YouTube links were found.".to_string());
+        warnings.push("No valid HTTP/HTTPS or Spotify links were found.".to_string());
     } else if supported_count == 0 && unsupported_count > 0 {
         warnings.push(format!(
-            "No supported Spotify or YouTube links were found ({unsupported_count} unsupported link(s) detected)."
+            "No supported links were found ({unsupported_count} unsupported link(s) detected)."
         ));
     }
 
@@ -1868,16 +2013,17 @@ mod tests {
         let raw = parse_json_document(json, MAX_EXTRACTED_LINKS).unwrap();
         let res = finalize_extraction(raw, DownloadMode::Audio, &ExistingHistoryIndex::default());
         assert_eq!(res.chat_title.as_deref(), Some("Música 🎵"));
-        assert_eq!(res.supported_count, 2);
-        assert_eq!(res.valid_count, 2);
+        assert_eq!(res.supported_count, 3);
+        assert_eq!(res.valid_count, 3);
         assert_eq!(res.duplicate_count, 0); // text + text_entities in same message MUST NOT double-count!
-        assert_eq!(res.unsupported_count, 1);
+        assert_eq!(res.unsupported_count, 0);
         assert_eq!(
             res.items[0].message_date.as_deref(),
             Some("2026-12-27 12:00:00")
         );
         assert_eq!(res.items[1].resource_type, ResourceType::Album);
-        assert_eq!(res.items[2].status, BulkItemStatus::Unsupported);
+        assert_eq!(res.items[2].route, "universal_inspect");
+        assert_eq!(res.items[2].status, BulkItemStatus::Valid);
     }
 
     #[test]
@@ -1892,7 +2038,7 @@ Here is another playlist:
 https://music.youtube.com/playlist?list=PL1234567890abcdef.
 And the artist releases:
 https://www.youtube.com/@Timecop1983/releases)
-Plus non-media site https://example.org/docs.
+Plus generic site https://example.org/docs.
 Concatenated: https://youtu.be/MwfM5tH1xsA,https://youtu.be/NK-ZBrDQyX4
 "#;
         let res = extract_from_text(
@@ -1903,48 +2049,81 @@ Concatenated: https://youtu.be/MwfM5tH1xsA,https://youtu.be/NK-ZBrDQyX4
         )
         .unwrap();
 
-        let supported: Vec<&BulkImportItem> = res
-            .items
-            .iter()
-            .filter(|i| i.status != BulkItemStatus::Unsupported)
-            .collect();
-        assert_eq!(supported.len(), 8);
+        assert_eq!(res.items.len(), 9);
+        assert_eq!(res.unsupported_count, 0);
         assert_eq!(
-            supported[0].original_url,
+            res.items[0].original_url,
             "https://music.youtube.com/watch?v=pacvx0CKG_w"
         );
-        assert_eq!(supported[1].original_url, "https://youtu.be/FnZalcLKMuA");
+        assert_eq!(res.items[1].original_url, "https://youtu.be/FnZalcLKMuA");
         assert_eq!(
-            supported[2].original_url,
+            res.items[2].original_url,
             "https://music.youtube.com/watch?v=_xe_4INI6mI"
         );
         assert_eq!(
-            supported[3].original_url,
+            res.items[3].original_url,
             "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=abc123"
         );
-        assert_eq!(supported[4].resource_type, ResourceType::Playlist);
+        assert_eq!(res.items[4].resource_type, ResourceType::Playlist);
         assert_eq!(
-            supported[4].original_url,
+            res.items[4].original_url,
             "https://music.youtube.com/playlist?list=PL1234567890abcdef"
         );
-        assert_eq!(supported[5].resource_type, ResourceType::ChannelReleases);
+        assert_eq!(res.items[5].resource_type, ResourceType::ChannelReleases);
         assert_eq!(
-            supported[5].original_url,
+            res.items[5].original_url,
             "https://www.youtube.com/@Timecop1983/releases"
         );
-        assert_eq!(supported[6].original_url, "https://youtu.be/MwfM5tH1xsA");
-        assert_eq!(supported[7].original_url, "https://youtu.be/NK-ZBrDQyX4");
-        assert_eq!(res.unsupported_count, 1);
-        let unsupported: Vec<&BulkImportItem> = res
+        assert_eq!(res.items[6].original_url, "https://example.org/docs");
+        assert_eq!(res.items[6].route, "universal_inspect");
+        assert_eq!(res.items[7].original_url, "https://youtu.be/MwfM5tH1xsA");
+        assert_eq!(res.items[8].original_url, "https://youtu.be/NK-ZBrDQyX4");
+    }
+
+    #[test]
+    fn classifies_all_supported_provider_categories_in_one_paragraph() {
+        let text = r#"
+Mix of links:
+1. Spotify: https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT
+2. YouTube: https://youtu.be/pacvx0CKG_w
+3. Instagram: https://www.instagram.com/reel/Cxyz12345/
+4. Threads: https://www.threads.net/@meta/post/Cabc98765
+5. Facebook: https://www.facebook.com/watch/?v=123456789012345
+6. HLS: https://cdn.example.com/live/master.m3u8?token=abc_123
+7. Direct file: https://files.example.com/report_final.pdf
+8. Webpage: https://docs.example.com/page/intro
+"#;
+        let res = extract_from_text(
+            text,
+            DownloadMode::Audio,
+            "All Providers",
+            &ExistingHistoryIndex::default(),
+        )
+        .unwrap();
+        assert_eq!(res.total_found, 8);
+        assert_eq!(res.valid_count, 8);
+        assert_eq!(res.unsupported_count, 0);
+        let routes: Vec<(&str, &str)> = res
             .items
             .iter()
-            .filter(|i| i.status == BulkItemStatus::Unsupported)
+            .map(|i| (i.provider.as_str(), i.route.as_str()))
             .collect();
-        assert_eq!(unsupported.len(), 1);
-        assert_eq!(unsupported[0].original_url, "https://example.org/docs");
         assert_eq!(
-            res.items[6].original_url, "https://example.org/docs",
-            "Original document order must be preserved across supported and unsupported links"
+            routes,
+            vec![
+                ("spotify", "music_video"),
+                ("youtube_music", "music_video"),
+                ("instagram", "social"),
+                ("threads", "social"),
+                ("facebook", "social"),
+                ("hls", "m3u8"),
+                ("direct", "universal"),
+                ("docs.example.com", "universal_inspect"),
+            ]
+        );
+        assert_eq!(
+            res.items[5].original_url,
+            "https://cdn.example.com/live/master.m3u8?token=abc_123"
         );
     }
 

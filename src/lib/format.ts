@@ -52,6 +52,14 @@ export function providerLabel(provider: string): string {
     case 'bandcamp': return 'Bandcamp';
     case 'internet_archive': return 'Internet Archive';
     case 'jamendo': return 'Jamendo';
+    case 'instagram': return 'Instagram';
+    case 'threads': return 'Threads';
+    case 'facebook': return 'Facebook';
+    case 'hls':
+    case 'm3u8': return 'HLS / M3U8';
+    case 'direct': return 'Direct HTTP';
+    case 'local': return 'Local File';
+    case 'universal': return 'Universal';
     case 'local_file':
     case 'legacy_spotdl':
     case 'local_csv':
@@ -60,6 +68,44 @@ export function providerLabel(provider: string): string {
     case 'search': return 'Search';
     default: return provider || 'Unknown';
   }
+}
+
+export function categoryLabel(category: string): string {
+  switch (category) {
+    case 'music':
+    case 'audio': return 'Music';
+    case 'video': return 'Video';
+    case 'image': return 'Image';
+    case 'document': return 'Document';
+    case 'archive': return 'Archive';
+    default: return 'Other';
+  }
+}
+
+export function operationLabel(operation: string): string {
+  switch (operation) {
+    case 'convert': return 'Convert';
+    case 'download_convert': return 'Download + Convert';
+    default: return 'Download';
+  }
+}
+
+export function sourceLabel(source: string): string {
+  switch (source) {
+    case 'music_video': return 'Music & Video';
+    case 'social': return 'Social Media';
+    case 'universal': return 'Universal Downloader';
+    case 'direct': return 'Direct HTTP';
+    case 'm3u8': return 'M3U8 / HLS';
+    case 'conversion': return 'Local Conversion';
+    default: return statusLabel(source);
+  }
+}
+
+export function normalizePageId(raw: string | null | undefined): string {
+  if (!raw) return 'music_video';
+  if (raw === 'dashboard') return 'music_video';
+  return raw;
 }
 
 export function statusLabel(status: string): string {

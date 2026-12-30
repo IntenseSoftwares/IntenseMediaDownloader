@@ -6,7 +6,9 @@
 [![Release Workflow](https://img.shields.io/github/actions/workflow/status/IntenseSoftwares/IntenseMediaDownloader/release.yml?branch=main&label=release)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/actions/workflows/release.yml)
 [![Last Commit](https://img.shields.io/github/last-commit/IntenseSoftwares/IntenseMediaDownloader)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/commits/main)
 
-Windows desktop application by **Parijat Das, Intense Softwares** for downloading and converting media from Spotify, YouTube Music, YouTube, Instagram, Threads, Facebook, Telegram chat exports, direct HTTP/HTTPS links, and HLS (`.m3u8`) streams. Built with Tauri 2, Rust, and Svelte 5.
+Windows desktop application by **Parijat Das, Intense Softwares** for downloading and converting media from Spotify, YouTube Music, YouTube, Instagram, Threads, Facebook, Telegram chat exports, direct HTTP/HTTPS links, and HLS (`.m3u8`) streams — with unified download management and built-in guided tutorials. Built with Tauri 2, Rust, and Svelte 5.
+
+**Current release:** `v4.1.0` — renames Dashboard to **Music & Video**, groups sidebar navigation, unifies **Downloads**, **History**, and **Failed** across every provider and conversion engine, expands **Bulk Import** to all URL categories, adds first-launch and per-page guided tutorials, and fixes the LibreOffice startup console window issue.
 
 ## Download for Windows
 
@@ -31,10 +33,24 @@ Do not download "Source code (zip)" unless you are building from source. Checksu
 
 ## Features
 
-### Spotify, YouTube Music & YouTube
+### Music & Video (Spotify, YouTube Music & YouTube)
 
 - **Audio mode:** Zero-credential Spotify link resolution (tracks, albums, playlists, local JSON/CSV/M3U imports) and YouTube Music routing that prefers official Art Tracks (`MUSIC_VIDEO_TYPE_ATV`) with square 1:1 album artwork tagging and Windows folder icons for playlists and channel releases.
 - **Video mode:** YouTube video inspection with real `yt-dlp` format selection and FFmpeg stream merging (`MP4`, `MKV`, `WebM`).
+
+### Unified Downloads, History & Failed Management
+
+- One normalized **`ActivityJob`** projection aggregates **Music & Video**, **Bulk Import**, **Social Media**, **Universal Downloader**, **Direct HTTP**, **M3U8/HLS**, and **Local Conversions** inside **Downloads**, **History**, and **Failed** without creating duplicate queues.
+- Real-time event updates keep progress bars, sidebar badges, and the window title synchronized across every subsystem.
+- Filter by category (Music, Video, Images, Documents, Archives, Other), provider, operation (Download, Convert, Download + Convert), status, and date.
+- Retries route back to the owning specialized engine, preserving original URL, quality, format, destination, and conversion settings. Login-required and review-required items stay clearly separated from ordinary failures.
+- Deleting queue, history, or failure records never removes files on disk; deleting a file requires a separate confirmed action.
+
+### Guided Onboarding & Per-Page Tutorials
+
+- First-launch welcome prompt with **Start Tutorial** (complete 10-page guided tour) or **Skip for Now** (persisted in SQLite so it does not nag again on restart).
+- Every main page includes a contextual **Tutorial** button for its own step-by-step walkthrough.
+- **Settings → Tutorials & Help** lets users replay the full tour, launch any page tutorial, view completion progress, restart all tutorials, or reset the first-launch prompt.
 
 ### Social Media Downloader (Instagram, Threads, Facebook)
 
@@ -53,10 +69,12 @@ Resolves publicly accessible posts anonymously first through a layered extractio
 - **Selection, conversion & queue:** Per-item checkboxes, resolution/variant selection, per-item format conversion, batch presets, **Download separately**, **Package together (ZIP)**, or **Combine compatible media** (PDF, contact sheet, animated GIF from 2+ images, FFmpeg video concat). All jobs run through the shared `JobScheduler` with automatic one-time permalink refresh on expired CDN links.
 - **Auth & known limits:** Login prompts appear only on genuine login walls or private content (never HTTP 429 or parser failures). Optional cookie files are encrypted locally on Windows via DPAPI (`CryptProtectData`), never logged, and cleared via **Settings → Social Media**. Posts that are deleted, private, embedding-disabled, or hidden from logged-out visitors cannot be fetched anonymously. IMD does not bypass DRM, CAPTCHAs, 2FA, private accounts, or rate limits.
 
-### Telegram Bulk Import
+### Universal Bulk Import
 
-- Imports Telegram Desktop export `.zip` archives (read in memory without extraction or script execution), extracted HTML folders (`messages.html`, `messages2.html`, ...), JSON exports (`result.json`), or pasted text/Markdown.
-- Deduplicates canonical Spotify and YouTube URLs against active jobs and history, preserves message order, and expands playlists/channels through the centralized scheduler.
+- Imports Telegram Desktop export `.zip` archives (read in memory without extraction or script execution), extracted HTML folders (`messages.html`, `messages2.html`, ...), JSON exports (`result.json`), CSV/TXT/Markdown files, or pasted paragraphs.
+- Extracts all valid HTTP/HTTPS URLs and Spotify URIs cleanly, preserving order, query parameters, underscores, and optional message dates.
+- Classifies and routes every supported category: **Spotify / YouTube → Music & Video**, **Instagram / Threads / Facebook → Social Media**, **`.m3u8` → HLS Downloader**, **direct files → Universal Downloader**, and **other HTTP/HTTPS webpages → Universal URL inspection**.
+- Deduplicates canonical URLs against active jobs and history, lets users preview metadata and select entries, and never lets one failed link block the rest of the batch.
 
 ### Universal Downloader & Converter
 

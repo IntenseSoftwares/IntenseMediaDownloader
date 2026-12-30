@@ -1,5 +1,5 @@
 import { jobOverallStatus } from './format';
-import type { DirectDownloadJob, TrackJob } from './types';
+import type { ActivityJob, DirectDownloadJob, TrackJob } from './types';
 
 export const APP_TITLE = 'Intense Media Downloader';
 
@@ -266,4 +266,70 @@ export function resolveWindowTitle(
   }
 
   return { title: APP_TITLE, counts };
+}
+
+/**
+ * Unified OS window title resolver across EVERY subsystem via normalized `ActivityJob[]`.
+ * Active downloading/converting jobs from Music & Video, Social, Universal, Direct,
+ * M3U8, and Local Conversions are all counted consistently with zero ghost denominators.
+ */
+export function resolveUnifiedWindowTitle(
+  activities: ActivityJob[],
+  inForeground: boolean,
+): { title: string; activeCount: number; failedCount: number; attentionCount: number } {
+  const seen = new Set<string>();
+  let activeCount = 0;
+  let failedCount = 0;
+  let attentionCount = 0;
+  let activeTotal = 0;
+  const activeSessions = new Set<string>();
+
+  for (const a of activities) {
+    if (seen.has(a.id)) continue;
+    seen.add(a.id);
+    if (a.status === 'downloading' || a.status === 'converting') {
+      activeCount++;
+      activeTotal++;
+      if (a.session_id) activeSessions.add(a.session_id);
+    } else if (a.status === 'ready' || a.status === 'pending') {
+      if (a.status === 'ready' && a.session_id) activeSessions.add(a.session_id);
+    } else if (a.status === 'failed') {
+      failedCount++;
+      attentionCount++;
+    } else if (a.status === 'awaiting_review' || a.status === 'awaiting_authorization') {
+      attentionCount++;
+    }
+  }
+
+  if (activeCount > 0) {
+    if (activeSessions.size > 0) {
+      seen.clear();
+      let sessionMembers = 0;
+      for (const a of activities) {
+        if (seen.has(a.id)) continue;
+        seen.add(a.id);
+        if (a.session_id && activeSessions.has(a.session_id)) {
+          if (['downloading', 'converting', 'ready', 'completed', 'skipped'].includes(a.status)) {
+            sessionMembers++;
+          }
+        } else if (a.status === 'downloading' || a.status === 'converting') {
+          sessionMembers++;
+        }
+      }
+      activeTotal = Math.max(activeCount, sessionMembers);
+    }
+    return {
+      title: `${APP_TITLE} — ${activeCount}/${activeTotal} active`,
+      activeCount,
+      failedCount,
+      attentionCount,
+    };
+  }
+
+  return {
+    title: inForeground ? APP_TITLE : APP_TITLE,
+    activeCount: 0,
+    failedCount,
+    attentionCount,
+  };
 }

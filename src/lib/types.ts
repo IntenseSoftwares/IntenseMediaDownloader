@@ -148,6 +148,7 @@ export interface DirectDownloadJob {
 export interface ParsedInput {
   raw_input: string;
   provider: string;
+  route?: string;
   resource_type: ResourceType;
   resource_id: string | null;
   video_id: string | null;
@@ -497,6 +498,11 @@ export interface ActivitySummary {
   direct_pending: number;
   universal_running?: number;
   universal_pending?: number;
+  social_running?: number;
+  social_pending?: number;
+  conversion_running?: number;
+  failed_total?: number;
+  attention_total?: number;
   scheduler_running: number;
   scheduler_queued: number;
 }
@@ -663,6 +669,7 @@ export interface BulkImportItem {
   canonical_url: string | null;
   canonical_key: string | null;
   provider: string;
+  route?: string;
   resource_type: ResourceType;
   display_type: string;
   title: string | null;
@@ -1226,3 +1233,87 @@ export interface OptionalEngineStatus {
   website_url: string;
   install_hint: string;
 }
+
+// ── Unified Activity Manager & Guided Tutorials ─────────────────────────────
+export type ActivitySource =
+  | 'music_video'
+  | 'social'
+  | 'universal'
+  | 'direct'
+  | 'm3u8'
+  | 'conversion';
+
+export type ActivityCategory = 'music' | 'video' | 'image' | 'document' | 'archive' | 'other';
+export type ActivityOperation = 'download' | 'convert' | 'download_convert';
+
+export interface ActivityJob {
+  id: string;
+  source_job_id: string;
+  source: ActivitySource | string;
+  provider: string;
+  provider_label: string;
+  original_url: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  thumbnail_url: string | null;
+  media_category: ActivityCategory | string;
+  input_format: string | null;
+  output_format: string | null;
+  operation: ActivityOperation | string;
+  download_mode: string;
+  status: string;
+  stage: string;
+  progress_percent: number;
+  speed_text: string;
+  eta_text: string;
+  total_bytes: number | null;
+  downloaded_bytes: number;
+  output_path: string | null;
+  destination_dir: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  error_message: string | null;
+  error_kind: string | null;
+  conversion_state: string | null;
+  retries_used: number;
+  can_retry: boolean;
+  can_pause: boolean;
+  can_resume: boolean;
+  can_cancel: boolean;
+  can_review: boolean;
+  can_remove: boolean;
+  can_open_file: boolean;
+  can_open_folder: boolean;
+  can_delete_file: boolean;
+  collection_name: string | null;
+  source_kind: string | null;
+  is_fallback_source: boolean;
+  selection_note: string | null;
+  mode_note: string | null;
+  tool_used: string | null;
+  warnings: string[];
+  session_id: string | null;
+  batch_id: string | null;
+}
+
+export interface TutorialState {
+  first_run_completed: boolean;
+  initial_tutorial_choice: 'started' | 'skipped' | string | null;
+  full_tutorial_completed: boolean;
+  completed_tutorials: string[];
+  last_tutorial_version: string | null;
+}
+
+export type AppPage =
+  | 'music_video'
+  | 'bulk'
+  | 'social'
+  | 'downloads'
+  | 'universal'
+  | 'm3u8'
+  | 'library'
+  | 'history'
+  | 'failed'
+  | 'settings';

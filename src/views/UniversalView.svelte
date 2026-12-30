@@ -23,8 +23,10 @@
     incomingPaths?: string[];
     onClearIncoming?: () => void;
     onClearIncomingPaths?: () => void;
-    onSendToDashboard?: (url: string) => void;
+    onSendToMusicVideo?: (url: string) => void;
+    onNavigateDownloads?: () => void;
     onRefresh: () => void;
+    onStartTutorial?: () => void;
   }
 
   let {
@@ -34,8 +36,10 @@
     incomingPaths = [],
     onClearIncoming,
     onClearIncomingPaths,
-    onSendToDashboard,
+    onSendToMusicVideo,
+    onNavigateDownloads,
     onRefresh,
+    onStartTutorial,
   }: Props = $props();
 
   type Tab = 'download' | 'convert';
@@ -327,7 +331,7 @@
       const dest = dlDestDir || settings.output_dir;
       if (lines.length === 1 && inspected && inspected.input_url === lines[0]) {
         if (inspected.kind === 'specialized') {
-          onSendToDashboard?.(inspected.input_url);
+          onSendToMusicVideo?.(inspected.input_url);
           return;
         }
         if (inspected.kind === 'webpage') {
@@ -567,7 +571,7 @@
   }
 </script>
 
-<div class="page-header">
+<div class="page-header" data-tour="uni-header">
   <div>
     <h1 class="page-title">Universal Downloader &amp; Converter</h1>
     <p class="page-subtitle">
@@ -575,7 +579,17 @@
     </p>
   </div>
   <div class="row">
-    <div class="segmented" role="tablist" aria-label="Universal workspace mode">
+    {#if onStartTutorial}
+      <button class="btn btn-ghost btn-sm" onclick={onStartTutorial} title="Open Universal Downloader tutorial">
+        <Icon name="help" size={14} /> Tutorial
+      </button>
+    {/if}
+    {#if onNavigateDownloads}
+      <button class="btn btn-sm" data-tour="uni-downloads-link" onclick={onNavigateDownloads}>
+        <Icon name="download" size={14} /> Manage in Downloads
+      </button>
+    {/if}
+    <div class="segmented" role="tablist" aria-label="Universal workspace mode" data-tour="uni-tabs">
       <button role="tab" aria-selected={activeTab === 'download'} class:active={activeTab === 'download'} onclick={() => (activeTab = 'download')}>
         <Icon name="download" size={14} /> Download
       </button>
@@ -590,7 +604,7 @@
 
 <div class="page-body">
   {#if activeTab === 'download'}
-    <section class="panel" style="display: flex; flex-direction: column; gap: 12px;">
+    <section class="panel" data-tour="uni-main-panel" style="display: flex; flex-direction: column; gap: 12px;">
       <div class="section-head" style="margin-bottom: 0;">
         <h2 class="section-title">Universal URL Input (files, webpages, extensionless links, HLS .m3u8)</h2>
         <button class="btn btn-sm" onclick={pasteUrl}><Icon name="paste" size={13} /> Paste</button>
@@ -662,7 +676,7 @@
             {#if inspected?.kind === 'webpage'}
               Download Selected ({selectedResourcesCount})
             {:else if inspected?.kind === 'specialized'}
-              Open in Dashboard
+              Open in Music &amp; Video
             {:else if convertMode === 'convert'}
               Download &amp; Convert
             {:else}
@@ -705,8 +719,8 @@
         {#if inspected.kind === 'specialized'}
           <div class="notice notice-info" style="justify-content: space-between; align-items: center;">
             <span>{inspected.extractor_formats_note}</span>
-            <button class="btn btn-primary btn-sm" onclick={() => onSendToDashboard?.(inspected!.input_url)}>
-              Open in Dashboard
+            <button class="btn btn-primary btn-sm" onclick={() => onSendToMusicVideo?.(inspected!.input_url)}>
+              Open in Music &amp; Video
             </button>
           </div>
         {/if}

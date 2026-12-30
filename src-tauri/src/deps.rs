@@ -186,11 +186,24 @@ impl DependencyManager {
         let mut out = Vec::new();
         for (id, name, custom, enables, license, website_url, install_hint) in specs {
             if let Some((path, source)) = find_optional_tool(id, custom) {
-                let version_args: &[&str] = match id {
-                    "7z" => &["i"],
-                    _ => &["--version"],
+                let (working, version) = if id == "libreoffice" {
+                    // Never launch LibreOffice GUI/soffice.exe just to inspect installation on Windows!
+                    // Inspect local metadata files (`bootstrap.ini` / `version.ini`) first.
+                    if let Some(meta_ver) = read_libreoffice_version_from_files(&path) {
+                        (true, Some(meta_ver))
+                    } else if cfg!(target_os = "windows") {
+                        // Executable exists locally; avoid spawning a visible shell/GUI window during startup/inspection.
+                        (path.is_file(), None)
+                    } else {
+                        probe_libreoffice_headless_version(&path).await
+                    }
+                } else {
+                    let version_args: &[&str] = match id {
+                        "7z" => &["i"],
+                        _ => &["--version"],
+                    };
+                    probe_optional_version(&path, version_args).await
                 };
-                let (working, version) = probe_optional_version(&path, version_args).await;
                 out.push(OptionalEngineStatus {
                     id: id.into(),
                     name: name.into(),
@@ -2019,12 +2032,88 @@ pub fn find_optional_tool(id: &str, custom: Option<&str>) -> Option<(PathBuf, St
     None
 }
 
+/// Pure-filesystem LibreOffice version lookup (never spawns `soffice.exe` or allocates a console).
+pub fn read_libreoffice_version_from_files(soffice_path: &Path) -> Option<String> {
+    let dir = soffice_path.parent()?;
+    // 1. Check `bootstrap.ini` (`ProductKey=LibreOffice 26.8`)
+    let bootstrap = dir.join("bootstrap.ini");
+    if let Ok(content) = std::fs::read_to_string(&bootstrap) {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if let Some(val) = trimmed.strip_prefix("ProductKey=") {
+                if let Some(v) = extract_version_from_output(val) {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    // 2. Fallback: check `version.ini` (`UpdateID=LibreOffice_26_...` or `MsiProductVersion=...`)
+    let ver_ini = dir.join("version.ini");
+    if let Ok(content) = std::fs::read_to_string(&ver_ini) {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if let Some(val) = trimmed.strip_prefix("MsiProductVersion=") {
+                if let Some(v) = extract_version_from_output(val) {
+                    return Some(v);
+                }
+            }
+            if let Some(val) = trimmed.strip_prefix("UpdateID=") {
+                if let Some(rest) = val.strip_prefix("LibreOffice_") {
+                    let major = rest.split('_').next().unwrap_or("");
+                    if !major.is_empty() && major.chars().all(|c| c.is_ascii_digit()) {
+                        return Some(major.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn probe_libreoffice_headless_version(exe: &Path) -> (bool, Option<String>) {
+    let Ok(work) = tempfile::tempdir() else {
+        return (exe.is_file(), None);
+    };
+    let profile_uri = format!(
+        "file:///{}",
+        work.path().to_string_lossy().replace('\\', "/").trim_start_matches('/')
+    );
+    let mut cmd = Command::new(exe);
+    cmd.kill_on_drop(true);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.arg(format!("-env:UserInstallation={profile_uri}"))
+        .args([
+            "--headless",
+            "--nologo",
+            "--nofirststartwizard",
+            "--norestore",
+            "--version",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), cmd.output()).await else {
+        return (exe.is_file(), None);
+    };
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let ver = extract_version_from_output(&text);
+    (out.status.success() || ver.is_some(), ver)
+}
+
 async fn probe_optional_version(exe: &Path, args: &[&str]) -> (bool, Option<String>) {
     let mut cmd = Command::new(exe);
     cmd.kill_on_drop(true);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), cmd.output()).await else {
         return (false, None);
     };

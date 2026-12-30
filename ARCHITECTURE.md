@@ -5,14 +5,16 @@ Intense Media Downloader uses a Rust backend under Tauri 2 with a thin Svelte 5 
 ```text
 Svelte 5 + TypeScript (src/)
    │  Typed invoke() commands & event listeners
-   │  (job-updated, session-updated, direct-job-updated, deps-updated, updater-status, notify-event, log-event)
-   ├── lib/windowTitle.ts Pure activity counting & authoritative window-title formatter
-   └── components/        CandidateReviewModal, ClipboardConsentModal, ConfirmDialog, TrackEditorModal, UpdaterPanel
+   │  (activity-updated, job-updated, session-updated, direct-job-updated, universal-job-updated, social-job-updated, deps-updated, updater-status, notify-event, log-event)
+   ├── lib/tutorials.ts   Complete 10-page tour & per-page guided tutorial definitions
+   ├── lib/windowTitle.ts Pure activity counting & authoritative unified window-title formatter
+   └── components/        WelcomeTutorialModal, TutorialOverlay, CandidateReviewModal, ClipboardConsentModal, ConfirmDialog, TrackEditorModal, UpdaterPanel
    ▼
 Tauri 2 Core & AppState (src-tauri/src/lib.rs)
+   ├── activity.rs        Unified ActivityJob projection & dispatch layer across Music & Video, Social, Universal, Direct, M3U8 & Conversions (no duplicate queue/DB table)
    ├── scheduler.rs       Single centralized Tokio job scheduler (Notify wakeup, bounded global & per-session limits, dedup, RAII cleanup)
    ├── pipeline.rs        Staged collection preparation + job execution + approval/retry/pause/cancel orchestration
-   ├── db.rs              SQLite WAL, schema v1/v2/v3, transactional sync_job_transition, authoritative queue recovery
+   ├── db.rs              SQLite WAL, schema v1–v8 (`tutorial_state`, `bulk_import_items.route`), transactional sync_job_transition, authoritative queue recovery
    ├── clipboard.rs       Native OS clipboard read/write (Win32 CF_UNICODETEXT) with backend-enforced consent gate
    ├── url_parser.rs      Spotify / YouTube / Music / Channel / Tab classification & host rewriting
    ├── spotify.rs         Zero-credential oEmbed + embed JSON + OG + local JSON/CSV/M3U recovery
@@ -83,4 +85,7 @@ A job waiting for user review or authorization is never stored as an ordinary `p
 - **Zero Python runtime:** Standalone `yt-dlp.exe`, `deno.exe`, `ffmpeg.exe`, and `ffprobe.exe` run via OS argument arrays (`CREATE_NO_WINDOW`, `kill_on_drop(true)`).
 - **Official YouTube Music catalogue first:** Audio mode inspects `musicVideoType` via InnerTube `next` and upgrades OMV/UGC entries to `MUSIC_VIDEO_TYPE_ATV` Art Tracks via Songs search. Ordinary videos are never silently substituted as default.
 - **Non-destructive cleanup:** Removing queue, history, or failure entries only deletes SQLite records — never media files on disk.
+- **Unified Activity Projection (v4.1.0):** `activity.rs` maps every `TrackJob`, `SocialDownloadJob`, `UniversalJob`, and `DirectDownloadJob` into a single normalized `ActivityJob` model with namespaced composite IDs (`music_video:*`, `social:*`, `universal:*`, `direct:*`, `m3u8:*`, `conversion:*`). Actions (pause, resume, cancel, retry, remove, delete file) delegate directly to the owning specialized engine.
+- **Universal Bulk Import (v4.1.0):** `bulk_import.rs` extracts all valid HTTP/HTTPS URLs and Spotify URIs locally without executing scripts, classifying routes into `music_video`, `social`, `m3u8`, `universal`, and `universal_inspect`.
+- **Silent Optional Engine Inspection (v4.1.0):** On Windows, LibreOffice installation detection inspects `bootstrap.ini` / `version.ini` without spawning `soffice.exe` and caches results in `AppState`; headless conversions invoke sibling `soffice.com` with `CREATE_NO_WINDOW`, `stdin(Stdio::null())`, and isolated temp profiles.
 - **Social Media Downloader (v4.0.1):** Shares the single centralized `JobScheduler` via `sjob_*` IDs routed inside `PipelineJobRunner`. Stores preview cache (metadata only), job records, and combined output batches in SQLite schema v7 (`social_preview_cache`, `social_jobs`, `social_batches`). Always attempts anonymous public resolution first: share-link redirect expansion, Instagram `/p/{code}/embed/captioned/` (`contextJSON`), canonical SSR pages with standard `Sec-Fetch-*` browser headers (strict Threads `<script data-sjs>` `code` matching and Facebook `data.node_v2` `Story` isolation), `yt-dlp` (`--ignore-no-formats-error`, DASH `+bestaudio` merging), optional user-installed `gallery-dl` CLI subprocess, and Meta tokenless oEmbed strictly as preview metadata. Pre-flight `HEAD` / `Range: bytes=0-0` validation checks URL safety, `Content-Type`, and size before setting `SocialResolutionState::DownloadReady`. Expiring signed CDN URLs remain in RAM only and are refreshed from original permalinks on expiry. Optional cookie profiles are encrypted at rest on Windows using DPAPI (`CryptProtectData`) and decrypted into RAII-wiped ephemeral files only during single child-process calls.
