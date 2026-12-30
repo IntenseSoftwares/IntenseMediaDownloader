@@ -23,6 +23,7 @@ pub mod paths;
 pub mod pipeline;
 pub mod scheduler;
 pub mod settings;
+pub mod social;
 pub mod spotify;
 pub mod tagger;
 pub mod text;
@@ -80,6 +81,7 @@ pub struct AppState {
     pub pipeline: PipelineService,
     pub direct_dl: DirectDownloadService,
     pub universal: UniversalService,
+    pub social: crate::social::service::SocialService,
     pub updater: AppUpdaterState,
     pub migration_report: Mutex<Option<MigrationReport>>,
     pub last_dep_report: Mutex<Option<DependencyReport>>,
@@ -124,6 +126,7 @@ fn get_settings(state: State<'_, AppState>) -> AppSettings {
 async fn save_settings(state: State<'_, AppState>, next: AppSettings) -> Result<AppSettings, String> {
     let saved = state.settings.save(next)?;
     state.pipeline.sync_settings(&saved);
+    state.social.sync_settings(&saved);
     state.universal.sync_limits(&saved).await;
     state.logs.set_level(&saved.log_level);
     state.logs.info("settings", "Settings saved.", "", None);
@@ -778,6 +781,101 @@ async fn universal_clear_history(state: State<'_, AppState>) -> Result<usize, St
     state.universal.clear_history().await
 }
 
+// ── Social Media Downloader (Instagram, Threads, Facebook) ──────────────────
+#[tauri::command]
+fn social_detect_urls(raw_text: String) -> (Vec<crate::social::SocialDetectedUrl>, Vec<String>) {
+    crate::social::url::extract_social_urls_from_text(&raw_text)
+}
+
+#[tauri::command]
+async fn social_resolve_text(
+    state: State<'_, AppState>,
+    raw_text: String,
+    force_refresh: Option<bool>,
+    allow_authenticated_retry: Option<bool>,
+) -> Result<crate::social::SocialResolveBatchResult, String> {
+    let cfg = state.settings.get();
+    Ok(state
+        .social
+        .resolve_text(
+            &raw_text,
+            &cfg,
+            force_refresh.unwrap_or(false),
+            allow_authenticated_retry.unwrap_or(true),
+        )
+        .await)
+}
+
+#[tauri::command]
+async fn social_enqueue_batch(
+    state: State<'_, AppState>,
+    request: crate::social::SocialBatchRequest,
+) -> Result<crate::social::SocialEnqueueResult, String> {
+    let cfg = state.settings.get();
+    state.social.enqueue_batch(request, cfg).await
+}
+
+#[tauri::command]
+fn social_list_jobs(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Vec<crate::social::SocialDownloadJob> {
+    state.social.list_jobs(limit.unwrap_or(300))
+}
+
+#[tauri::command]
+fn social_list_batches(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Vec<crate::social::SocialBatchRecord> {
+    state.social.list_batches(limit.unwrap_or(100))
+}
+
+#[tauri::command]
+fn social_cancel_job(state: State<'_, AppState>, job_id: String) {
+    state.social.cancel_job(&job_id);
+}
+
+#[tauri::command]
+fn social_retry_job(
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<crate::social::SocialDownloadJob, String> {
+    state.social.retry_job(&job_id)
+}
+
+#[tauri::command]
+fn social_remove_jobs(state: State<'_, AppState>, ids: Vec<String>) -> Result<usize, String> {
+    state.social.remove_jobs(ids)
+}
+
+#[tauri::command]
+fn social_clear_history(state: State<'_, AppState>) -> Result<usize, String> {
+    state.social.clear_history()
+}
+
+#[tauri::command]
+fn social_clear_preview_cache(state: State<'_, AppState>) -> Result<usize, String> {
+    state.db.clear_social_preview_cache()
+}
+
+#[tauri::command]
+fn social_clear_sessions(state: State<'_, AppState>) -> Result<usize, String> {
+    let removed = state.cookies.clear_social_sessions()?;
+    let mut cfg = state.settings.get();
+    cfg.social_auth_enabled = false;
+    cfg.active_social_cookie_profile_id = None;
+    let saved = state.settings.save(cfg)?;
+    state.social.sync_settings(&saved);
+    state.logs.info(
+        "auth",
+        format!("Cleared {removed} stored social session cookie(s); authentication disabled."),
+        "",
+        None,
+    );
+    Ok(removed)
+}
+
 // ── Music Library ───────────────────────────────────────────────────────────
 #[tauri::command]
 fn list_library(state: State<'_, AppState>) -> Vec<LibraryEntry> {
@@ -1425,6 +1523,23 @@ pub fn run() {
             None,
         );
     }
+    let social = crate::social::service::SocialService::new(
+        db.clone(),
+        deps.clone(),
+        cookies.clone(),
+        logs.clone(),
+        pipeline.scheduler.clone(),
+    );
+    social.sync_settings(&initial_cfg);
+    pipeline.attach_social_runner(social.runner());
+    if let Err(e) = social.reconcile_on_startup() {
+        logs.warn(
+            "system",
+            "Failed reconciling interrupted social jobs on startup",
+            e,
+            None,
+        );
+    }
     let updater = AppUpdaterState::new(is_pubkey_configured(UPDATER_CONFIGURED_PUBKEY));
 
     let state = AppState {
@@ -1436,6 +1551,7 @@ pub fn run() {
         pipeline: pipeline.clone(),
         direct_dl: direct_dl.clone(),
         universal: universal.clone(),
+        social: social.clone(),
         updater,
         migration_report: Mutex::new(Some(mig_report)),
         last_dep_report: Mutex::new(None),
@@ -1481,6 +1597,10 @@ pub fn run() {
             let h_uni = handle.clone();
             universal.set_emitter(Arc::new(move |event, payload| {
                 let _ = h_uni.emit(event, payload);
+            }));
+            let h_soc = handle.clone();
+            social.set_emitter(Arc::new(move |event, payload| {
+                let _ = h_soc.emit(event, payload);
             }));
             let u_lim = universal.clone();
             let lim_cfg = initial_cfg.clone();
@@ -1607,6 +1727,17 @@ pub fn run() {
             universal_retry,
             universal_remove_bulk,
             universal_clear_history,
+            social_detect_urls,
+            social_resolve_text,
+            social_enqueue_batch,
+            social_list_jobs,
+            social_list_batches,
+            social_cancel_job,
+            social_retry_job,
+            social_remove_jobs,
+            social_clear_history,
+            social_clear_preview_cache,
+            social_clear_sessions,
             list_library,
             scan_library,
             detect_library_duplicates,

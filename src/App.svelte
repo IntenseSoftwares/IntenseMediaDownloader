@@ -12,6 +12,7 @@
   import ClipboardConsentModal from './components/ClipboardConsentModal.svelte';
   import DashboardView from './views/DashboardView.svelte';
   import BulkImportView from './views/BulkImportView.svelte';
+  import SocialView from './views/SocialView.svelte';
   import DownloadsView from './views/DownloadsView.svelte';
   import M3u8View from './views/M3u8View.svelte';
   import UniversalView from './views/UniversalView.svelte';
@@ -27,6 +28,8 @@
     onLogEvent,
     onNotifyEvent,
     onSessionUpdated,
+    onSocialBatchUpdated,
+    onSocialJobUpdated,
     onUniversalJobUpdated,
     onUpdaterStatus,
   } from './lib/api';
@@ -42,11 +45,13 @@
     NotificationChannel,
     NotifyEventPayload,
     SessionManifest,
+    SocialBatchRecord,
+    SocialDownloadJob,
     TrackJob,
     UniversalJob,
   } from './lib/types';
 
-  type Page = 'dashboard' | 'bulk' | 'downloads' | 'universal' | 'm3u8' | 'library' | 'history' | 'failed' | 'settings';
+  type Page = 'dashboard' | 'bulk' | 'social' | 'downloads' | 'universal' | 'm3u8' | 'library' | 'history' | 'failed' | 'settings';
   interface ToastItem {
     id: number;
     title: string;
@@ -63,6 +68,8 @@
   let jobs = $state<TrackJob[]>([]);
   let directDownloads = $state<DirectDownloadJob[]>([]);
   let universalJobs = $state<UniversalJob[]>([]);
+  let socialJobs = $state<SocialDownloadJob[]>([]);
+  let socialBatches = $state<SocialBatchRecord[]>([]);
   let sessions = $state<SessionManifest[]>([]);
   let failedJobs = $state<TrackJob[]>([]);
   let reviewJob = $state<TrackJob | null>(null);
@@ -164,18 +171,22 @@
   }
 
   async function refreshAll() {
-    const [sesList, recJobs, failJobs, directList, uniList] = await Promise.all([
+    const [sesList, recJobs, failJobs, directList, uniList, socJobs, socBatches] = await Promise.all([
       api.listSessions(200),
       api.listRecentJobs(500),
       api.listFailedJobs(500),
       api.directListDownloads(200),
       api.universalListJobs(300),
+      api.socialListJobs(300),
+      api.socialListBatches(100),
     ]);
     sessions = sesList;
     jobs = recJobs;
     failedJobs = failJobs;
     directDownloads = directList;
     universalJobs = uniList;
+    socialJobs = socJobs;
+    socialBatches = socBatches;
   }
 
   function upsertJob(updated: TrackJob) {
@@ -210,6 +221,24 @@
       universalJobs = universalJobs.map((u, i) => (i === idx ? updated : u));
     } else {
       universalJobs = [updated, ...universalJobs];
+    }
+  }
+
+  function upsertSocialJob(updated: SocialDownloadJob) {
+    const idx = socialJobs.findIndex((s) => s.job_id === updated.job_id);
+    if (idx >= 0) {
+      socialJobs = socialJobs.map((s, i) => (i === idx ? updated : s));
+    } else {
+      socialJobs = [updated, ...socialJobs];
+    }
+  }
+
+  function upsertSocialBatch(updated: SocialBatchRecord) {
+    const idx = socialBatches.findIndex((b) => b.batch_id === updated.batch_id);
+    if (idx >= 0) {
+      socialBatches = socialBatches.map((b, i) => (i === idx ? updated : b));
+    } else {
+      socialBatches = [updated, ...socialBatches];
     }
   }
 
@@ -361,6 +390,11 @@
       ].includes(u.status),
     ).length,
   );
+  let activeSocialCount = $derived(
+    socialJobs.filter((s) =>
+      ['resolving', 'pending', 'downloading', 'converting', 'verifying'].includes(s.status),
+    ).length,
+  );
   let clipboardMonitoringActive = $derived(
     !!(settings?.clipboard_watch_enabled && settings?.clipboard_consent_granted),
   );
@@ -441,6 +475,8 @@
       unlisteners.push(await onJobUpdated((job) => upsertJob(job)));
       unlisteners.push(await onDirectJobUpdated((dj) => upsertDirectJob(dj)));
       unlisteners.push(await onUniversalJobUpdated((uj) => upsertUniversalJob(uj)));
+      unlisteners.push(await onSocialJobUpdated((sj) => upsertSocialJob(sj)));
+      unlisteners.push(await onSocialBatchUpdated((sb) => upsertSocialBatch(sb)));
       unlisteners.push(
         await onSessionUpdated((ses) => {
           const i = sessions.findIndex((x) => x.session_id === ses.session_id);
@@ -552,6 +588,12 @@
       <button class="nav-item" class:active={activePage === 'bulk'} onclick={() => (activePage = 'bulk')}>
         <Icon name="upload" /> <span>Bulk Import</span>
       </button>
+      <button class="nav-item" class:active={activePage === 'social'} onclick={() => (activePage = 'social')}>
+        <Icon name="social" /> <span>Social Media</span>
+        {#if activeSocialCount > 0}
+          <span class="nav-badge">{activeSocialCount}</span>
+        {/if}
+      </button>
       <button class="nav-item" class:active={activePage === 'downloads'} onclick={() => (activePage = 'downloads')}>
         <Icon name="download" /> <span>Downloads</span>
         {#if activeCount > 0}
@@ -597,7 +639,7 @@
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '3.0.0'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '4.0.0'}</div>
     </div>
   </aside>
 
@@ -643,6 +685,14 @@
           onSettingsChange={saveSettings}
           onQueued={async () => { await refreshAll(); }}
           onNavigateDownloads={() => (activePage = 'downloads')}
+        />
+      {:else if activePage === 'social'}
+        <SocialView
+          {settings}
+          jobs={socialJobs}
+          batches={socialBatches}
+          onRefresh={refreshAll}
+          onOpenSettings={openSettingsSection}
         />
       {:else if activePage === 'downloads'}
         <DownloadsView

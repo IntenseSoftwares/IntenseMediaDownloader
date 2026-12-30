@@ -32,7 +32,8 @@ Tauri 2 Core & AppState (src-tauri/src/lib.rs)
    ├── cookies.rs         Netscape/JSON sanitizer stripping Spotify domains; zero raw value logging
    ├── deps.rs            yt-dlp/Deno/FFmpeg/FFprobe discovery, conditional HTTP cache, SHA-256 staging & rollback
    ├── settings.rs        Validated atomic JSON settings (clipboard consent enforced in validate())
-   └── logging.rs         tracing + rotating file + SQLite ActivityBus + secret redaction
+   ├── social/            Public-first Instagram, Threads & Facebook downloader (url, oembed, html_parser, providers, combine, service)
+   └── logging.rs         tracing + rotating file + SQLite ActivityBus + secret redaction (including Meta cookies & signed URL tokens)
 ```
 
 ## Centralized Job Scheduler & Lifecycle
@@ -82,3 +83,4 @@ A job waiting for user review or authorization is never stored as an ordinary `p
 - **Zero Python runtime:** Standalone `yt-dlp.exe`, `deno.exe`, `ffmpeg.exe`, and `ffprobe.exe` run via OS argument arrays (`CREATE_NO_WINDOW`, `kill_on_drop(true)`).
 - **Official YouTube Music catalogue first:** Audio mode inspects `musicVideoType` via InnerTube `next` and upgrades OMV/UGC entries to `MUSIC_VIDEO_TYPE_ATV` Art Tracks via Songs search. Ordinary videos are never silently substituted as default.
 - **Non-destructive cleanup:** Removing queue, history, or failure entries only deletes SQLite records — never media files on disk.
+- **Social Media Downloader (v4.0.0):** Shares the single centralized `JobScheduler` via `sjob_*` IDs routed inside `PipelineJobRunner`. Stores preview cache (metadata only), job records, and combined output batches in SQLite schema v7 (`social_preview_cache`, `social_jobs`, `social_batches`). Always attempts anonymous public resolution first (HTML/OG/JSON-LD/inline sidecar JSON + Meta tokenless oEmbed + compatible `yt-dlp` extraction for Instagram/Facebook videos/Reels). Expiring signed CDN URLs remain in RAM only and are refreshed from original permalinks on expiry. Optional cookie profiles are encrypted at rest on Windows using DPAPI (`CryptProtectData`) and decrypted into RAII-wiped ephemeral files only during single child-process calls.

@@ -1,0 +1,1077 @@
+<script lang="ts">
+  import { open } from '@tauri-apps/plugin-dialog';
+  import Icon from '../components/Icon.svelte';
+  import { api } from '../lib/api';
+  import { formatBytes, formatDuration } from '../lib/format';
+  import type {
+    AppSettings,
+    ConversionCapability,
+    ConversionOptions,
+    SocialBatchRecord,
+    SocialDetectedUrl,
+    SocialDownloadJob,
+    SocialItemDownloadSpec,
+    SocialMediaAsset,
+    SocialOutputStrategy,
+    SocialPlatform,
+    SocialPostPreview,
+  } from '../lib/types';
+
+  interface Props {
+    settings: AppSettings;
+    jobs: SocialDownloadJob[];
+    batches: SocialBatchRecord[];
+    onRefresh: () => void;
+    onOpenSettings: (section: string) => void;
+  }
+
+  let { settings, jobs, batches, onRefresh, onOpenSettings }: Props = $props();
+
+  interface AssetSelectionState {
+    selected: boolean;
+    variantId: string;
+    targetFormat: string; // 'original' or normalized format
+    customOverride: boolean;
+    expandedOptions: boolean;
+    imageQuality: number;
+    imageWidth: number | null;
+    imageHeight: number | null;
+    backgroundColor: string;
+    videoCodec: string;
+    audioCodec: string;
+    videoCrf: number;
+    videoResolution: string;
+    videoFps: number | null;
+    audioBitrate: number;
+  }
+
+  let inputText = $state('');
+  let detectedUrls = $state<SocialDetectedUrl[]>([]);
+  let unsupportedUrls = $state<string[]>([]);
+  let previews = $state<SocialPostPreview[]>([]);
+  let assetStates = $state<Record<string, AssetSelectionState>>({});
+  let validOutputsCache = $state<Record<string, ConversionCapability[]>>({});
+
+  let resolving = $state(false);
+  let queueing = $state(false);
+  let errorMsg = $state('');
+  let feedback = $state('');
+
+  // Batch controls
+  let batchMode = $state<'individual' | 'original' | 'convert'>('individual');
+  let batchFormat = $state('jpg');
+  let outputStrategy = $state<SocialOutputStrategy>('separate');
+  let combineSubMode = $state<'combine_pdf' | 'combine_contact_sheet' | 'combine_video' | 'combine_animated_gif'>('combine_pdf');
+  let retainIndividuals = $state(true);
+  let allowReencodeCombine = $state(false);
+  let saveSidecar = $state(false);
+  let destDir = $state('');
+  let packageName = $state('');
+  let activeCaptionPostKeys = $state<Set<string>>(new Set());
+
+  let initialized = false;
+  $effect(() => {
+    if (!initialized) {
+      destDir = settings.social_output_dir || settings.output_dir;
+      saveSidecar = settings.social_save_metadata_sidecar;
+      initialized = true;
+    }
+  });
+
+  // Live lightweight detection as user pastes or types
+  $effect(() => {
+    const txt = inputText.trim();
+    if (!txt) {
+      detectedUrls = [];
+      unsupportedUrls = [];
+      return;
+    }
+    const timer = setTimeout(() => {
+      api
+        .socialDetectUrls(txt)
+        .then(([det, unsup]) => {
+          detectedUrls = det;
+          unsupportedUrls = unsup;
+        })
+        .catch(() => {});
+    }, 200);
+    return () => clearTimeout(timer);
+  });
+
+  function postKey(p: SocialPostPreview): string {
+    return `${p.platform}:${p.post_id}`;
+  }
+
+  function assetKey(p: SocialPostPreview, a: SocialMediaAsset): string {
+    return `${p.platform}:${p.post_id}:${a.asset_id}`;
+  }
+
+  function defaultAssetState(a: SocialMediaAsset): AssetSelectionState {
+    const defaultFmt =
+      a.media_type === 'image'
+        ? settings.social_default_image_format || 'original'
+        : settings.social_default_video_format || 'original';
+    return {
+      selected: a.downloadable,
+      variantId: a.variants[0]?.variant_id || '',
+      targetFormat: defaultFmt,
+      customOverride: false,
+      expandedOptions: false,
+      imageQuality: settings.social_default_image_quality || 90,
+      imageWidth: null,
+      imageHeight: null,
+      backgroundColor: '#ffffff',
+      videoCodec: 'auto',
+      audioCodec: 'auto',
+      videoCrf: 21,
+      videoResolution: settings.social_default_video_resolution || 'best',
+      videoFps: null,
+      audioBitrate: 192,
+    };
+  }
+
+  async function ensureCapabilities(fmt: string) {
+    const key = fmt.toLowerCase();
+    if (!key || validOutputsCache[key]) return;
+    try {
+      const caps = await api.universalListValidOutputs(key, false);
+      validOutputsCache = { ...validOutputsCache, [key]: caps };
+    } catch {
+      validOutputsCache = { ...validOutputsCache, [key]: [] };
+    }
+  }
+
+  let detectedCounts = $derived.by(() => {
+    const c = { instagram: 0, threads: 0, facebook: 0 };
+    for (const d of detectedUrls) c[d.platform]++;
+    return c;
+  });
+
+  let allDownloadableAssets = $derived.by(() => {
+    const list: { post: SocialPostPreview; asset: SocialMediaAsset; key: string }[] = [];
+    for (const p of previews) {
+      for (const a of p.assets) {
+        if (a.downloadable) {
+          list.push({ post: p, asset: a, key: assetKey(p, a) });
+        }
+      }
+    }
+    return list;
+  });
+
+  let selectedItems = $derived(
+    allDownloadableAssets.filter((entry) => assetStates[entry.key]?.selected),
+  );
+
+  let selectedAllImages = $derived(
+    selectedItems.length > 0 && selectedItems.every((e) => e.asset.media_type === 'image'),
+  );
+  let selectedAllVideos = $derived(
+    selectedItems.length > 0 && selectedItems.every((e) => e.asset.media_type === 'video'),
+  );
+
+  let effectiveStrategy = $derived<SocialOutputStrategy>(
+    outputStrategy === 'separate' || outputStrategy === 'zip_package'
+      ? outputStrategy
+      : combineSubMode,
+  );
+
+  let batchFormatOptions = $derived.by(() => {
+    const seen = new Map<string, string>();
+    for (const entry of selectedItems) {
+      const caps = validOutputsCache[entry.asset.original_format.toLowerCase()] || [];
+      for (const c of caps) {
+        seen.set(c.output_format, c.output_display_name);
+      }
+    }
+    return Array.from(seen.entries()).map(([format, label]) => ({ format, label }));
+  });
+
+  async function pasteClipboard() {
+    errorMsg = '';
+    feedback = '';
+    try {
+      const txt = (await api.readClipboardText())?.trim() ?? '';
+      if (!txt) {
+        feedback = 'Clipboard is empty or does not contain text.';
+        return;
+      }
+      inputText = inputText.trim() ? `${inputText.trim()}\n${txt}` : txt;
+      feedback = 'Pasted from clipboard.';
+    } catch (e) {
+      errorMsg = String(e);
+    }
+  }
+
+  async function pickDestDir() {
+    const picked = await open({ directory: true, defaultPath: destDir || settings.output_dir });
+    if (typeof picked === 'string') destDir = picked;
+  }
+
+  async function resolveAll(forceRefresh = false, singleUrl?: string) {
+    const target = (singleUrl ?? inputText).trim();
+    if (!target) {
+      errorMsg = 'Paste one or more Instagram, Threads, or Facebook URLs first.';
+      return;
+    }
+    resolving = true;
+    errorMsg = '';
+    feedback = '';
+    try {
+      const res = await api.socialResolveText(target, forceRefresh, true);
+      if (singleUrl && res.previews.length > 0) {
+        const updated = res.previews[0];
+        const pk = postKey(updated);
+        const idx = previews.findIndex((p) => postKey(p) === pk || p.original_url === updated.original_url);
+        if (idx >= 0) {
+          previews = previews.map((p, i) => (i === idx ? updated : p));
+        } else {
+          previews = [updated, ...previews];
+        }
+      } else {
+        previews = res.previews;
+      }
+      const nextStates: Record<string, AssetSelectionState> = { ...assetStates };
+      for (const p of res.previews) {
+        for (const a of p.assets) {
+          const k = assetKey(p, a);
+          if (!nextStates[k]) nextStates[k] = defaultAssetState(a);
+          await ensureCapabilities(a.original_format);
+        }
+      }
+      assetStates = nextStates;
+      if (res.previews.length === 0) {
+        feedback = 'No supported Instagram, Threads, or Facebook URLs were found in the input.';
+      } else {
+        const readyCount = res.previews.filter((p) => p.media_downloadable).length;
+        feedback = `Resolved ${res.previews.length} post(s) (${readyCount} ready to download).`;
+      }
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      resolving = false;
+    }
+  }
+
+  function setAllSelection(mode: 'all' | 'none' | 'images' | 'videos') {
+    const next = { ...assetStates };
+    for (const entry of allDownloadableAssets) {
+      const cur = next[entry.key] ?? defaultAssetState(entry.asset);
+      let sel = false;
+      if (mode === 'all') sel = true;
+      else if (mode === 'images') sel = entry.asset.media_type === 'image';
+      else if (mode === 'videos') sel = entry.asset.media_type === 'video';
+      next[entry.key] = { ...cur, selected: sel };
+    }
+    assetStates = next;
+  }
+
+  function applyBatchSettings() {
+    if (batchMode === 'individual') {
+      feedback = 'Using individual per-item settings.';
+      return;
+    }
+    const next = { ...assetStates };
+    let applied = 0;
+    for (const entry of selectedItems) {
+      const cur = next[entry.key] ?? defaultAssetState(entry.asset);
+      if (batchMode === 'original') {
+        next[entry.key] = { ...cur, targetFormat: 'original', customOverride: false };
+        applied++;
+      } else if (batchMode === 'convert') {
+        const caps = validOutputsCache[entry.asset.original_format.toLowerCase()] || [];
+        if (caps.some((c) => c.output_format === batchFormat)) {
+          next[entry.key] = { ...cur, targetFormat: batchFormat, customOverride: false };
+          applied++;
+        }
+      }
+    }
+    assetStates = next;
+    feedback =
+      batchMode === 'original'
+        ? `Set ${applied} selected item(s) to Original.`
+        : `Applied ${batchFormat.toUpperCase()} to ${applied} compatible selected item(s).`;
+  }
+
+  function buildConversionOptions(st: AssetSelectionState): ConversionOptions {
+    return {
+      image_quality: st.imageQuality,
+      image_width: st.imageWidth,
+      image_height: st.imageHeight,
+      preserve_aspect_ratio: true,
+      allow_upscale: false,
+      background_color: st.backgroundColor,
+      preserve_transparency: st.targetFormat !== 'jpg' && st.targetFormat !== 'bmp',
+      lossless: false,
+      preserve_animation: true,
+      video_codec: st.videoCodec,
+      audio_codec: st.audioCodec,
+      video_crf: st.videoCrf,
+      video_bitrate_kbps: null,
+      video_resolution: st.videoResolution,
+      video_fps: st.videoFps,
+      remux_if_compatible: true,
+      keep_subtitles: true,
+      preserve_chapters: true,
+      audio_track_index: null,
+      subtitle_track_index: null,
+      audio_bitrate_kbps: st.audioBitrate,
+      audio_sample_rate: null,
+      audio_channels: null,
+      preserve_metadata: true,
+      pdf_page_size: 'A4',
+      doc_standalone_html: true,
+      doc_sanitize_html: true,
+      compression_level: 6,
+      preserve_dir_structure: true,
+      archive_password: null,
+    };
+  }
+
+  function toSpec(post: SocialPostPreview, asset: SocialMediaAsset, st: AssetSelectionState): SocialItemDownloadSpec {
+    const chosenVar =
+      asset.variants.find((v) => v.variant_id === st.variantId) || asset.variants[0] || null;
+    return {
+      post_permalink: post.permalink,
+      platform: post.platform,
+      post_id: post.post_id,
+      author_name: post.author_name,
+      username: post.username,
+      caption: post.caption,
+      published_at: post.published_at,
+      asset_index: asset.index,
+      asset_id: asset.asset_id,
+      media_type: asset.media_type,
+      original_format: asset.original_format,
+      filename_hint: asset.filename_hint,
+      variant_id: chosenVar?.variant_id || null,
+      target_format: st.targetFormat || 'original',
+      conversion_options:
+        st.targetFormat && st.targetFormat !== 'original'
+          ? buildConversionOptions(st)
+          : null,
+      ephemeral_url: chosenVar?.url ?? asset.media_url ?? null,
+      is_ytdlp_source: chosenVar?.is_ytdlp_format ?? false,
+      ytdlp_format_id: chosenVar?.ytdlp_format_id ?? null,
+    };
+  }
+
+  async function enqueueSelection(singleEntry?: { post: SocialPostPreview; asset: SocialMediaAsset; key: string }) {
+    errorMsg = '';
+    feedback = '';
+    const entries = singleEntry ? [singleEntry] : selectedItems;
+    if (entries.length === 0) {
+      errorMsg = 'Select at least one media item to download.';
+      return;
+    }
+    const strategy: SocialOutputStrategy = singleEntry ? 'separate' : effectiveStrategy;
+    queueing = true;
+    try {
+      const items = entries.map((e) => toSpec(e.post, e.asset, assetStates[e.key] ?? defaultAssetState(e.asset)));
+      const res = await api.socialEnqueueBatch({
+        items,
+        strategy,
+        retain_individual_files: retainIndividuals,
+        destination_dir: destDir || settings.output_dir,
+        folder_template: settings.social_folder_template,
+        conflict_policy: settings.conflict_policy,
+        save_metadata_sidecar: saveSidecar,
+        package_name: packageName.trim() || null,
+        allow_reencode_combine: allowReencodeCombine,
+        use_authenticated_session: entries.some((e) => e.post.used_authenticated_session),
+      });
+      const note =
+        res.skipped_duplicates > 0
+          ? ` (${res.skipped_duplicates} duplicate active item(s) skipped)`
+          : '';
+      feedback = `Added ${res.jobs.length} item(s) to the centralized download queue${note}.`;
+      onRefresh();
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      queueing = false;
+    }
+  }
+
+  function platformLabel(p: SocialPlatform): string {
+    return p === 'instagram' ? 'Instagram' : p === 'threads' ? 'Threads' : 'Facebook';
+  }
+
+  function loginUrl(p: SocialPlatform): string {
+    if (p === 'instagram') return 'https://www.instagram.com/accounts/login/';
+    if (p === 'threads') return 'https://www.threads.com/login/';
+    return 'https://www.facebook.com/login/';
+  }
+
+  function methodBadge(method: string): string {
+    switch (method) {
+      case 'public_page': return 'Public Page';
+      case 'ytdlp_public': return 'yt-dlp (Public)';
+      case 'oembed_preview': return 'oEmbed Preview';
+      case 'authenticated_page':
+      case 'ytdlp_authenticated': return 'Authorized Session';
+      default: return method;
+    }
+  }
+
+  function jobStatusBadge(status: string): string {
+    switch (status) {
+      case 'completed': return 'badge-ok';
+      case 'failed': return 'badge-err';
+      case 'awaiting_authorization':
+      case 'paused':
+      case 'cancelled': return 'badge-warn';
+      case 'downloading':
+      case 'converting':
+      case 'verifying':
+      case 'resolving': return 'badge-info';
+      default: return 'badge-accent';
+    }
+  }
+
+  function jobStatusLabel(status: string): string {
+    switch (status) {
+      case 'preview_ready': return 'Preview ready';
+      case 'awaiting_authorization': return 'Awaiting authorization';
+      case 'resolving': return 'Resolving';
+      case 'pending': return 'Pending';
+      case 'downloading': return 'Downloading';
+      case 'converting': return 'Converting';
+      case 'verifying': return 'Verifying';
+      case 'paused': return 'Paused';
+      case 'completed': return 'Completed';
+      case 'failed': return 'Failed';
+      case 'cancelled': return 'Cancelled';
+      default: return status;
+    }
+  }
+
+  function strategyLabel(s: SocialOutputStrategy): string {
+    switch (s) {
+      case 'zip_package': return 'ZIP Package';
+      case 'combine_pdf': return 'Combined PDF';
+      case 'combine_contact_sheet': return 'Contact Sheet';
+      case 'combine_video': return 'Combined Video';
+      case 'combine_animated_gif': return 'Animated GIF';
+      default: return 'Separate Files';
+    }
+  }
+
+  function toggleCaption(key: string) {
+    const next = new Set(activeCaptionPostKeys);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    activeCaptionPostKeys = next;
+  }
+
+  function updateAssetState(key: string, patch: Partial<AssetSelectionState>, base: SocialMediaAsset) {
+    const cur = assetStates[key] ?? defaultAssetState(base);
+    assetStates = { ...assetStates, [key]: { ...cur, ...patch } };
+  }
+
+  async function clearHistory() {
+    errorMsg = '';
+    try {
+      const n = await api.socialClearHistory();
+      feedback = `Cleared ${n} finished queue record(s). Downloaded files on disk were kept untouched.`;
+      onRefresh();
+    } catch (e) {
+      errorMsg = String(e);
+    }
+  }
+</script>
+
+<header class="page-header">
+  <div>
+    <h1>Social Media</h1>
+    <p class="muted" style="margin: 2px 0 0;">
+      Public Instagram, Threads &amp; Facebook posts resolve anonymously first — no Meta login or API keys required.
+    </p>
+  </div>
+  <div class="row" style="gap: 8px;">
+    <button class="btn" onclick={onRefresh}><Icon name="refresh" size={14} /> Refresh Queue</button>
+  </div>
+</header>
+
+<div class="page-body">
+  {#if errorMsg}
+    <div class="notice notice-err" style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+      <span>{errorMsg}</span>
+      <button class="btn btn-ghost btn-sm" onclick={() => (errorMsg = '')}><Icon name="x" size={12} /></button>
+    </div>
+  {/if}
+  {#if feedback}
+    <div class="notice notice-ok" style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+      <span>{feedback}</span>
+      <button class="btn btn-ghost btn-sm" onclick={() => (feedback = '')}><Icon name="x" size={12} /></button>
+    </div>
+  {/if}
+
+  <!-- Input panel -->
+  <section class="panel">
+    <div class="row" style="justify-content: space-between; margin-bottom: 8px; flex-wrap: wrap; gap: 8px;">
+      <div style="font-weight: 600; font-size: 13.5px;">Paste links or text containing URLs</div>
+      <div class="row" style="gap: 6px; flex-wrap: wrap;">
+        {#if detectedCounts.instagram > 0}
+          <span class="badge badge-accent">Instagram: {detectedCounts.instagram}</span>
+        {/if}
+        {#if detectedCounts.threads > 0}
+          <span class="badge badge-info">Threads: {detectedCounts.threads}</span>
+        {/if}
+        {#if detectedCounts.facebook > 0}
+          <span class="badge badge-ok">Facebook: {detectedCounts.facebook}</span>
+        {/if}
+      </div>
+    </div>
+
+    <textarea
+      class="input"
+      rows="3"
+      style="width: 100%; resize: vertical; font-family: var(--font-mono); font-size: 12.5px;"
+      placeholder="Paste Instagram (/p/, /reel/, /tv/), Threads (@user/post/...), or Facebook (/reel/, /watch/?v=..., /photo/?fbid=..., fb.watch/...) links — or ordinary text containing them."
+      bind:value={inputText}
+    ></textarea>
+
+    <div class="row" style="justify-content: space-between; margin-top: 10px; flex-wrap: wrap; gap: 8px;">
+      <div class="row" style="gap: 8px;">
+        <button class="btn" onclick={pasteClipboard}><Icon name="paste" size={14} /> Paste</button>
+        <button class="btn btn-ghost" onclick={() => { inputText = ''; previews = []; errorMsg = ''; feedback = ''; }}>Clear</button>
+      </div>
+      <div class="row" style="gap: 8px;">
+        <button class="btn" disabled={resolving || !inputText.trim()} onclick={() => resolveAll(true)}>
+          <Icon name="refresh" size={14} /> Refresh
+        </button>
+        <button class="btn btn-primary" disabled={resolving || !inputText.trim()} onclick={() => resolveAll(false)}>
+          <Icon name="search" size={14} /> {resolving ? 'Resolving…' : 'Resolve Previews'}
+        </button>
+      </div>
+    </div>
+
+    {#if unsupportedUrls.length > 0}
+      <div class="muted" style="margin-top: 8px; font-size: 11.5px;">
+        Ignored {unsupportedUrls.length} non-Meta link(s) (use Dashboard for Spotify/YouTube or Universal for direct files/webpages).
+      </div>
+    {/if}
+  </section>
+
+  <!-- Batch & output strategy bar -->
+  {#if allDownloadableAssets.length > 0}
+    <section class="panel" style="display: flex; flex-direction: column; gap: 12px;">
+      <div class="row" style="justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+        <div class="row" style="gap: 6px; flex-wrap: wrap;">
+          <span class="badge badge-accent">{selectedItems.length} / {allDownloadableAssets.length} selected</span>
+          <button class="btn btn-sm" onclick={() => setAllSelection('all')}>Select All</button>
+          <button class="btn btn-sm" onclick={() => setAllSelection('none')}>Deselect All</button>
+          <button class="btn btn-sm" onclick={() => setAllSelection('images')}>Images Only</button>
+          <button class="btn btn-sm" onclick={() => setAllSelection('videos')}>Videos Only</button>
+        </div>
+
+        <div class="row" style="gap: 6px; flex-wrap: wrap;">
+          <span class="muted" style="font-size: 12px;">Apply settings to all selected:</span>
+          <select class="select" bind:value={batchMode}>
+            <option value="individual">Use individual item settings</option>
+            <option value="original">Download original files</option>
+            <option value="convert">Apply one format to compatible items</option>
+          </select>
+          {#if batchMode === 'convert'}
+            <select class="select" bind:value={batchFormat}>
+              {#each batchFormatOptions as opt (opt.format)}
+                <option value={opt.format}>{opt.label}</option>
+              {/each}
+            </select>
+          {/if}
+          {#if batchMode !== 'individual'}
+            <button class="btn btn-sm" onclick={applyBatchSettings}>Apply</button>
+          {/if}
+        </div>
+      </div>
+
+      <!-- 3 separated output strategies -->
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px;">
+        <button
+          class="btn"
+          style="justify-content: flex-start; text-align: left; padding: 10px 12px; height: auto; border-color: {outputStrategy === 'separate' ? 'var(--accent)' : 'var(--border)'}; background: {outputStrategy === 'separate' ? 'var(--accent-soft)' : 'var(--bg-subtle)'};"
+          onclick={() => (outputStrategy = 'separate')}
+        >
+          <div>
+            <div style="font-weight: 600;">Download separately</div>
+            <div class="muted" style="font-size: 11px;">Each item saved as its own file</div>
+          </div>
+        </button>
+
+        <button
+          class="btn"
+          style="justify-content: flex-start; text-align: left; padding: 10px 12px; height: auto; border-color: {outputStrategy === 'zip_package' ? 'var(--accent)' : 'var(--border)'}; background: {outputStrategy === 'zip_package' ? 'var(--accent-soft)' : 'var(--bg-subtle)'};"
+          onclick={() => (outputStrategy = 'zip_package')}
+        >
+          <div>
+            <div style="font-weight: 600;">Package together (ZIP)</div>
+            <div class="muted" style="font-size: 11px;">Place selected files into one archive</div>
+          </div>
+        </button>
+
+        <button
+          class="btn"
+          style="justify-content: flex-start; text-align: left; padding: 10px 12px; height: auto; border-color: {outputStrategy !== 'separate' && outputStrategy !== 'zip_package' ? 'var(--accent)' : 'var(--border)'}; background: {outputStrategy !== 'separate' && outputStrategy !== 'zip_package' ? 'var(--accent-soft)' : 'var(--bg-subtle)'};"
+          onclick={() => {
+            if (selectedAllVideos && selectedItems.length >= 2) combineSubMode = 'combine_video';
+            else combineSubMode = 'combine_pdf';
+            outputStrategy = combineSubMode;
+          }}
+        >
+          <div>
+            <div style="font-weight: 600;">Combine compatible media</div>
+            <div class="muted" style="font-size: 11px;">PDF, contact sheet, GIF, or video concat</div>
+          </div>
+        </button>
+      </div>
+
+      {#if outputStrategy !== 'separate'}
+        <div class="row" style="gap: 12px; flex-wrap: wrap; align-items: center; padding-top: 4px;">
+          {#if outputStrategy !== 'zip_package'}
+            <select
+              class="select"
+              bind:value={combineSubMode}
+              onchange={() => (outputStrategy = combineSubMode)}
+            >
+              <option value="combine_pdf" disabled={!selectedAllImages}>Images → PDF</option>
+              <option value="combine_contact_sheet" disabled={!selectedAllImages}>Images → Contact Sheet (PNG)</option>
+              <option value="combine_animated_gif" disabled={!selectedAllImages || selectedItems.length < 2}>Images (2+) → Animated GIF</option>
+              <option value="combine_video" disabled={!selectedAllVideos || selectedItems.length < 2}>Videos (2+) → Combined MP4 (FFmpeg)</option>
+            </select>
+            {#if combineSubMode === 'combine_video'}
+              <label class="row muted" style="gap: 6px; font-size: 12px;">
+                <input type="checkbox" bind:checked={allowReencodeCombine} />
+                Allow re-encoding if codecs/dimensions differ
+              </label>
+            {/if}
+          {/if}
+          <input class="input" style="max-width: 220px;" placeholder="Package / output name (optional)" bind:value={packageName} />
+          <label class="row muted" style="gap: 6px; font-size: 12px;">
+            <input type="checkbox" bind:checked={retainIndividuals} />
+            Retain individual files
+          </label>
+        </div>
+      {/if}
+
+      <div class="row" style="justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-top: 4px; border-top: 1px solid var(--border);">
+        <div class="row" style="gap: 8px; flex: 1; min-width: 260px;">
+          <input class="input" style="flex: 1;" bind:value={destDir} readonly />
+          <button class="btn" onclick={pickDestDir}><Icon name="folder" size={14} /> Folder</button>
+          <label class="row muted" style="gap: 6px; font-size: 12px; white-space: nowrap;">
+            <input type="checkbox" bind:checked={saveSidecar} /> Save metadata JSON
+          </label>
+        </div>
+        <button
+          class="btn btn-primary"
+          disabled={queueing || selectedItems.length === 0}
+          onclick={() => enqueueSelection()}
+        >
+          <Icon name="download" size={14} />
+          {queueing ? 'Queueing…' : `Download Selected (${selectedItems.length})`}
+        </button>
+      </div>
+    </section>
+  {/if}
+
+  <!-- Unified Post Previews -->
+  {#each previews as post (postKey(post))}
+    <section class="panel" style="display: flex; flex-direction: column; gap: 12px;">
+      <div class="row" style="justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;">
+        <div class="row" style="gap: 10px; align-items: center; min-width: 0; flex: 1;">
+          {#if post.profile_image_url}
+            <img
+              src={post.profile_image_url}
+              alt=""
+              style="width: 38px; height: 38px; border-radius: 50%; object-fit: cover; border: 1px solid var(--border);"
+            />
+          {:else}
+            <div style="width: 38px; height: 38px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-weight: 700; font-size: 14px; flex-shrink: 0;">
+              {(post.username || post.author_name || platformLabel(post.platform)).slice(0, 1).toUpperCase()}
+            </div>
+          {/if}
+          <div style="min-width: 0;">
+            <div class="row" style="gap: 6px; flex-wrap: wrap;">
+              <strong style="font-size: 14px;">{post.author_name || post.username || platformLabel(post.platform)}</strong>
+              {#if post.username}
+                <span class="muted" style="font-size: 12.5px;">@{post.username}</span>
+              {/if}
+              <span class="badge badge-accent">{platformLabel(post.platform)}</span>
+              <span class="badge badge-info">{post.content_type}</span>
+              <span class="badge" style="background: var(--bg-subtle);">{methodBadge(post.resolution_method)}</span>
+              {#if post.assets.length > 0}
+                <span class="muted" style="font-size: 12px;">{post.assets.length} item(s)</span>
+              {/if}
+              {#if post.published_at}
+                <span class="muted" style="font-size: 11.5px;">{post.published_at.slice(0, 10)}</span>
+              {/if}
+            </div>
+            <div class="muted mono" style="font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 680px;">
+              {post.permalink}
+            </div>
+          </div>
+        </div>
+
+        <div class="row" style="gap: 6px;">
+          <button class="btn btn-sm" onclick={() => api.openExternalUrl(post.permalink)}>
+            <Icon name="external" size={13} /> Open
+          </button>
+          <button class="btn btn-sm" onclick={() => resolveAll(true, post.permalink)}>
+            <Icon name="refresh" size={13} /> Retry
+          </button>
+        </div>
+      </div>
+
+      {#if post.caption}
+        <div style="font-size: 13px; line-height: 1.45; color: var(--text-secondary);">
+          {#if post.caption.length > 260 && !activeCaptionPostKeys.has(postKey(post))}
+            {post.caption.slice(0, 260)}…
+            <button class="btn btn-ghost btn-sm" style="padding: 0 4px;" onclick={() => toggleCaption(postKey(post))}>Show more</button>
+          {:else}
+            {post.caption}
+            {#if post.caption.length > 260}
+              <button class="btn btn-ghost btn-sm" style="padding: 0 4px;" onclick={() => toggleCaption(postKey(post))}>Show less</button>
+            {/if}
+          {/if}
+        </div>
+      {/if}
+
+      {#if post.warnings.length > 0}
+        <div class="notice notice-warn" style="font-size: 12px;">
+          {#each post.warnings as w, wi (wi)}
+            <div>• {w}</div>
+          {/each}
+        </div>
+      {/if}
+
+      <!-- ONLY shown for genuine auth walls / private content -->
+      {#if post.status === 'awaiting_authorization'}
+        <div class="notice notice-warn" style="display: flex; flex-direction: column; gap: 8px;">
+          <div class="row" style="gap: 6px; font-weight: 600;">
+            <Icon name="lock" size={14} /> This content requires a platform login.
+          </div>
+          <div style="font-size: 12.5px;">
+            {post.error_message || `Open ${platformLabel(post.platform)}, sign in using your own account, return to Intense Media Downloader, and click Retry.`}
+          </div>
+          <div class="row" style="gap: 8px; flex-wrap: wrap;">
+            <button class="btn btn-sm" onclick={() => api.openExternalUrl(loginUrl(post.platform))}>
+              <Icon name="external" size={13} /> Open {platformLabel(post.platform)}
+            </button>
+            <button class="btn btn-sm" onclick={() => onOpenSettings('social')}>
+              <Icon name="settings" size={13} /> Manage Optional Session
+            </button>
+            <button class="btn btn-primary btn-sm" onclick={() => resolveAll(true, post.permalink)}>
+              <Icon name="refresh" size={13} /> Retry
+            </button>
+          </div>
+        </div>
+      {:else if post.error_message && !post.media_downloadable}
+        <div class="notice {post.error_kind === 'media_unavailable' ? 'notice-info' : 'notice-err'}" style="font-size: 12.5px;">
+          <strong>{post.error_kind.replace(/_/g, ' ')}:</strong> {post.error_message}
+        </div>
+      {/if}
+
+      <!-- Responsive Gallery Grid -->
+      {#if post.assets.length > 0}
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 10px;">
+          {#each post.assets as asset (assetKey(post, asset))}
+            {@const key = assetKey(post, asset)}
+            {@const st = assetStates[key] ?? defaultAssetState(asset)}
+            {@const caps = validOutputsCache[asset.original_format.toLowerCase()] || []}
+            <div style="border: 1px solid {st.selected ? 'var(--accent-border)' : 'var(--border)'}; border-radius: var(--radius-md); background: var(--bg-subtle); overflow: hidden; display: flex; flex-direction: column;">
+              <div style="position: relative; background: var(--bg-canvas); aspect-ratio: 4 / 3; overflow: hidden; display: grid; place-items: center;">
+                {#if asset.thumbnail_url}
+                  <img
+                    src={asset.thumbnail_url}
+                    alt={`${asset.media_type} #${asset.index}`}
+                    style="width: 100%; height: 100%; object-fit: cover;"
+                    loading="lazy"
+                  />
+                {:else}
+                  <Icon name={asset.media_type === 'video' ? 'video' : 'image'} size={28} />
+                {/if}
+                <div style="position: absolute; top: 6px; left: 6px; display: flex; gap: 4px; align-items: center;">
+                  <input
+                    type="checkbox"
+                    checked={st.selected}
+                    disabled={!asset.downloadable}
+                    onchange={(e) => updateAssetState(key, { selected: (e.currentTarget as HTMLInputElement).checked }, asset)}
+                  />
+                  <span class="badge" style="background: rgba(0,0,0,0.65); color: #fff;">#{asset.index}</span>
+                </div>
+                <div style="position: absolute; top: 6px; right: 6px; display: flex; gap: 4px;">
+                  <span class="badge" style="background: rgba(0,0,0,0.65); color: #fff;">
+                    {asset.media_type.toUpperCase()}
+                  </span>
+                </div>
+                {#if asset.duration_seconds}
+                  <span class="badge" style="position: absolute; bottom: 6px; right: 6px; background: rgba(0,0,0,0.72); color: #fff;">
+                    {formatDuration(asset.duration_seconds)}
+                  </span>
+                {/if}
+              </div>
+
+              <div style="padding: 8px; display: flex; flex-direction: column; gap: 6px; font-size: 12px;">
+                <div class="row" style="justify-content: space-between; gap: 4px;">
+                  <span class="mono muted">{asset.original_format.toUpperCase()}</span>
+                  <span class="muted">
+                    {asset.resolution_label || (asset.width && asset.height ? `${asset.width}×${asset.height}` : '')}
+                    {#if asset.filesize_bytes} · {formatBytes(asset.filesize_bytes)}{/if}
+                  </span>
+                </div>
+
+                {#if asset.variants.length > 1}
+                  <select
+                    class="select"
+                    style="width: 100%; font-size: 11.5px; padding: 4px 6px;"
+                    value={st.variantId}
+                    onchange={(e) => updateAssetState(key, { variantId: (e.currentTarget as HTMLSelectElement).value }, asset)}
+                  >
+                    {#each asset.variants as v (v.variant_id)}
+                      <option value={v.variant_id}>{v.label}{v.filesize_bytes ? ` · ${formatBytes(v.filesize_bytes)}` : ''}</option>
+                    {/each}
+                  </select>
+                {/if}
+
+                <div class="row" style="gap: 4px;">
+                  <select
+                    class="select"
+                    style="flex: 1; font-size: 11.5px; padding: 4px 6px;"
+                    value={st.targetFormat}
+                    onchange={(e) => updateAssetState(key, { targetFormat: (e.currentTarget as HTMLSelectElement).value, customOverride: true }, asset)}
+                  >
+                    <option value="original">Original ({asset.original_format.toUpperCase()})</option>
+                    {#each caps as cap (cap.output_format)}
+                      <option value={cap.output_format}>→ {cap.output_display_name}</option>
+                    {/each}
+                  </select>
+                  <button
+                    class="btn btn-sm"
+                    style="padding: 4px 6px;"
+                    title="Item options"
+                    onclick={() => updateAssetState(key, { expandedOptions: !st.expandedOptions }, asset)}
+                  >
+                    <Icon name="settings" size={12} />
+                  </button>
+                  <button
+                    class="btn btn-primary btn-sm"
+                    style="padding: 4px 8px;"
+                    title="Download this item only"
+                    disabled={!asset.downloadable || queueing}
+                    onclick={() => enqueueSelection({ post, asset, key })}
+                  >
+                    <Icon name="download" size={12} />
+                  </button>
+                </div>
+
+                {#if st.expandedOptions && st.targetFormat !== 'original'}
+                  <div style="border-top: 1px solid var(--border); padding-top: 6px; display: flex; flex-direction: column; gap: 5px; font-size: 11.5px;">
+                    {#if asset.media_type === 'image'}
+                      <label class="row" style="justify-content: space-between;">
+                        <span>Quality ({st.imageQuality})</span>
+                        <input
+                          type="range"
+                          min="20"
+                          max="100"
+                          value={st.imageQuality}
+                          oninput={(e) => updateAssetState(key, { imageQuality: Number((e.currentTarget as HTMLInputElement).value), customOverride: true }, asset)}
+                        />
+                      </label>
+                      <div class="row" style="gap: 4px;">
+                        <input
+                          class="input"
+                          type="number"
+                          placeholder="Max W"
+                          style="width: 50%; padding: 3px 6px;"
+                          value={st.imageWidth ?? ''}
+                          oninput={(e) => {
+                            const v = (e.currentTarget as HTMLInputElement).value;
+                            updateAssetState(key, { imageWidth: v ? Number(v) : null, customOverride: true }, asset);
+                          }}
+                        />
+                        <input
+                          class="input"
+                          type="number"
+                          placeholder="Max H"
+                          style="width: 50%; padding: 3px 6px;"
+                          value={st.imageHeight ?? ''}
+                          oninput={(e) => {
+                            const v = (e.currentTarget as HTMLInputElement).value;
+                            updateAssetState(key, { imageHeight: v ? Number(v) : null, customOverride: true }, asset);
+                          }}
+                        />
+                      </div>
+                      {#if st.targetFormat === 'jpg' || st.targetFormat === 'bmp'}
+                        <label class="row" style="justify-content: space-between;">
+                          <span>Background</span>
+                          <input
+                            type="color"
+                            value={st.backgroundColor}
+                            oninput={(e) => updateAssetState(key, { backgroundColor: (e.currentTarget as HTMLInputElement).value, customOverride: true }, asset)}
+                          />
+                        </label>
+                      {/if}
+                    {:else}
+                      <label class="row" style="justify-content: space-between;">
+                        <span>Video codec</span>
+                        <select
+                          class="select"
+                          style="padding: 2px 4px;"
+                          value={st.videoCodec}
+                          onchange={(e) => updateAssetState(key, { videoCodec: (e.currentTarget as HTMLSelectElement).value, customOverride: true }, asset)}
+                        >
+                          <option value="auto">Auto</option>
+                          <option value="copy">Copy (lossless)</option>
+                          <option value="h264">H.264</option>
+                          <option value="h265">H.265</option>
+                          <option value="vp9">VP9</option>
+                          <option value="av1">AV1</option>
+                        </select>
+                      </label>
+                      <label class="row" style="justify-content: space-between;">
+                        <span>Audio</span>
+                        <select
+                          class="select"
+                          style="padding: 2px 4px;"
+                          value={st.audioCodec}
+                          onchange={(e) => updateAssetState(key, { audioCodec: (e.currentTarget as HTMLSelectElement).value, customOverride: true }, asset)}
+                        >
+                          <option value="auto">Keep / Auto</option>
+                          <option value="copy">Copy</option>
+                          <option value="aac">AAC</option>
+                          <option value="opus">Opus</option>
+                          <option value="mp3">MP3</option>
+                          <option value="none">Mute / Strip</option>
+                        </select>
+                      </label>
+                      <label class="row" style="justify-content: space-between;">
+                        <span>Resolution</span>
+                        <select
+                          class="select"
+                          style="padding: 2px 4px;"
+                          value={st.videoResolution}
+                          onchange={(e) => updateAssetState(key, { videoResolution: (e.currentTarget as HTMLSelectElement).value, customOverride: true }, asset)}
+                        >
+                          <option value="original">Original</option>
+                          <option value="1080">1080p max</option>
+                          <option value="720">720p max</option>
+                          <option value="480">480p max</option>
+                        </select>
+                      </label>
+                      <label class="row" style="justify-content: space-between;">
+                        <span>CRF ({st.videoCrf})</span>
+                        <input
+                          type="range"
+                          min="15"
+                          max="38"
+                          value={st.videoCrf}
+                          oninput={(e) => updateAssetState(key, { videoCrf: Number((e.currentTarget as HTMLInputElement).value), customOverride: true }, asset)}
+                        />
+                      </label>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+  {/each}
+
+  <!-- Combined Batches & Centralized Queue -->
+  <section class="panel">
+    <div class="section-head">
+      <div>
+        <h3 class="section-title">Social Download Queue</h3>
+        <p class="muted" style="margin: 2px 0 0;">Runs inside the centralized scheduler with automatic signed-URL refresh and failure isolation.</p>
+      </div>
+      <div class="row" style="gap: 6px;">
+        <button class="btn btn-sm" onclick={clearHistory}>Clear Finished</button>
+      </div>
+    </div>
+
+    {#if batches.length > 0}
+      <div style="margin-bottom: 12px; display: flex; flex-direction: column; gap: 6px;">
+        {#each batches as b (b.batch_id)}
+          <div style="border: 1px solid var(--border); border-radius: var(--radius-md); padding: 8px 10px; background: var(--bg-subtle); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <div>
+              <div class="row" style="gap: 6px;">
+                <strong>{b.package_name}</strong>
+                <span class="badge badge-accent">{strategyLabel(b.strategy)}</span>
+                <span class="badge {jobStatusBadge(b.status)}">{jobStatusLabel(b.status)}</span>
+              </div>
+              {#if b.error_message}
+                <div style="color: var(--err); font-size: 11.5px;">{b.error_message}</div>
+              {/if}
+              {#if b.warnings.length > 0}
+                <div class="muted" style="font-size: 11px;">{b.warnings.join(' · ')}</div>
+              {/if}
+            </div>
+            {#if b.combined_output_path}
+              <button class="btn btn-sm" onclick={() => api.openFolder(b.combined_output_path!)}>
+                <Icon name="folder" size={13} /> Open Output
+              </button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    {#if jobs.length === 0}
+      <div class="muted" style="padding: 12px 0;">No social downloads queued yet. Paste a public Instagram, Threads, or Facebook URL above to preview.</div>
+    {:else}
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Platform</th>
+              <th>Item</th>
+              <th>Format</th>
+              <th>Status</th>
+              <th>Progress</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each jobs as j (j.job_id)}
+              <tr>
+                <td><span class="badge badge-accent">{platformLabel(j.platform)}</span></td>
+                <td class="cell-truncate" style="max-width: 240px;" title={j.permalink}>
+                  <strong>{j.author_label}</strong> #{j.asset_index} ({j.media_type})
+                  {#if j.error_message}
+                    <div style="color: var(--err); font-size: 11px; white-space: normal;">{j.error_message}</div>
+                  {/if}
+                </td>
+                <td class="mono" style="font-size: 11.5px;">
+                  {j.original_format.toUpperCase()}{j.target_format !== 'original' ? ` → ${j.target_format.toUpperCase()}` : ''}
+                </td>
+                <td><span class="badge {jobStatusBadge(j.status)}">{jobStatusLabel(j.status)}</span></td>
+                <td style="min-width: 110px;">
+                  <div style="font-size: 11.5px;">
+                    {Math.round(j.progress_percent)}%
+                    {#if j.speed_text} · <span class="muted">{j.speed_text}</span>{/if}
+                  </div>
+                </td>
+                <td>
+                  <div class="row" style="gap: 4px;">
+                    {#if j.output_path}
+                      <button class="btn btn-sm" onclick={() => api.openFolder(j.output_path!)} title="Open folder">
+                        <Icon name="folder" size={12} />
+                      </button>
+                    {/if}
+                    {#if j.status === 'failed' || j.status === 'paused' || j.status === 'cancelled' || j.status === 'awaiting_authorization'}
+                      <button class="btn btn-sm" onclick={async () => { await api.socialRetryJob(j.job_id); onRefresh(); }}>Retry</button>
+                    {:else if j.status !== 'completed'}
+                      <button class="btn btn-danger btn-sm" onclick={async () => { await api.socialCancelJob(j.job_id); onRefresh(); }}>Cancel</button>
+                    {/if}
+                  </div>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  </section>
+</div>

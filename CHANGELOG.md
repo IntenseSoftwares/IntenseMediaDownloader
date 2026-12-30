@@ -4,6 +4,24 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [4.0.0] — Public Social Media Downloader (Instagram, Threads & Facebook)
+
+### Added
+- **Social Media workspace (`src/views/SocialView.svelte`):** Added a dedicated **Social Media** navigation section supporting public **Instagram**, **Threads**, and **Facebook** URLs (single, multiple, or embedded in paragraphs/Markdown) with live platform detection, unified post previews, responsive mixed-media gallery grids, individual asset selection, per-item conversion controls, batch settings, and an integrated queue view.
+- **Public-first anonymous resolution (`src-tauri/src/social/`):**
+  - `url.rs`: Recognizes and normalizes Instagram (`/p/`, `/reel/`, `/reels/`, `/tv/`, stories/highlights/profiles), Threads (`threads.com`/`threads.net` `/@user/post/`, `/t/`, `/share/`, `/@user`), and Facebook (`/reel/`, `/watch/?v=`, `/videos/`, `/permalink.php`, `/photo/`, `/share/{r,v,p}/`, `/media/set/`, `fb.watch/`) URLs while stripping tracking parameters.
+  - `oembed.rs`: Official Meta **tokenless oEmbed API** client (June 15, 2026 update) for `instagram_oembed`, `threads_oembed`, `oembed_post`, and `oembed_video`, enforcing rolling-window hourly caps (≤ 1,000 req/hr/endpoint), in-flight request deduplication, SQLite TTL caching, and strictly optional parsing of deprecated legacy fields (`author_*`, `thumbnail_*`).
+  - `html_parser.rs`: Pure-Rust `scraper` parser inspecting Open Graph, Twitter Card, JSON-LD (`@graph`, `VideoObject`, `ImageObject`, ISO 8601 duration), and publicly returned inline sidecar/carousel/album payloads (modeled after Instaloader's `PostSidecarNode` structure). Strictly distinguishes `LoginRequired`, `PrivateContent`, `AuthorizedFollowerRequired`, `RateLimited` (HTTP 429), `DeletedOrNotFound`, `GeoRestricted`, `ChallengeOrAntiBot`, `NetworkError`, `ParserFailure`, and `MediaUnavailable`.
+  - `providers.rs`: Platform adapters always attempting anonymous public access first (no Meta login, API keys, or developer app required for public posts), with per-host throttling, concurrency bounds, and HTTP 429 backoff. Uses `yt-dlp` for supported Instagram/Facebook videos and Reels (never Instagram's profile extractor, and never the unofficial Threads plugin or crawler impersonation).
+- **Combined outputs (`src-tauri/src/social/combine.rs`):** Supports **Download separately**, **Package together (ZIP)**, and **Combine compatible media** (pure-Rust multi-page PDF 1.4 from images, aspect-preserving contact sheet grid, animated GIF from 2+ images, and FFmpeg video concatenation attempting lossless stream copy first with honest opt-in re-encoding fallback). Refuses mixed image/video combinations.
+- **Centralized scheduler & SQLite schema v7 (`src-tauri/src/social/service.rs`, `db.rs`):** Shares IMD's single `JobScheduler` (`sjob_*` IDs routed by `PipelineJobRunner`), adds `social_preview_cache`, `social_jobs`, and `social_batches` tables, prevents duplicates by `(platform, post_id, asset_id)`, never persists expiring signed CDN URLs in SQLite or sidecars, automatically refreshes expired URLs from original permalinks, and reuses the existing `converter` capability registry for per-item conversions.
+- **Windows DPAPI cookie protection (`src-tauri/src/cookies.rs`, `logging.rs`):** Encrypts imported cookie profiles at rest on Windows via `CryptProtectData` (`IMDDPAPI1:` prefix, backward-compatible with legacy plaintext profiles), decrypts into RAII-wiped ephemeral files only during child-process execution, adds `Clear Social Session Data`, and expands secret redaction for Meta session cookies and signed CDN query tokens.
+- **Social Media Settings (`src/views/SettingsView.svelte`):** Added a **Social Media** subsection covering public resolution, oEmbed toggle, preview cache TTL, per-host request interval, oEmbed hourly cap, retries, concurrency, default image/video formats, folder template, optional metadata JSON sidecar, and opt-in DPAPI-protected authenticated session management.
+
+### Changed
+- **Version bumped to `4.0.0`:** Synchronized across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src-tauri/src/constants.rs`, `src/App.svelte`, `src/components/UpdaterPanel.svelte`, and `src/views/SettingsView.svelte`.
+- **Documentation & website:** Updated `README.md`, `USER_GUIDE.md`, `SETTINGS.md`, `ARCHITECTURE.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES.md`, and the Intense Softwares product & privacy pages for v4.0.0.
+
 ## [3.0.0] — Universal Downloader & Converter + Verified Dependency Updater Fixes
 
 ### Added

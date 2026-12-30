@@ -27,6 +27,21 @@ You do **not** need a GitHub account, source code, Rust, Node.js, or Python to u
 - **App updates:** Intense Media Downloader checks GitHub Releases using Tauri's signed updater (`latest.json`). Open **Settings → Updates & Dependencies** to download and install new verified releases automatically.
 - **Media tool updates:** `yt-dlp`, `Deno`, `FFmpeg`, and `FFprobe` are updated separately from the same **Updates & Dependencies** panel.
 
+## What's New in v4.0.0 — Public Social Media Downloader (Instagram, Threads & Facebook)
+
+The new **Social Media** section lets you paste Instagram, Threads, and Facebook URLs (single, multiple, or mixed into paragraphs), preview publicly available posts and carousels, select individual items, convert formats, and save everything through the existing centralized download scheduler.
+
+- **Public content first — no login required:** Public Instagram, Threads, and Facebook links are always attempted anonymously first. You are never asked for Meta credentials, API keys, developer apps, or cookies to preview or download publicly accessible posts.
+- **Official Meta tokenless oEmbed support:** Uses Meta's tokenless oEmbed APIs (`instagram_oembed`, `threads_oembed`, `oembed_post`, `oembed_video`; June 15, 2026 update) for public preview metadata assistance while caching responses in SQLite and respecting the 1,000 requests/endpoint/hour limit. Embed HTML is never treated as a direct media file.
+- **Optional authentication only when genuinely required:** Only explicit login walls or private content trigger the **"This content requires a platform login."** prompt (never HTTP 429 rate limits or parser failures). Sign-in happens in your own browser, never inside IMD; optional imported session files are encrypted at rest on Windows using DPAPI (`CryptProtectData`), never logged, and can be cleared immediately in **Settings → Social Media**.
+- **Preview & per-item selection:** Unified gallery previews for single images, videos, Reels, and mixed image/video carousels or albums with author, caption, timestamp, dimensions, duration, resolution/variant selection, and independent checkboxes.
+- **Per-item conversion & batch settings:** Keeps original files by default without re-encoding. Query the existing converter capability registry per item (`JPG`, `PNG`, `WebP`, `TIFF`, `MP4`, `MKV`, `WebM`, audio extraction, etc.) or apply one format across all compatible selected items.
+- **Combined outputs:** Choose **Download separately**, **Package together (ZIP)**, or **Combine compatible media** (multi-page PDF from images, contact sheet grid, animated GIF from 2+ images, or FFmpeg video concatenation with lossless stream copy first and opt-in re-encoding). Mixed image/video combinations are refused honestly.
+- **Predictable folders & privacy:** Defaults to `{platform}/{author}/{date}_{post_id}/01_image.jpg` with optional clean metadata JSON sidecars (never storing tokens or signed CDN URLs). Expired signed CDN URLs are refreshed automatically from the original post permalink.
+- **Known platform limitations:** Access depends on content being publicly exposed. Instagram profile bulk extraction and Stories/Highlights are not fetched anonymously (IMD does not call `yt-dlp`'s broken Instagram profile extractor). Threads does not always expose downloadable original media URLs to standard anonymous webpage requests — IMD never impersonates crawler bots (e.g., Googlebot), never bundles unofficial Threads plugins, and never bypasses login walls, CAPTCHAs, or private accounts.
+
+See [USER_GUIDE.md](USER_GUIDE.md#social-media-downloader-instagram-threads--facebook) and [SETTINGS.md](SETTINGS.md) for full details.
+
 ## What's New in v3.0.0 — Universal Downloader & Converter
 
 The new **Universal** section adds a general-purpose download and local format conversion workspace alongside Spotify and YouTube:

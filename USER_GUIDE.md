@@ -52,6 +52,32 @@ Paste a channel Releases URL (for example `https://www.youtube.com/@Timecop1983/
 3. **Finishes folder icon setup before starting audio downloads.**
 4. Preserves per-track metadata and enforces square 1:1 album covers (center-cropping 16:9 thumbnails only as a last resort).
 
+## Social Media Downloader (Instagram, Threads & Facebook)
+
+Open **Social Media** in the sidebar to resolve and download publicly accessible Instagram, Threads, and Facebook posts through the centralized download scheduler:
+
+1. Paste one URL, multiple URLs, or text/Markdown containing URLs (or click **Paste** to use native Windows clipboard access).
+2. Click **Resolve Previews**. All three platforms are attempted **anonymously first** — no Meta login, cookies, or developer API keys are required for public posts.
+3. Inspect the unified preview card (author, username, caption, date, content type, resolution method, and warnings). For carousels and albums, every image and video child appears as its own selectable tile with dimensions, duration, format, and available variants.
+4. Choose **Original** (default — zero re-encoding) or a valid converted format per item, or use **Apply settings to all selected** to apply one format to all compatible items.
+5. Select an output strategy:
+   - **Download separately:** Saves items under `{platform}/{author}/{date}_{post_id}/` (configurable in **Settings → Social Media**).
+   - **Package together (ZIP):** Places selected original or converted files into one ZIP archive.
+   - **Combine compatible media:** Builds a multi-page **PDF** from images, an image **contact sheet**, an **animated GIF** (2+ images), or concatenates **2+ videos** via FFmpeg (stream copy when codecs/dimensions match, or opt-in re-encoding when they differ).
+6. Click **Download Selected**. One failed item never stops the rest of the batch, and expired signed CDN URLs refresh automatically from the original permalink.
+
+### Login-Gated or Private Content
+
+- IMD shows **"This content requires a platform login."** only when genuine authentication evidence is returned (never for HTTP 429 rate limits, deleted posts, or parser failures).
+- Click **Open Instagram / Threads / Facebook** to sign in using your default browser, then return and click **Retry**.
+- Optional session cookie files imported under **Settings → Social Media** are encrypted locally with Windows DPAPI, masked in the UI, never logged, never sent to Intense Softwares, and can be removed immediately with **Clear Social Session Data**.
+
+### Platform Limitations
+
+- **Instagram:** Supports public posts, Reels, TV/videos, and carousels where exposed anonymously or via `yt-dlp`. Profile bulk scraping and Stories/Highlights are limited because `yt-dlp`'s profile extractor is unreliable and Stories typically require authorization.
+- **Threads:** Attempts standard anonymous public-page parsing and official tokenless Threads oEmbed preview metadata. If Threads does not expose downloadable original media URLs anonymously, IMD reports that honestly rather than impersonating crawlers or bypassing login walls.
+- **Facebook:** Supports public videos, Reels, `watch/?v=`, `fb.watch`, `/share/...`, photos, and multi-image albums where publicly accessible.
+
 ## Universal Downloader & Converter
 
 Open **Universal** in the sidebar for general-purpose file downloads and local format conversions. It uses two tabs (**Download** and **Convert**) above a shared **Universal Queue** with separate bounded concurrency controls for downloads and CPU-heavy conversions.

@@ -45,4 +45,11 @@ Intense Media Downloader incorporates the open-source libraries listed below. Or
 - **LibreOffice** — MPL-2.0 — https://www.libreoffice.org/
 - **7-Zip** — LGPL-2.1+ (with unRAR restriction) — https://www.7-zip.org/
 
+## Social Media API & Design References (No Third-Party Python Extractors Bundled)
+
+- **Meta Tokenless oEmbed APIs** (Instagram, Threads, Facebook oEmbed Post & Video — public preview metadata only, respecting the documented 1,000 requests/endpoint/hour limit) — https://developers.facebook.com/docs/graph-api/reference/oembed-post/ and https://developers.facebook.com/docs/graph-api/reference/oembed-video/
+- **Instaloader** (data model reference only for `Post` / `PostSidecarNode` carousel structures; MIT License — no Python dependency or code bundled) — https://instaloader.github.io/as-module.html
+- **gallery-dl** (evaluated as reference only; **NOT bundled or redistributed** due to GPL-2.0-only licensing) — https://github.com/mikf/gallery-dl
+- **Windows DPAPI (`CryptProtectData` / `CryptUnprotectData`)** — Microsoft Windows platform API accessed via `windows-sys` (`Win32_Security_Cryptography`).
+
 © 2026 Intense Softwares.

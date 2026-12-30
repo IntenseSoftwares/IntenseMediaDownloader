@@ -608,6 +608,24 @@ export interface AppSettings {
   pandoc_path: string;
   libreoffice_path: string;
   libvips_path: string;
+
+  social_public_resolution_enabled: boolean;
+  social_oembed_enabled: boolean;
+  social_preview_cache_enabled: boolean;
+  social_preview_cache_ttl_minutes: number;
+  social_min_request_interval_ms: number;
+  social_oembed_max_per_hour: number;
+  social_max_retries: number;
+  social_concurrency: number;
+  social_default_image_format: string;
+  social_default_image_quality: number;
+  social_default_video_format: string;
+  social_default_video_resolution: string;
+  social_folder_template: string;
+  social_save_metadata_sidecar: boolean;
+  social_auth_enabled: boolean;
+  active_social_cookie_profile_id: string | null;
+  social_output_dir: string;
 }
 
 export interface TagVerificationResult {
@@ -926,6 +944,234 @@ export interface UniversalJob {
   conversion_options_json: string | null;
   created_at: string;
   updated_at: string;
+}
+
+// ── Social Media Downloader (Instagram, Threads, Facebook) ──────────────────
+export type SocialPlatform = 'instagram' | 'threads' | 'facebook';
+
+export type SocialContentType =
+  | 'reel'
+  | 'video'
+  | 'image'
+  | 'carousel'
+  | 'album'
+  | 'text_post'
+  | 'profile'
+  | 'story'
+  | 'highlight'
+  | 'post';
+
+export type SocialErrorKind =
+  | 'none'
+  | 'login_required'
+  | 'private_content'
+  | 'authorized_follower_required'
+  | 'deleted_or_not_found'
+  | 'unsupported_content'
+  | 'network_error'
+  | 'rate_limited'
+  | 'geo_restricted'
+  | 'challenge_or_anti_bot'
+  | 'parser_failure'
+  | 'media_unavailable';
+
+export type SocialJobStatus =
+  | 'resolving'
+  | 'preview_ready'
+  | 'awaiting_authorization'
+  | 'pending'
+  | 'downloading'
+  | 'converting'
+  | 'verifying'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export type SocialOutputStrategy =
+  | 'separate'
+  | 'zip_package'
+  | 'combine_pdf'
+  | 'combine_contact_sheet'
+  | 'combine_video'
+  | 'combine_animated_gif';
+
+export interface SocialMediaVariant {
+  variant_id: string;
+  label: string;
+  url?: string | null;
+  format: string | null;
+  width: number | null;
+  height: number | null;
+  bitrate_kbps: number | null;
+  filesize_bytes: number | null;
+  has_audio: boolean | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+  is_ytdlp_format: boolean;
+  ytdlp_format_id: string | null;
+}
+
+export interface SocialMediaAsset {
+  index: number;
+  asset_id: string;
+  media_type: 'image' | 'video';
+  thumbnail_url: string | null;
+  media_url?: string | null;
+  width: number | null;
+  height: number | null;
+  duration_seconds: number | null;
+  resolution_label: string | null;
+  filesize_bytes: number | null;
+  original_format: string;
+  filename_hint: string;
+  variants: SocialMediaVariant[];
+  downloadable: boolean;
+  unavailable_reason: string | null;
+}
+
+export interface SocialPostPreview {
+  platform: SocialPlatform;
+  content_type: SocialContentType;
+  post_id: string;
+  original_url: string;
+  permalink: string;
+  author_name: string | null;
+  username: string | null;
+  profile_image_url: string | null;
+  caption: string | null;
+  published_at: string | null;
+  thumbnail_url: string | null;
+  reported_media_count: number | null;
+  assets: SocialMediaAsset[];
+  oembed_provider_url?: string | null;
+  oembed_available: boolean;
+  resolution_method: string;
+  used_authenticated_session: boolean;
+  status: SocialJobStatus;
+  error_kind: SocialErrorKind;
+  error_message: string | null;
+  warnings: string[];
+  media_downloadable: boolean;
+  from_cache: boolean;
+  resolved_at: string;
+}
+
+export interface SocialDetectedUrl {
+  raw_url: string;
+  normalized_url: string;
+  platform: SocialPlatform;
+  content_type: SocialContentType;
+  post_id: string;
+  username: string | null;
+  is_short_link: boolean;
+  is_profile_url: boolean;
+  unsupported_reason: string | null;
+}
+
+export interface SocialResolveBatchResult {
+  detected: SocialDetectedUrl[];
+  previews: SocialPostPreview[];
+  unsupported_urls: string[];
+}
+
+export interface SocialItemDownloadSpec {
+  post_permalink: string;
+  platform: SocialPlatform;
+  post_id: string;
+  author_name: string | null;
+  username: string | null;
+  caption: string | null;
+  published_at: string | null;
+  asset_index: number;
+  asset_id: string;
+  media_type: 'image' | 'video';
+  original_format: string;
+  filename_hint: string;
+  variant_id: string | null;
+  target_format: string;
+  conversion_options: ConversionOptions | null;
+  ephemeral_url: string | null;
+  is_ytdlp_source: boolean;
+  ytdlp_format_id: string | null;
+}
+
+export interface SocialBatchRequest {
+  items: SocialItemDownloadSpec[];
+  strategy: SocialOutputStrategy;
+  retain_individual_files: boolean;
+  destination_dir: string | null;
+  folder_template: string | null;
+  conflict_policy: ConflictPolicy | null;
+  save_metadata_sidecar: boolean | null;
+  package_name: string | null;
+  allow_reencode_combine: boolean;
+  use_authenticated_session: boolean;
+}
+
+export interface SocialDownloadJob {
+  job_id: string;
+  session_id: string;
+  batch_id: string | null;
+  platform: SocialPlatform;
+  post_id: string;
+  asset_id: string;
+  asset_index: number;
+  permalink: string;
+  author_label: string;
+  caption_snippet: string | null;
+  published_at: string | null;
+  media_type: string;
+  original_format: string;
+  target_format: string;
+  variant_id: string | null;
+  ytdlp_format_id: string | null;
+  is_ytdlp_source: boolean;
+  conversion_options_json: string | null;
+  destination_dir: string;
+  folder_template: string;
+  filename_hint: string;
+  conflict_policy: ConflictPolicy;
+  save_metadata_sidecar: boolean;
+  use_authenticated_session: boolean;
+  status: SocialJobStatus;
+  error_kind: SocialErrorKind;
+  error_message: string | null;
+  progress_percent: number;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  speed_text: string;
+  output_path: string | null;
+  tool_used: string | null;
+  mode_note: string | null;
+  warnings: string[];
+  retries_used: number;
+  refreshed_url_once: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SocialBatchRecord {
+  batch_id: string;
+  strategy: SocialOutputStrategy;
+  package_name: string;
+  destination_dir: string;
+  retain_individual_files: boolean;
+  allow_reencode_combine: boolean;
+  child_job_ids: string[];
+  status: SocialJobStatus;
+  combined_output_path: string | null;
+  error_message: string | null;
+  warnings: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SocialEnqueueResult {
+  batch: SocialBatchRecord | null;
+  jobs: SocialDownloadJob[];
+  skipped_duplicates: number;
+  warnings: string[];
 }
 
 export interface UniversalDownloadRequest {

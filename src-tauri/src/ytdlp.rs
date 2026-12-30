@@ -78,6 +78,8 @@ pub struct YtDlpProcessEngine {
     pub timeout_secs: u64,
     pub cookiefile: Option<PathBuf>,
     pub proxy_url: Option<String>,
+    /// Keeps DPAPI-decrypted temporary cookie files alive only for the duration of this engine.
+    pub ephemeral_cookie: Option<Arc<crate::cookies::EphemeralCookieFile>>,
 }
 
 impl YtDlpProcessEngine {
@@ -92,7 +94,19 @@ impl YtDlpProcessEngine {
             timeout_secs: timeout_secs.max(10),
             cookiefile,
             proxy_url: proxy_url.filter(|s| !s.trim().is_empty()),
+            ephemeral_cookie: None,
         }
+    }
+
+    pub fn with_ephemeral_cookie(
+        mut self,
+        eph: Option<crate::cookies::EphemeralCookieFile>,
+    ) -> Self {
+        if let Some(e) = eph {
+            self.cookiefile = Some(e.path().to_path_buf());
+            self.ephemeral_cookie = Some(Arc::new(e));
+        }
+        self
     }
 
     fn require_ytdlp(&self) -> Result<&PathBuf, String> {

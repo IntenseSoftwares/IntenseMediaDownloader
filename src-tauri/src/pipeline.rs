@@ -73,6 +73,7 @@ pub struct PipelineService {
     settings_snapshot: Arc<std::sync::RwLock<AppSettings>>,
     emitter: Arc<std::sync::RwLock<Option<EventEmitter>>>,
     session_multi_flags: Arc<std::sync::RwLock<HashMap<String, bool>>>,
+    social_runner: Arc<std::sync::RwLock<Option<Arc<dyn JobRunner>>>>,
 }
 
 impl PipelineService {
@@ -93,11 +94,18 @@ impl PipelineService {
             settings_snapshot: Arc::new(std::sync::RwLock::new(defaults)),
             emitter: Arc::new(std::sync::RwLock::new(None)),
             session_multi_flags: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            social_runner: Arc::new(std::sync::RwLock::new(None)),
         };
         svc.scheduler.attach_runner(Arc::new(PipelineJobRunner {
             service: svc.clone(),
         }));
         svc
+    }
+
+    pub fn attach_social_runner(&self, runner: Arc<dyn JobRunner>) {
+        if let Ok(mut g) = self.social_runner.write() {
+            *g = Some(runner);
+        }
     }
 
     pub fn sync_settings(&self, settings: &AppSettings) {
@@ -160,11 +168,12 @@ impl PipelineService {
 
     fn build_ytdlp(&self, settings: &AppSettings) -> YtDlpProcessEngine {
         let tools = self.deps.resolve_all_paths(settings);
-        let cf = self
+        let eph = self
             .cookies
-            .active_cookiefile(settings.active_cookie_profile_id.as_deref());
+            .materialize_ephemeral(settings.active_cookie_profile_id.as_deref());
         let proxy = (!settings.proxy_url.trim().is_empty()).then_some(settings.proxy_url.clone());
-        YtDlpProcessEngine::new(tools, settings.network_timeout_seconds, cf, proxy)
+        YtDlpProcessEngine::new(tools, settings.network_timeout_seconds, None, proxy)
+            .with_ephemeral_cookie(eph)
     }
 
     fn build_ffmpeg(&self, settings: &AppSettings) -> FFmpegTools {
@@ -3488,10 +3497,34 @@ struct PipelineJobRunner {
 #[async_trait]
 impl JobRunner for PipelineJobRunner {
     async fn execute(&self, job_id: String, control: watch::Receiver<ControlSignal>) {
+        if job_id.starts_with("sjob_") {
+            let runner = self
+                .service
+                .social_runner
+                .read()
+                .ok()
+                .and_then(|g| g.clone());
+            if let Some(sr) = runner {
+                sr.execute(job_id, control).await;
+            }
+            return;
+        }
         self.service.run_scheduled_job(job_id, control).await;
     }
 
     async fn on_panic(&self, job_id: String, error_message: String) {
+        if job_id.starts_with("sjob_") {
+            let runner = self
+                .service
+                .social_runner
+                .read()
+                .ok()
+                .and_then(|g| g.clone());
+            if let Some(sr) = runner {
+                sr.on_panic(job_id, error_message).await;
+            }
+            return;
+        }
         self.service.handle_job_panic(job_id, error_message);
     }
 }

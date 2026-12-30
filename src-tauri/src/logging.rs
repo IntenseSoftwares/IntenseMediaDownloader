@@ -12,18 +12,24 @@ use tokio::sync::broadcast;
 static SECRET_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
     vec![
         Regex::new(
-            r"(?i)(cookie|set-cookie|authorization|bearer|api[_-]?key|token)\s*[:=]\s*[^\s;&\r\n]+",
+            r"(?i)(cookie|set-cookie|authorization|bearer|api[_-]?key|token|access_token)\s*[:=]\s*[^\s;&\r\n]+",
         )
         .unwrap(),
-        Regex::new(r"(?i)(SAPISID|__Secure-1PSID|__Secure-3PSID|SSID|HSID|APISID|sp_dc)=[^\s;]+")
+        Regex::new(r"(?i)(SAPISID|__Secure-1PSID|__Secure-3PSID|SSID|HSID|APISID|sp_dc|sessionid|csrftoken|ds_user_id|ig_did|rur|c_user|xs|datr|fr|sb|wd)=[^\s;&\r\n]+")
+            .unwrap(),
+        Regex::new(r"(?i)([?&](?:oh|oe|sig|signature|_nc_ht|token|access_token)=)[^&\s\r\n]+")
             .unwrap(),
     ]
 });
 
 pub fn redact_secrets(text: &str) -> String {
     let mut out = text.to_string();
-    for re in SECRET_PATTERNS.iter() {
-        out = re.replace_all(&out, "$1=[REDACTED]").to_string();
+    for (idx, re) in SECRET_PATTERNS.iter().enumerate() {
+        if idx == 2 {
+            out = re.replace_all(&out, "$1[REDACTED]").to_string();
+        } else {
+            out = re.replace_all(&out, "$1=[REDACTED]").to_string();
+        }
     }
     out
 }

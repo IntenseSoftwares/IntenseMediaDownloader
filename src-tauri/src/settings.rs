@@ -138,6 +138,25 @@ pub struct AppSettings {
     pub pandoc_path: String,
     pub libreoffice_path: String,
     pub libvips_path: String,
+
+    // Social Media Downloader (Instagram, Threads, Facebook)
+    pub social_public_resolution_enabled: bool,
+    pub social_oembed_enabled: bool,
+    pub social_preview_cache_enabled: bool,
+    pub social_preview_cache_ttl_minutes: u64,
+    pub social_min_request_interval_ms: u64,
+    pub social_oembed_max_per_hour: u32,
+    pub social_max_retries: u32,
+    pub social_concurrency: usize,
+    pub social_default_image_format: String,
+    pub social_default_image_quality: u8,
+    pub social_default_video_format: String,
+    pub social_default_video_resolution: String,
+    pub social_folder_template: String,
+    pub social_save_metadata_sidecar: bool,
+    pub social_auth_enabled: bool,
+    pub active_social_cookie_profile_id: Option<String>,
+    pub social_output_dir: String,
 }
 
 impl Default for AppSettings {
@@ -249,6 +268,24 @@ impl Default for AppSettings {
             pandoc_path: String::new(),
             libreoffice_path: String::new(),
             libvips_path: String::new(),
+
+            social_public_resolution_enabled: true,
+            social_oembed_enabled: true,
+            social_preview_cache_enabled: true,
+            social_preview_cache_ttl_minutes: 60,
+            social_min_request_interval_ms: 1200,
+            social_oembed_max_per_hour: 900,
+            social_max_retries: 3,
+            social_concurrency: 2,
+            social_default_image_format: "original".to_string(),
+            social_default_image_quality: 90,
+            social_default_video_format: "original".to_string(),
+            social_default_video_resolution: "best".to_string(),
+            social_folder_template: "{platform}/{author}/{date}_{post_id}".to_string(),
+            social_save_metadata_sidecar: false,
+            social_auth_enabled: false,
+            active_social_cookie_profile_id: None,
+            social_output_dir: String::new(),
         }
     }
 }
@@ -259,6 +296,27 @@ impl AppSettings {
         self.playlist_concurrency = self.playlist_concurrency.clamp(1, 6);
         self.max_concurrent_conversions = self.max_concurrent_conversions.clamp(1, 4);
         self.universal_max_download_mb = self.universal_max_download_mb.min(102_400);
+        self.social_preview_cache_ttl_minutes = self.social_preview_cache_ttl_minutes.clamp(5, 1440);
+        self.social_min_request_interval_ms = self.social_min_request_interval_ms.clamp(300, 10_000);
+        self.social_oembed_max_per_hour = self.social_oembed_max_per_hour.clamp(10, 1000);
+        self.social_max_retries = self.social_max_retries.clamp(0, 6);
+        self.social_concurrency = self.social_concurrency.clamp(1, 4);
+        self.social_default_image_quality = self.social_default_image_quality.clamp(1, 100);
+        if self.social_folder_template.trim().is_empty() {
+            self.social_folder_template = "{platform}/{author}/{date}_{post_id}".to_string();
+        }
+        let sif = self.social_default_image_format.to_lowercase();
+        if !["original", "jpg", "png", "webp", "avif", "bmp", "tiff"].contains(&sif.as_str()) {
+            self.social_default_image_format = "original".to_string();
+        } else {
+            self.social_default_image_format = sif;
+        }
+        let svf = self.social_default_video_format.to_lowercase();
+        if !["original", "mp4", "mkv", "webm"].contains(&svf.as_str()) {
+            self.social_default_video_format = "original".to_string();
+        } else {
+            self.social_default_video_format = svf;
+        }
         self.max_retries = self.max_retries.clamp(0, 10);
         self.retry_backoff_seconds = self.retry_backoff_seconds.clamp(0.5, 30.0);
         self.network_timeout_seconds = self.network_timeout_seconds.clamp(5, 120);

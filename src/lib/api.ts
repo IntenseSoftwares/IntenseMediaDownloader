@@ -31,6 +31,12 @@ import type {
   ParsedInput,
   PreviewResult,
   SessionManifest,
+  SocialBatchRecord,
+  SocialBatchRequest,
+  SocialDetectedUrl,
+  SocialDownloadJob,
+  SocialEnqueueResult,
+  SocialResolveBatchResult,
   TagVerificationResult,
   TrackJob,
   TrackMetadata,
@@ -187,6 +193,31 @@ export const api = {
   universalRemoveBulk: (ids: string[]) => invoke<number>('universal_remove_bulk', { ids }),
   universalClearHistory: () => invoke<number>('universal_clear_history'),
 
+  // Social Media Downloader (Instagram, Threads, Facebook)
+  socialDetectUrls: (rawText: string) =>
+    invoke<[SocialDetectedUrl[], string[]]>('social_detect_urls', { rawText }),
+  socialResolveText: (
+    rawText: string,
+    forceRefresh = false,
+    allowAuthenticatedRetry = true,
+  ) =>
+    invoke<SocialResolveBatchResult>('social_resolve_text', {
+      rawText,
+      forceRefresh,
+      allowAuthenticatedRetry,
+    }),
+  socialEnqueueBatch: (request: SocialBatchRequest) =>
+    invoke<SocialEnqueueResult>('social_enqueue_batch', { request }),
+  socialListJobs: (limit = 300) => invoke<SocialDownloadJob[]>('social_list_jobs', { limit }),
+  socialListBatches: (limit = 100) =>
+    invoke<SocialBatchRecord[]>('social_list_batches', { limit }),
+  socialCancelJob: (jobId: string) => invoke<void>('social_cancel_job', { jobId }),
+  socialRetryJob: (jobId: string) => invoke<SocialDownloadJob>('social_retry_job', { jobId }),
+  socialRemoveJobs: (ids: string[]) => invoke<number>('social_remove_jobs', { ids }),
+  socialClearHistory: () => invoke<number>('social_clear_history'),
+  socialClearPreviewCache: () => invoke<number>('social_clear_preview_cache'),
+  socialClearSessions: () => invoke<number>('social_clear_sessions'),
+
   // Music Library
   listLibrary: () => invoke<LibraryEntry[]>('list_library'),
   scanLibrary: (dir?: string) => invoke<LibraryEntry[]>('scan_library', { dir: dir ?? null }),
@@ -266,4 +297,12 @@ export function onBulkImportUpdated(cb: (rec: BulkImportRecord) => void): Promis
 
 export function onUniversalJobUpdated(cb: (job: UniversalJob) => void): Promise<UnlistenFn> {
   return listen<UniversalJob>('universal-job-updated', (ev) => cb(ev.payload));
+}
+
+export function onSocialJobUpdated(cb: (job: SocialDownloadJob) => void): Promise<UnlistenFn> {
+  return listen<SocialDownloadJob>('social-job-updated', (ev) => cb(ev.payload));
+}
+
+export function onSocialBatchUpdated(cb: (batch: SocialBatchRecord) => void): Promise<UnlistenFn> {
+  return listen<SocialBatchRecord>('social-batch-updated', (ev) => cb(ev.payload));
 }

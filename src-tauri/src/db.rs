@@ -228,6 +228,50 @@ CREATE TABLE IF NOT EXISTS universal_jobs (
 CREATE INDEX IF NOT EXISTS idx_universal_jobs_status ON universal_jobs(status);
 "#;
 
+const SCHEMA_V7_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS social_preview_cache (
+    cache_key TEXT PRIMARY KEY,
+    platform TEXT NOT NULL,
+    post_id TEXT,
+    permalink TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    cached_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_social_preview_expires ON social_preview_cache(expires_at);
+
+CREATE TABLE IF NOT EXISTS social_jobs (
+    job_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    post_id TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    permalink TEXT NOT NULL,
+    status TEXT NOT NULL,
+    output_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    job_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_social_jobs_status ON social_jobs(status);
+CREATE INDEX IF NOT EXISTS idx_social_jobs_identity ON social_jobs(platform, post_id, asset_id);
+CREATE INDEX IF NOT EXISTS idx_social_jobs_session ON social_jobs(session_id);
+
+CREATE TABLE IF NOT EXISTS social_batches (
+    batch_id TEXT PRIMARY KEY,
+    strategy TEXT NOT NULL,
+    status TEXT NOT NULL,
+    combined_output_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    batch_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_social_batches_status ON social_batches(status);
+"#;
+
 #[derive(Debug, Clone, Default)]
 pub struct CachedReleaseInfo {
     pub latest_version: Option<String>,
@@ -385,6 +429,23 @@ impl Database {
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at, description) VALUES (6, ?1, ?2)",
                 params![utc_now_iso(), "Universal Downloader & Converter persistent job queue"],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        let has_v7: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 7)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !has_v7 {
+            conn.execute_batch(SCHEMA_V7_SQL)
+                .map_err(|e| format!("Schema v7 migration failed: {e}"))?;
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (7, ?1, ?2)",
+                params![utc_now_iso(), "Social Media Downloader preview cache, jobs, and batch outputs"],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -1728,6 +1789,275 @@ impl Database {
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(count)
+    }
+
+    // ── Social Media Downloader (Schema v7) ─────────────────────────────────
+    pub fn save_social_preview_cache(
+        &self,
+        cache_key: &str,
+        platform: &str,
+        post_id: Option<&str>,
+        permalink: &str,
+        payload_json: &str,
+        ttl_minutes: u64,
+    ) -> Result<(), String> {
+        let now = Utc::now();
+        let cached_at = now.format("%Y-%m-%dT%H:%M:%S+00:00").to_string();
+        let expires_at = (now + Duration::minutes(ttl_minutes.clamp(1, 1440) as i64))
+            .format("%Y-%m-%dT%H:%M:%S+00:00")
+            .to_string();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO social_preview_cache (cache_key, platform, post_id, permalink, payload_json, cached_at, expires_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(cache_key) DO UPDATE SET
+                 platform=excluded.platform,
+                 post_id=excluded.post_id,
+                 permalink=excluded.permalink,
+                 payload_json=excluded.payload_json,
+                 cached_at=excluded.cached_at,
+                 expires_at=excluded.expires_at",
+            params![cache_key, platform, post_id, permalink, payload_json, cached_at, expires_at],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_social_preview_cache(&self, cache_key: &str) -> Option<(String, String)> {
+        let now = utc_now_iso();
+        let conn = self.conn.lock().ok()?;
+        let row: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT payload_json, cached_at, expires_at FROM social_preview_cache WHERE cache_key = ?1",
+                params![cache_key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let (payload, cached_at, expires_at) = row?;
+        if expires_at <= now {
+            let _ = conn.execute(
+                "DELETE FROM social_preview_cache WHERE cache_key = ?1",
+                params![cache_key],
+            );
+            return None;
+        }
+        Some((payload, cached_at))
+    }
+
+    pub fn clear_social_preview_cache(&self) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM social_preview_cache", [])
+            .map_err(|e| e.to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_social_job_raw(
+        &self,
+        job_id: &str,
+        session_id: &str,
+        platform: &str,
+        post_id: &str,
+        asset_id: &str,
+        permalink: &str,
+        status: &str,
+        output_path: Option<&str>,
+        created_at: &str,
+        updated_at: &str,
+        job_json: &str,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO social_jobs (job_id, session_id, platform, post_id, asset_id, permalink, status, output_path, created_at, updated_at, job_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+             ON CONFLICT(job_id) DO UPDATE SET
+                 status=excluded.status,
+                 output_path=excluded.output_path,
+                 updated_at=excluded.updated_at,
+                 job_json=excluded.job_json",
+            params![
+                job_id,
+                session_id,
+                platform,
+                post_id,
+                asset_id,
+                permalink,
+                status,
+                output_path,
+                created_at,
+                updated_at,
+                job_json
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_social_job_json(&self, job_id: &str) -> Option<String> {
+        let conn = self.conn.lock().ok()?;
+        conn.query_row(
+            "SELECT job_json FROM social_jobs WHERE job_id = ?1",
+            params![job_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn list_social_job_jsons(&self, limit: usize) -> Vec<String> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT job_json FROM social_jobs ORDER BY created_at DESC LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0))
+            .ok()
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn find_social_job_by_identity(
+        &self,
+        platform: &str,
+        post_id: &str,
+        asset_id: &str,
+    ) -> Option<(String, String, Option<String>)> {
+        let conn = self.conn.lock().ok()?;
+        conn.query_row(
+            "SELECT job_id, status, output_path FROM social_jobs WHERE platform = ?1 AND post_id = ?2 AND asset_id = ?3 ORDER BY updated_at DESC LIMIT 1",
+            params![platform, post_id, asset_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn delete_social_jobs_bulk(&self, ids: &[String]) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let placeholders = std::iter::repeat("?")
+            .take(ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!("DELETE FROM social_jobs WHERE job_id IN ({placeholders})");
+        let refs: Vec<&dyn rusqlite::ToSql> = ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        conn.execute(&sql, refs.as_slice())
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn clear_social_jobs_by_status(&self, statuses: &[&str]) -> Result<usize, String> {
+        if statuses.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let placeholders = std::iter::repeat("?")
+            .take(statuses.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!("DELETE FROM social_jobs WHERE status IN ({placeholders})");
+        let refs: Vec<&dyn rusqlite::ToSql> =
+            statuses.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        conn.execute(&sql, refs.as_slice())
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn list_interrupted_social_job_jsons(&self) -> Vec<(String, String)> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT job_id, job_json FROM social_jobs WHERE status IN ('pending','resolving','downloading','converting','verifying')",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .ok()
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn save_social_batch_raw(
+        &self,
+        batch_id: &str,
+        strategy: &str,
+        status: &str,
+        combined_output_path: Option<&str>,
+        created_at: &str,
+        updated_at: &str,
+        batch_json: &str,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO social_batches (batch_id, strategy, status, combined_output_path, created_at, updated_at, batch_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(batch_id) DO UPDATE SET
+                 status=excluded.status,
+                 combined_output_path=excluded.combined_output_path,
+                 updated_at=excluded.updated_at,
+                 batch_json=excluded.batch_json",
+            params![
+                batch_id,
+                strategy,
+                status,
+                combined_output_path,
+                created_at,
+                updated_at,
+                batch_json
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_social_batch_json(&self, batch_id: &str) -> Option<String> {
+        let conn = self.conn.lock().ok()?;
+        conn.query_row(
+            "SELECT batch_json FROM social_batches WHERE batch_id = ?1",
+            params![batch_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn list_social_batch_jsons(&self, limit: usize) -> Vec<String> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT batch_json FROM social_batches ORDER BY created_at DESC LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0))
+            .ok()
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_social_batches_by_status(&self, statuses: &[&str]) -> Result<usize, String> {
+        if statuses.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let placeholders = std::iter::repeat("?")
+            .take(statuses.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!("DELETE FROM social_batches WHERE status IN ({placeholders})");
+        let refs: Vec<&dyn rusqlite::ToSql> =
+            statuses.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        conn.execute(&sql, refs.as_slice())
+            .map_err(|e| e.to_string())
     }
 
     // ── Approved Sources ────────────────────────────────────────────────────

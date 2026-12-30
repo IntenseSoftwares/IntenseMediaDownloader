@@ -52,6 +52,7 @@
     { id: 'metadata', label: 'Metadata & Artwork' },
     { id: 'youtube', label: 'YouTube & Cookies' },
     { id: 'spotify', label: 'Spotify' },
+    { id: 'social', label: 'Social Media' },
     { id: 'notifications', label: 'Notifications & Sounds' },
     { id: 'dependencies', label: 'Updates & Dependencies' },
     { id: 'appearance', label: 'Appearance' },
@@ -118,7 +119,7 @@
   });
 
   $effect(() => {
-    if (activeSection === 'youtube') {
+    if (activeSection === 'youtube' || activeSection === 'social') {
       api.listCookieProfiles().then((r) => (cookies = r)).catch(() => {});
     }
     if (activeSection === 'advanced') {
@@ -748,6 +749,135 @@
         </div>
       </div>
 
+    {:else if activeSection === 'social'}
+      <div class="panel">
+        <div class="notice notice-info" style="margin-bottom: 10px;">
+          Public Instagram, Threads &amp; Facebook posts are resolved anonymously first. No Meta login, cookies, API keys, or developer credentials are required for public content.
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Anonymous public page resolution</div>
+            <div class="desc">Fetch canonical public webpages and inspect Open Graph, Twitter Card, JSON-LD, and publicly exposed media metadata without logging in.</div>
+          </div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.social_public_resolution_enabled} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Official Meta tokenless oEmbed preview assistance</div>
+            <div class="desc">Uses Meta's tokenless oEmbed endpoints (June 2026) strictly for public preview metadata, respecting the 1,000 req/hr/endpoint limit.</div>
+          </div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.social_oembed_enabled} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Cache public preview metadata</div>
+            <div class="desc">Stores metadata only (never expiring signed CDN URLs or cookies) with TTL expiry.</div>
+          </div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.social_preview_cache_enabled} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Preview Cache TTL (minutes)</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="5" max="1440" bind:value={draft.social_preview_cache_ttl_minutes} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Minimum Request Interval per Host (ms)</div><div class="desc">Prevents aggressive bursts against Meta hosts.</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="300" max="10000" step="100" bind:value={draft.social_min_request_interval_ms} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">oEmbed Rate Limit per Endpoint (req/hr)</div><div class="desc">Capped at Meta's documented 1,000/hr tokenless limit.</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="10" max="1000" bind:value={draft.social_oembed_max_per_hour} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Retry Limit (transient errors)</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="0" max="6" bind:value={draft.social_max_retries} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Per-Host Social Concurrency</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="1" max="4" bind:value={draft.social_concurrency} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Default Image Format</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.social_default_image_format}>
+              <option value="original">Original (no re-encode)</option>
+              <option value="jpg">JPG</option>
+              <option value="png">PNG</option>
+              <option value="webp">WebP</option>
+              <option value="tiff">TIFF</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Default Image Quality (1–100)</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="1" max="100" bind:value={draft.social_default_image_quality} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Default Video Container</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.social_default_video_format}>
+              <option value="original">Original (no re-encode)</option>
+              <option value="mp4">MP4</option>
+              <option value="mkv">MKV</option>
+              <option value="webm">WebM</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Folder Structure Template</div>
+            <div class="desc">Tokens: <code>&#123;platform&#125;</code>, <code>&#123;author&#125;</code>, <code>&#123;date&#125;</code>, <code>&#123;post_id&#125;</code></div>
+          </div>
+          <div class="setting-ctrl"><input class="input mono" bind:value={draft.social_folder_template} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Save clean metadata JSON sidecar</div><div class="desc">Stores caption, author, permalink &amp; date — never tokens or signed CDN URLs.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.social_save_metadata_sidecar} /></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="section-head">
+          <div>
+            <h3 class="section-title">Optional Authenticated Session (Private / Login-Gated Content Only)</h3>
+            <p class="muted" style="margin: 2px 0 0;">
+              Disabled by default. Stored locally encrypted with Windows DPAPI. Passwords are never collected and cookies are never uploaded.
+            </p>
+          </div>
+          <div class="row" style="gap: 6px;">
+            <button class="btn btn-sm" onclick={importCookie}>Import Session File</button>
+            <button class="btn btn-sm" onclick={async () => { const n = await api.socialClearPreviewCache(); setNote(`Cleared ${n} cached preview(s).`, 'ok'); }}>Clear Preview Cache</button>
+            <button class="btn btn-danger btn-sm" onclick={async () => {
+              const n = await api.socialClearSessions();
+              draft.social_auth_enabled = false;
+              draft.active_social_cookie_profile_id = null;
+              cookies = await api.listCookieProfiles();
+              setNote(`Cleared ${n} social session cookie(s); authentication disabled.`, 'ok');
+            }}>Clear Social Session Data</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Enable optional authenticated fallback</div>
+            <div class="desc">Used ONLY after anonymous public resolution genuinely hits a login wall or private content error.</div>
+          </div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.social_auth_enabled} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Active Social Cookie Profile</div>
+            <div class="desc">Values remain masked and encrypted at rest on Windows (DPAPI).</div>
+          </div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.active_social_cookie_profile_id}>
+              <option value={null}>None (anonymous public only)</option>
+              {#each cookies as ck (ck.profile_id)}
+                <option value={ck.profile_id}>{ck.label} ({ck.cookie_count} cookies · {ck.status})</option>
+              {/each}
+            </select>
+          </div>
+        </div>
+      </div>
+
     {:else if activeSection === 'notifications'}
       <div class="panel">
         <div class="section-head">
@@ -1168,7 +1298,7 @@
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '3.0.0'} · Published by {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '4.0.0'} · Published by {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>
