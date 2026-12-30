@@ -270,14 +270,19 @@ export interface CatalogueValidationDiagnostics {
   original_source_title: string;
   normalized_source_title: string;
   parsed_artist: string;
+  known_source_artists?: string[];
   parsed_title: string;
   candidate_title: string;
   candidate_artist: string;
+  inferred_title_prefix?: string | null;
+  inferred_prefix_evidence?: string | null;
   target_duration_seconds: number | null;
   candidate_duration_seconds: number | null;
   duration_diff_seconds: number | null;
   normalized_target_base_title: string;
   normalized_candidate_base_title: string;
+  title_validation_passed?: boolean;
+  title_validation_detail?: string;
   artist_validation_passed: boolean;
   artist_validation_detail: string;
   qualifier_validation_passed: boolean;
@@ -290,6 +295,7 @@ export interface CatalogueValidationDiagnostics {
   source_provenance: string;
   collection_suffix_stripped: boolean;
   validation_passed: boolean;
+  final_decision?: string;
   rejection_reason: string | null;
 }
 

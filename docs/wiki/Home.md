@@ -1,6 +1,6 @@
 # Intense Media Downloader Wiki
 
-Welcome to the official documentation for **Intense Media Downloader (v4.3.2)**, a free, open-source Windows desktop media downloader and universal local format converter (no ads, no telemetry) built by **Parijat Das / Intense Softwares** using Rust, Tauri v2, and Svelte 5.
+Welcome to the official documentation for **Intense Media Downloader (v4.3.3)**, a free, open-source Windows desktop media downloader and universal local format converter (no ads, no telemetry) built by **Parijat Das / Intense Softwares** using Rust, Tauri v2, and Svelte 5.
 
 - **Repository:** https://github.com/IntenseSoftwares/IntenseMediaDownloader
 - **Website:** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/

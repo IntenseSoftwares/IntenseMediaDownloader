@@ -13,8 +13,9 @@ use intense_media_downloader_lib::models::{
 };
 use intense_media_downloader_lib::ytm_aeri_resolver::{
     apply_album_song_swaps, apply_resolved_song_to_job, clean_video_title_markers,
-    duration_compatible, evaluate_same_song, parse_album_queue_songs, prepare_aeri_source,
-    qualifiers_agree, resolve_song_with_aeri, same_artist, select_from_songs_results,
+    duration_compatible, evaluate_same_song, merge_artist_credits, parse_album_queue_songs,
+    prepare_aeri_source, qualifiers_agree, resolve_song_with_aeri, same_artist,
+    select_from_songs_results, source_artist_credits, strip_matching_artist_prefix,
     titles_match_ignoring_guests,
 };
 use intense_media_downloader_lib::ytm_scraper::{
@@ -28,6 +29,8 @@ use tokio::sync::Mutex;
 
 const OVERWERK_SEARCH_FIXTURE: &str = include_str!("fixtures/overwerk_songs_search.json");
 const OVERWERK_NEXT_FIXTURE: &str = include_str!("fixtures/overwerk_next_atv.json");
+const URUBU_SEARCH_FIXTURE: &str = include_str!("fixtures/urubu_heritage_songs_search.json");
+const URUBU_NEXT_FIXTURE: &str = include_str!("fixtures/urubu_heritage_next_omv.json");
 
 fn make_song(
     id: &str,
@@ -692,6 +695,563 @@ fn android_vr_album_queue_swaps_only_matching_aligned_video_rows() {
     // Negative 3: non-"Album" queue title (e.g. artist Top Songs) rejected by parser.
     let top_songs = vr_album_payload("Top Songs", &[("songReal001", "Track", "3:00")]);
     assert!(parse_album_queue_songs(&top_songs).is_none());
+}
+
+#[tokio::test]
+async fn overwerk_urubu_heritage_remix_artist_prefix() {
+    // Verify real sanitized OMV `next` fixture parses linked user channel credit cleanly.
+    let next_val: Value = serde_json::from_str(URUBU_NEXT_FIXTURE).unwrap();
+    let next_info = parse_ytm_next_track_info(&next_val, "ajizugb6Yco").unwrap();
+    assert_eq!(next_info.music_video_type, "MUSIC_VIDEO_TYPE_OMV");
+    assert_eq!(next_info.title, "URUBU - Heritage (OVERWERK Remix)");
+    assert_eq!(next_info.duration_seconds, Some(270.0));
+    assert_eq!(next_info.artist_credits[0].name, "OVERWERK");
+    assert_eq!(
+        next_info.artist_credits[0].id.as_deref(),
+        Some("UCJPp8C9j1vIUWA4dSksfZ0g")
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 16384];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                continue;
+            }
+            let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+            let first = raw.lines().next().unwrap_or("").to_string();
+            let (status, headers, body) = if first.starts_with("GET / ") {
+                let html = format!(
+                    "{}\"INNERTUBE_CONTEXT_GL\":\"IN\",\"INNERTUBE_CLIENT_VERSION\":\"1.20261213.16.00\",\"VISITOR_DATA\":\"VIS_FIXTURE\"",
+                    "a".repeat(120)
+                );
+                ("200 OK", "Content-Type: text/html\r\n", html)
+            } else if first.starts_with("POST /youtubei/v1/search") {
+                (
+                    "200 OK",
+                    "Content-Type: application/json\r\n",
+                    URUBU_SEARCH_FIXTURE.to_string(),
+                )
+            } else {
+                ("404 Not Found", "Content-Type: text/plain\r\n", "not found".to_string())
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let scraper = YouTubeMusicScraper::with_origin_and_cache(
+        8,
+        format!("http://{addr}"),
+        dir.path().join("ytm_client.json"),
+    );
+
+    let mut source_ids = HashMap::new();
+    source_ids.insert("youtube".to_string(), "ajizugb6Yco".to_string());
+    let source = TrackMetadata {
+        title: "URUBU - Heritage (OVERWERK Remix)".to_string(),
+        primary_artist: "OVERWERK".to_string(),
+        artists: vec!["OVERWERK".to_string()],
+        artist_credits: vec![ArtistCredit {
+            name: "OVERWERK".to_string(),
+            id: Some("UCJPp8C9j1vIUWA4dSksfZ0g".to_string()),
+        }],
+        album: Some("Heritage (OVERWERK Remix)".to_string()),
+        duration_seconds: Some(270.0), // 4:30
+        collection_position: Some(1),
+        total_tracks: Some(2),
+        source_ids,
+        source_url: Some("https://music.youtube.com/watch?v=ajizugb6Yco".to_string()),
+        media_mode: DownloadMode::Audio,
+        channel_name: Some("OVERWERK".to_string()),
+        video_type: Some("MUSIC_VIDEO_TYPE_OMV".to_string()),
+        ..Default::default()
+    };
+
+    let prepared = prepare_aeri_source(&source).expect("prepare_aeri_source succeeds");
+    assert_eq!(prepared.cleaned_title, "URUBU - Heritage (OVERWERK Remix)");
+    assert_eq!(prepared.query, "URUBU - Heritage (OVERWERK Remix) OVERWERK");
+
+    let outcome = resolve_song_with_aeri(&scraper, &source, false).await;
+    assert_eq!(outcome.selected_rank, Some(0));
+    let selected = outcome.selected.as_ref().expect("real ATV candidate selected");
+    assert_eq!(selected.url, "https://music.youtube.com/watch?v=exNCrG3T7Y0");
+    assert_eq!(selected.title, "Heritage (OVERWERK Remix)");
+    assert_eq!(selected.media_class, MusicMediaClass::OfficialArtTrack);
+    assert_eq!(selected.source_provenance, "ytm_songs_filter");
+    assert_eq!(selected.duration_seconds, Some(269.0));
+    assert_eq!(selected.artists, vec!["OVERWERK", "URUBU"]);
+    assert_eq!(selected.catalogue_validation_passed, Some(true));
+
+    let diag = selected.validation_diagnostics.as_ref().expect("diagnostics");
+    assert_eq!(diag.original_source_title, "URUBU - Heritage (OVERWERK Remix)");
+    assert_eq!(diag.known_source_artists, vec!["OVERWERK"]);
+    assert_eq!(diag.candidate_artist, "OVERWERK, URUBU");
+    assert_eq!(diag.inferred_title_prefix.as_deref(), Some("URUBU"));
+    assert!(
+        diag.inferred_prefix_evidence
+            .as_deref()
+            .is_some_and(|e| e.contains("UC1tiu6hfIX2TxEutrktU57w")),
+        "expected linked URUBU artist ID evidence, got {:?}",
+        diag.inferred_prefix_evidence
+    );
+    assert_eq!(diag.normalized_source_title, "Heritage (OVERWERK Remix)");
+    assert_eq!(diag.candidate_title, "Heritage (OVERWERK Remix)");
+    assert_eq!(diag.normalized_target_base_title, "heritage");
+    assert_eq!(diag.normalized_candidate_base_title, "heritage");
+    assert!(diag.title_validation_passed);
+    assert!(diag.artist_validation_passed);
+    assert!(diag.variant_validation_passed);
+    assert!(diag.qualifier_validation_passed);
+    assert!(diag.duration_validation_passed);
+    assert_eq!(diag.duration_validation_detail, "PASSED (270s vs 269s)");
+    assert_eq!(diag.final_decision, "AUTO-APPROVED");
+
+    // Verify structured log output includes all required diagnostic details.
+    let rank1_log = outcome
+        .logs
+        .iter()
+        .find(|l| l.summary.starts_with("[#1/"))
+        .expect("rank 1 log entry");
+    for expected in [
+        "Original source title: URUBU - Heritage (OVERWERK Remix)",
+        "Known source artists: OVERWERK",
+        "Candidate artists: OVERWERK, URUBU",
+        "Candidate-confirmed title prefix: URUBU",
+        "Normalized source title: Heritage (OVERWERK Remix)",
+        "Base title: heritage",
+        "Title validation: PASSED",
+        "Artist validation: PASSED",
+        "Recording variant validation: PASSED",
+        "Qualifier validation: PASSED",
+        "Duration validation: PASSED (270s vs 269s)",
+        "Source classification: Official Art Track",
+        "Songs provenance: ytm_songs_filter",
+        "Final decision: AUTO-APPROVED",
+    ] {
+        assert!(
+            rank1_log.detail.contains(expected),
+            "Missing '{expected}' in log detail: {}",
+            rank1_log.detail
+        );
+    }
+
+    // Apply to TrackJob and verify AutoApproved + Ready + original metadata retained + official art.
+    let mut job = TrackJob::new("ses_urubu".to_string(), source);
+    job.stages.metadata = StageStatus::Done;
+    let ready = apply_resolved_song_to_job(
+        &mut job,
+        &outcome,
+        Some("ajizugb6Yco"),
+        "MUSIC_VIDEO_TYPE_OMV",
+        None,
+        "https://music.youtube.com/watch?v=ajizugb6Yco",
+        false,
+    );
+    assert!(ready);
+    assert_eq!(job.overall_status(), "ready");
+    assert_eq!(job.match_decision, MatchDecision::AutoApproved);
+    assert_eq!(
+        job.track.source_ids.get("youtube").map(String::as_str),
+        Some("exNCrG3T7Y0")
+    );
+    assert_eq!(job.track.title, "Heritage (OVERWERK Remix)");
+    assert_eq!(job.track.artists, vec!["OVERWERK", "URUBU"]);
+    assert_eq!(
+        job.track.artist_credits[0].id.as_deref(),
+        Some("UCepkpteUZ89TtInb_U5nhUQ")
+    );
+    assert_eq!(
+        job.track.artist_credits[1].id.as_deref(),
+        Some("UC1tiu6hfIX2TxEutrktU57w")
+    );
+    assert_eq!(
+        job.track
+            .original_metadata
+            .get("source_title")
+            .and_then(|v| v.as_str()),
+        Some("URUBU - Heritage (OVERWERK Remix)")
+    );
+    assert_eq!(
+        job.track
+            .original_metadata
+            .get("original_video_id")
+            .and_then(|v| v.as_str()),
+        Some("ajizugb6Yco")
+    );
+    assert_eq!(
+        job.track.channel_name.as_deref(),
+        Some("OVERWERK")
+    );
+    let art_url = job
+        .selected_candidate
+        .as_ref()
+        .and_then(|c| c.thumbnail_url.as_deref())
+        .expect("official square artwork URL");
+    assert_eq!(
+        classify_audio_artwork_url(art_url, true),
+        ArtworkSourceKind::OfficialArtTrackArt
+    );
+
+    server.abort();
+}
+
+#[test]
+fn candidate_confirmed_prefix_negative_guards() {
+    let source = make_source(
+        "URUBU - Heritage (OVERWERK Remix)",
+        &[("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ"))],
+        Some(270.0),
+    );
+    let prep = prepare_aeri_source(&source).unwrap();
+
+    // 1. Prefix not present among candidate artist credits.
+    let missing_prefix_artist = make_song(
+        "exNCrG3T7Y0",
+        "Heritage (OVERWERK Remix)",
+        &[("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ"))],
+        Some(269.0),
+    );
+    assert!(!evaluate_same_song(&prep, &missing_prefix_artist, false).passed);
+
+    // 2. Wrong channel artist.
+    let wrong_channel_src = make_source(
+        "URUBU - Heritage (OVERWERK Remix)",
+        &[("Wrong Channel", None)],
+        Some(270.0),
+    );
+    let wrong_channel_prep = prepare_aeri_source(&wrong_channel_src).unwrap();
+    let real_cand = make_song(
+        "exNCrG3T7Y0",
+        "Heritage (OVERWERK Remix)",
+        &[
+            ("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ")),
+            ("URUBU", Some("UC1tiu6hfIX2TxEutrktU57w")),
+        ],
+        Some(269.0),
+    );
+    assert!(!evaluate_same_song(&wrong_channel_prep, &real_cand, false).passed);
+
+    // 3. Candidate does not contain the known source artist.
+    let missing_source_artist = make_song(
+        "exNCrG3T7Y0",
+        "Heritage (OVERWERK Remix)",
+        &[("URUBU", Some("UC1tiu6hfIX2TxEutrktU57w"))],
+        Some(269.0),
+    );
+    assert!(!evaluate_same_song(&prep, &missing_source_artist, false).passed);
+
+    // 4. Candidate title does not match the remainder.
+    let diff_title = make_song(
+        "exNCrG3T7Y0",
+        "Completely Different (OVERWERK Remix)",
+        &[
+            ("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ")),
+            ("URUBU", Some("UC1tiu6hfIX2TxEutrktU57w")),
+        ],
+        Some(269.0),
+    );
+    assert!(!evaluate_same_song(&prep, &diff_title, false).passed);
+
+    // 5. Wrong remix or version.
+    let wrong_remix = make_song(
+        "exNCrG3T7Y0",
+        "Heritage (Other Artist Remix)",
+        &[
+            ("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ")),
+            ("URUBU", Some("UC1tiu6hfIX2TxEutrktU57w")),
+        ],
+        Some(269.0),
+    );
+    assert!(!evaluate_same_song(&prep, &wrong_remix, false).passed);
+
+    let orig_no_remix = make_song(
+        "FXjp1zY1vTQ",
+        "Heritage",
+        &[
+            ("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ")),
+            ("URUBU", Some("UC1tiu6hfIX2TxEutrktU57w")),
+        ],
+        Some(269.0),
+    );
+    assert!(!evaluate_same_song(&prep, &orig_no_remix, false).passed);
+
+    // 6. Wrong duration.
+    let wrong_dur = make_song(
+        "exNCrG3T7Y0",
+        "Heritage (OVERWERK Remix)",
+        &[
+            ("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ")),
+            ("URUBU", Some("UC1tiu6hfIX2TxEutrktU57w")),
+        ],
+        Some(161.0),
+    );
+    assert!(!evaluate_same_song(&prep, &wrong_dur, false).passed);
+
+    // 7. UGC source.
+    let mut ugc = real_cand.clone();
+    ugc.music_video_type = Some("MUSIC_VIDEO_TYPE_UGC".to_string());
+    ugc.media_class = MusicMediaClass::UserGeneratedVideo;
+    assert!(!evaluate_same_song(&prep, &ugc, false).passed);
+
+    // 8. Official music video instead of song.
+    let mut omv = real_cand.clone();
+    omv.music_video_type = Some("MUSIC_VIDEO_TYPE_OMV".to_string());
+    omv.media_class = MusicMediaClass::OfficialMusicVideo;
+    assert!(!evaluate_same_song(&prep, &omv, false).passed);
+
+    // 9. Unknown, unverified source.
+    let mut unknown = real_cand.clone();
+    unknown.music_video_type = None;
+    unknown.media_class = MusicMediaClass::Unknown;
+    unknown.source_provenance = "ytm_unfiltered_search".to_string();
+    assert!(!evaluate_same_song(&prep, &unknown, false).passed);
+
+    // 10. Prefix that is genuinely part of the song title (not an artist credit on candidate).
+    let genuine_title_src = make_source("Part One - Finale", &[("OVERWERK", None)], Some(240.0));
+    let genuine_prep = prepare_aeri_source(&genuine_title_src).unwrap();
+    let only_remainder = make_song("finSong0001", "Finale", &[("OVERWERK", None)], Some(240.0));
+    assert!(!evaluate_same_song(&genuine_prep, &only_remainder, false).passed);
+
+    // 11. Source primary artist appearing only as featured guest on candidate with prefix.
+    let guest_cand = make_song(
+        "guestSong01",
+        "Heritage (feat. OVERWERK)",
+        &[("URUBU", None), ("OVERWERK", None)],
+        Some(270.0),
+    );
+    let guest_src = make_source("URUBU - Heritage", &[("OVERWERK", None)], Some(270.0));
+    let guest_prep = prepare_aeri_source(&guest_src).unwrap();
+    assert!(!evaluate_same_song(&guest_prep, &guest_cand, false).passed);
+}
+
+#[test]
+fn parses_unlinked_coartists_and_merges_source_credits() {
+    // 1. Unlinked co-artist in `next` longBylineText (matches OxwtNq1YsPI: OVERWERK & Pilotpriest).
+    let next_unlinked = json!({
+        "contents": {
+            "singleColumnMusicWatchNextResultsRenderer": {
+                "tabbedRenderer": {
+                    "watchNextTabbedResultsRenderer": {
+                        "tabs": [{
+                            "tabRenderer": {
+                                "content": {
+                                    "musicQueueRenderer": {
+                                        "content": {
+                                            "playlistPanelRenderer": {
+                                                "contents": [{
+                                                    "playlistPanelVideoRenderer": {
+                                                        "videoId": "OxwtNq1YsPI",
+                                                        "title": { "runs": [{ "text": "Parallel" }] },
+                                                        "longBylineText": { "runs": [
+                                                            {
+                                                                "text": "OVERWERK",
+                                                                "navigationEndpoint": {
+                                                                    "browseEndpoint": {
+                                                                        "browseId": "UCepkpteUZ89TtInb_U5nhUQ",
+                                                                        "browseEndpointContextSupportedConfigs": {
+                                                                            "browseEndpointContextMusicConfig": {
+                                                                                "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            },
+                                                            { "text": " & " },
+                                                            { "text": "Pilotpriest" },
+                                                            { "text": " • " },
+                                                            { "text": "213K views" },
+                                                            { "text": " • " },
+                                                            { "text": "4.2K likes" }
+                                                        ]},
+                                                        "lengthText": { "runs": [{ "text": "4:00" }] },
+                                                        "navigationEndpoint": {
+                                                            "watchEndpoint": {
+                                                                "watchEndpointMusicSupportedConfigs": {
+                                                                    "watchEndpointMusicConfig": {
+                                                                        "musicVideoType": "MUSIC_VIDEO_TYPE_OMV"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }]
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }]
+                    }
+                }
+            }
+        }
+    });
+    let info = parse_ytm_next_track_info(&next_unlinked, "OxwtNq1YsPI").unwrap();
+    assert_eq!(info.music_video_type, "MUSIC_VIDEO_TYPE_OMV");
+    assert_eq!(
+        info.artist_credits,
+        vec![
+            ArtistCredit {
+                name: "OVERWERK".to_string(),
+                id: Some("UCepkpteUZ89TtInb_U5nhUQ".to_string()),
+            },
+            ArtistCredit {
+                name: "Pilotpriest".to_string(),
+                id: None,
+            },
+        ]
+    );
+
+    // 2. `source_artist_credits` merges compatible credits instead of returning early.
+    let src = TrackMetadata {
+        title: "OVERWERK, Pilotpriest - Parallel (Official Video)".to_string(),
+        primary_artist: "OVERWERK".to_string(),
+        artists: vec!["OVERWERK".to_string(), "Pilotpriest".to_string()],
+        artist_credits: vec![ArtistCredit {
+            name: "OVERWERK".to_string(),
+            id: Some("UCepkpteUZ89TtInb_U5nhUQ".to_string()),
+        }],
+        channel_name: Some("OVERWERK".to_string()),
+        ..Default::default()
+    };
+    let merged = source_artist_credits(&src);
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[0].id.as_deref(), Some("UCepkpteUZ89TtInb_U5nhUQ"));
+    assert_eq!(merged[1].name, "Pilotpriest");
+    assert_eq!(
+        strip_matching_artist_prefix("OVERWERK, Pilotpriest - Parallel", &merged),
+        "Parallel"
+    );
+    // Must not strip when one artist in compound prefix is unknown.
+    assert_eq!(
+        strip_matching_artist_prefix("OVERWERK, Stranger - Parallel", &merged),
+        "OVERWERK, Stranger - Parallel"
+    );
+    // Merge helper upgrades None -> Some(id) and never downgrades Some(id) -> None.
+    let upgraded = merge_artist_credits(
+        &[ArtistCredit {
+            name: "URUBU".to_string(),
+            id: None,
+        }],
+        &[ArtistCredit {
+            name: "URUBU".to_string(),
+            id: Some("UC1tiu6hfIX2TxEutrktU57w".to_string()),
+        }],
+    );
+    assert_eq!(upgraded[0].id.as_deref(), Some("UC1tiu6hfIX2TxEutrktU57w"));
+}
+
+#[test]
+fn real_overwerk_batch_patterns_compound_feat_and_track_numbers() {
+    // Compound multi-artist prefixes (Parallel, US, Ascend).
+    for (title, src_artists, cand_id, cand_title, cand_artists, sd, cd) in [
+        (
+            "OVERWERK, Pilotpriest - Parallel (Official Video)",
+            vec![("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ")), ("Pilotpriest", None)],
+            "cGPGBLNuhbQ",
+            "Parallel",
+            vec![("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ")), ("Pilotpriest", None)],
+            240.0,
+            241.0,
+        ),
+        (
+            "OVERWERK, Ego Son - US",
+            vec![("Ego Son", Some("UCeny99ncjLFTW-cfFn55YPg")), ("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ"))],
+            "k4PRirPmuCc",
+            "US",
+            vec![("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ")), ("Ego Son", None)],
+            255.0,
+            255.0,
+        ),
+        (
+            "OVERWERK, CODEUNIT - Ascend",
+            vec![("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ")), ("CODEUNIT", None)],
+            "qOsB85D_BkI",
+            "Ascend",
+            vec![("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ")), ("CODEUNIT", None)],
+            243.0,
+            243.0,
+        ),
+    ] {
+        let src = make_source(title, &src_artists, Some(sd));
+        let prep = prepare_aeri_source(&src).unwrap();
+        let cand = make_song(cand_id, cand_title, &cand_artists, Some(cd));
+        assert!(evaluate_same_song(&prep, &cand, false).passed, "expected match for {title}");
+    }
+
+    // Corroborated unbracketed `ft. <guest>` (Control, 2 Die 4, 2 Die 4 [Stripped], Feedback, Extended Mix).
+    for (title, cand_id, cand_title, sd, cd) in [
+        ("OVERWERK - Control ft. Nick Nikon", "zWGGGXjA7HI", "Control (feat. Nick Nikon)", 302.0, 302.0),
+        ("OVERWERK - 2 Die 4 ft. Black Atlass (Music Video)", "AG6u8RXfIig", "2 Die 4 (feat. Black Atlass)", 294.0, 291.0),
+        ("OVERWERK - 2 Die 4 ft. Black Atlass [Stripped]", "mklQo7gKFVI", "2 Die 4 (Stripped) (feat. Black Atlass)", 291.0, 291.0),
+        ("OVERWERK - Feedback ft. Jordan Macdonald", "NgKK-V9bk7w", "Feedback (feat. Jordan Macdonald)", 181.0, 176.0),
+        ("OVERWERK - Feedback ft. Jordan Macdonald (Extended Mix)", "HI0BxuJzywE", "Feedback (Extended Mix) (feat. Jordan Macdonald)", 356.0, 351.0),
+    ] {
+        let src = make_source(title, &[("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ"))], Some(sd));
+        let prep = prepare_aeri_source(&src).unwrap();
+        let cand = make_song(cand_id, cand_title, &[("OVERWERK", Some("UCepkpteUZ89TtInb_U5nhUQ"))], Some(cd));
+        assert!(evaluate_same_song(&prep, &cand, false).passed, "expected match for {title}");
+    }
+
+    // Uncorroborated `ft. FakeGuest` must NOT strip.
+    let uncorrob_src = make_source("OVERWERK - Control ft. FakeGuest", &[("OVERWERK", None)], Some(302.0));
+    let uncorrob_prep = prepare_aeri_source(&uncorrob_src).unwrap();
+    let ctrl_cand = make_song("zWGGGXjA7HI", "Control (feat. Nick Nikon)", &[("OVERWERK", None)], Some(302.0));
+    assert!(!evaluate_same_song(&uncorrob_prep, &ctrl_cand, false).passed);
+
+    // Position-corroborated leading track-number prefix (`01 - ` .. `06 - `).
+    let mut nth_src = make_source("OVERWERK - 01 - The Nth º", &[("OVERWERK", None)], Some(293.0));
+    nth_src.collection_position = Some(1);
+    nth_src.track_number = Some(1);
+    let nth_prep = prepare_aeri_source(&nth_src).unwrap();
+    let nth_cand = make_song("pYdHxnj5ZDs", "The Nth º", &[("OVERWERK", None)], Some(293.0));
+    assert!(evaluate_same_song(&nth_prep, &nth_cand, false).passed);
+
+    // Combined track-number prefix + corroborated unbracketed `ft.` (Paradigm).
+    let mut para_src = make_source("OVERWERK - 05 - Paradigm ft. Nick Nikon", &[("OVERWERK", None)], Some(229.0));
+    para_src.collection_position = Some(5);
+    para_src.track_number = Some(5);
+    let para_prep = prepare_aeri_source(&para_src).unwrap();
+    let para_cand = make_song(
+        "Z6K_iFMetx0",
+        "Paradigm ft. Nick Nikon (feat. Nick Nikon)",
+        &[("OVERWERK", None)],
+        Some(229.0),
+    );
+    assert!(evaluate_same_song(&para_prep, &para_cand, false).passed);
+
+    // Wrong position must NOT strip `01 - `.
+    let mut wrong_pos_src = nth_src.clone();
+    wrong_pos_src.collection_position = Some(4);
+    wrong_pos_src.track_number = Some(4);
+    assert!(!evaluate_same_song(&prepare_aeri_source(&wrong_pos_src).unwrap(), &nth_cand, false).passed);
+
+    // Variant & qualifier protection must stay strict on genuine review items.
+    for (title, cand_id, cand_title, dur) in [
+        ("OVERWERK - Move Your Body (Sia Cover) ft. MARS", "fN5y4imt2rc", "Move Your Body (feat. MARS)", 252.0),
+        ("OVERWERK - Reflect (Interlude)", "TZarBGwc558", "Reflect", 120.0),
+        ("OVERWERK - Waves (Outro)", "vjtndFOX_jM", "Waves", 133.0),
+        ("OVERWERK - Anthology (Daft Punk Tribute)", "KZzpX5__2zg", "Anthology", 378.0),
+        ("OVERWERK - Moments (alt)", "7jHreOPRvRc", "Moments alt", 319.0),
+    ] {
+        let src = make_source(title, &[("OVERWERK", None)], Some(dur));
+        let prep = prepare_aeri_source(&src).unwrap();
+        let cand = make_song(cand_id, cand_title, &[("OVERWERK", None)], Some(dur));
+        assert!(
+            !evaluate_same_song(&prep, &cand, false).passed,
+            "expected honest review/rejection for {title} vs {cand_title}"
+        );
+    }
 }
 
 #[tokio::test]

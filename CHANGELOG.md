@@ -4,6 +4,28 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [4.3.3] — Fix Multi-Artist Title Prefixes & Source Artist Metadata in YTM Matching
+
+### Fixed
+- **Source artist extraction for non-ATV videos (`src-tauri/src/ytm_scraper.rs`, `src-tauri/src/pipeline.rs`):**
+  - Updated `parse_ytm_next_track_info()` to extract both linked YouTube Music artist credits (preserving `browseId` values) and unlinked co-artists in the artist zone before the first bullet separator (e.g., `"OVERWERK & Pilotpriest • 213K views"`), matching `parse_list_item_metadata()`.
+  - Updated `resolve_preview()`, `resolve_youtube_playlist()`, `submit_bulk_import()`, and `resolve_audio_match()` to preserve legitimate YouTube Music artist credits and linked IDs even for OMV/UGC/non-ATV videos, without overwriting true source video titles with Content-ID titles, without committing non-ATV artwork, and while keeping `channel_name` strictly separate from artist credits.
+  - Added `extract_ytdlp_artist_credits()` to read structured `artists`, `artist`, `creator`, and `album_artist` fields without substituting `uploader` or `channel` when real artist metadata exists, and recorded artist provenance (`ytm_next`, `ytm_playlist_row`, `ytdlp_artist`, `channel_fallback`) so channel-name placeholders can be upgraded safely when linked YTM artist credits are available.
+- **Compatible source credit merging (`src-tauri/src/ytm_aeri_resolver.rs`):**
+  - Added `merge_artist_credits()` and removed the early return in `source_artist_credits()` so `artist_credits`, `primary_artist`, and `artists` are merged without discarding compatible credits or downgrading linked YouTube Music artist IDs.
+- **Compound & candidate-confirmed leading artist-prefix handling (`src-tauri/src/ytm_aeri_resolver.rs`):**
+  - Extended `strip_matching_artist_prefix()` to strip compound separated leading artist prefixes (such as `"OVERWERK, Pilotpriest - Parallel"`, `"OVERWERK, Ego Son - US"`, and `"OVERWERK, CODEUNIT - Ascend"`) only when every separated artist segment exactly matches an identified credited artist.
+  - Added strictly guarded candidate-confirmed leading artist-prefix matching inside `evaluate_same_song()` (e.g., `"URUBU - Heritage (OVERWERK Remix)"` with incomplete source artist `[OVERWERK]` against candidate `Heritage (OVERWERK Remix)` by `[OVERWERK, URUBU]`, ID `exNCrG3T7Y0`, 270s vs 269s). Requires exact normalized identity against actual candidate YTM artist credits (preferring linked artist IDs), preserved recording variants and bracketed qualifiers, all known source artists credited by the candidate, non-guest primary artist verification, compatible duration, valid Songs-filter provenance, and eligible song classification.
+  - Extended `evaluate_same_song()` with position-corroborated leading track-number prefix handling (e.g., `"OVERWERK - 01 - The Nth º"` when `collection_position`/`track_number` equals `1`) and guest-corroborated unbracketed `ft.`/`feat.`/`featuring` clause handling (e.g., `"Control ft. Nick Nikon"` vs `"Control (feat. Nick Nikon)"`, while continuing to reject uncorroborated guests and recording-variant mismatches such as `(Sia Cover)`).
+  - Updated `is_only_featured_in_title()` to also detect unbracketed `feat.`/`ft.`/`featuring` clauses.
+- **Validation diagnostics (`src-tauri/src/models.rs`, `src-tauri/src/ytm_aeri_resolver.rs`, `src-tauri/src/matcher.rs`, `src/lib/types.ts`, `src/components/CandidateReviewModal.svelte`):**
+  - Added backward-compatible diagnostic fields (`known_source_artists`, `inferred_title_prefix`, `inferred_prefix_evidence`, `title_validation_passed`, `title_validation_detail`, `final_decision`) to `CatalogueValidationDiagnostics`.
+  - Emits full structured per-candidate logs (original source title, known source artists, candidate artists, candidate-confirmed title prefix and linked artist ID evidence, normalized title, base title, title/artist/variant/qualifier/duration checks, source classification, Songs provenance, and final decision) and displays them in Candidate Review.
+- **Regression suite & real fixtures (`src-tauri/tests/ytm_aeri_resolver_tests.rs`, `src-tauri/tests/fixtures/`):**
+  - Added sanitized real API fixtures `urubu_heritage_songs_search.json` and `urubu_heritage_next_omv.json` (zero tracking tokens or credentials).
+  - Added `overwerk_urubu_heritage_remix_artist_prefix`, `candidate_confirmed_prefix_negative_guards` (11 negative cases), `parses_unlinked_coartists_and_merges_source_credits`, and `real_overwerk_batch_patterns_compound_feat_and_track_numbers`.
+  - Replaying the real 140-item `OVERWERK (releases)` batch improved from 28 items in review to 7 honest review items (all 21 valid official Art Tracks now resolve automatically with zero regressions and zero invalid artwork; the remaining 7 have genuine `[interlude]`, `[outro]`, `[alt]`, `[cover]`, `[daft punk tribute]`, or `(Original Mix)` differences).
+
 ## [4.3.2] — Aeri-Style YouTube Music Song Discovery
 
 ### Added

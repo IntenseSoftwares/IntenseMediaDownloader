@@ -590,11 +590,17 @@ pub struct CatalogueValidationDiagnostics {
     #[serde(default)]
     pub parsed_artist: String,
     #[serde(default)]
+    pub known_source_artists: Vec<String>,
+    #[serde(default)]
     pub parsed_title: String,
     #[serde(default)]
     pub candidate_title: String,
     #[serde(default)]
     pub candidate_artist: String,
+    #[serde(default)]
+    pub inferred_title_prefix: Option<String>,
+    #[serde(default)]
+    pub inferred_prefix_evidence: Option<String>,
     #[serde(default)]
     pub target_duration_seconds: Option<f64>,
     #[serde(default)]
@@ -605,6 +611,10 @@ pub struct CatalogueValidationDiagnostics {
     pub normalized_target_base_title: String,
     #[serde(default)]
     pub normalized_candidate_base_title: String,
+    #[serde(default)]
+    pub title_validation_passed: bool,
+    #[serde(default)]
+    pub title_validation_detail: String,
     #[serde(default)]
     pub artist_validation_passed: bool,
     #[serde(default)]
@@ -629,6 +639,8 @@ pub struct CatalogueValidationDiagnostics {
     pub collection_suffix_stripped: bool,
     #[serde(default)]
     pub validation_passed: bool,
+    #[serde(default)]
+    pub final_decision: String,
     #[serde(default)]
     pub rejection_reason: Option<String>,
 }

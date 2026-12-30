@@ -54,8 +54,8 @@ use crate::ytdlp::{
     MediaExtractor, ProgressUpdate, VideoDownloadRequest, YtDlpProcessEngine,
 };
 use crate::ytm_aeri_resolver::{
-    apply_album_song_swaps, apply_resolved_song_to_job, parse_album_queue_songs,
-    resolve_song_with_aeri,
+    apply_album_song_swaps, apply_resolved_song_to_job, merge_artist_credits,
+    parse_album_queue_songs, resolve_song_with_aeri,
 };
 use crate::ytm_scraper::{
     extract_best_channel_avatar, extract_best_release_artwork, YouTubeMusicScraper,
@@ -399,7 +399,6 @@ impl PipelineService {
             // Only replace the source video title with YTM `next` metadata when the item is
             // already a verified Art Track (ATV). On OMV/UGC videos Content ID may substitute
             // a different track title (e.g. "Feedback (feat. Jordan Macdonald)" for the Piano video).
-            let ytm_is_atv = ytm_info.as_ref().is_some_and(|m| m.is_atv());
             let title = ytm_info
                 .as_ref()
                 .filter(|m| m.is_atv())
@@ -418,49 +417,58 @@ impl PipelineService {
                         .filter(|s| !s.is_empty())
                 })
                 .unwrap_or_else(|| "Untitled".to_string());
-            let raw_uploader = ytm_info
+            let ytdlp_credits = extract_ytdlp_artist_credits(&info);
+            let ytm_credits: Vec<ArtistCredit> = ytm_info
                 .as_ref()
-                .filter(|m| m.is_atv())
-                .and_then(|m| m.artist.as_deref())
-                .or_else(|| {
-                    info.get("artist")
-                        .or_else(|| info.get("uploader"))
-                        .or_else(|| info.get("channel"))
-                        .and_then(|v| v.as_str())
-                })
-                .or_else(|| ytm_info.as_ref().and_then(|m| m.artist.as_deref()))
-                .unwrap_or("");
-            let artist = clean_topic_author(raw_uploader);
-            let artist_credits: Vec<ArtistCredit> = if ytm_is_atv {
-                ytm_info
-                    .as_ref()
-                    .map(|m| {
-                        m.artist_credits
+                .map(|m| {
+                    if !m.artist_credits.is_empty() {
+                        m.artist_credits.clone()
+                    } else if !m.artists.is_empty() {
+                        m.artists
                             .iter()
-                            .filter_map(|c| {
-                                let name = clean_topic_author(&c.name);
-                                (!name.is_empty()).then_some(ArtistCredit {
-                                    name,
-                                    id: c.id.clone(),
-                                })
+                            .map(|name| ArtistCredit {
+                                name: name.clone(),
+                                id: None,
                             })
                             .collect()
-                    })
-                    .unwrap_or_default()
-            } else if !artist.is_empty() {
-                vec![ArtistCredit {
-                    name: artist.clone(),
-                    id: None,
-                }]
-            } else {
-                Vec::new()
-            };
+                    } else if let Some(ref a) = m.artist {
+                        vec![ArtistCredit {
+                            name: a.clone(),
+                            id: None,
+                        }]
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .unwrap_or_default();
+            // Always preserve legitimate YTM linked artist credits (even for OMV/UGC videos)
+            // merged with structured yt-dlp artist fields, while keeping channel_name separate.
             let channel = clean_topic_author(
                 info.get("channel")
                     .or_else(|| info.get("uploader"))
                     .and_then(|v| v.as_str())
                     .unwrap_or(""),
             );
+            let (artist_credits, artists_prov) = if !ytm_credits.is_empty() || !ytdlp_credits.is_empty() {
+                let prov = if !ytm_credits.is_empty() {
+                    "ytm_next"
+                } else {
+                    "ytdlp_artist"
+                };
+                (merge_artist_credits(&ytm_credits, &ytdlp_credits), prov)
+            } else if !channel.is_empty() {
+                (
+                    vec![ArtistCredit {
+                        name: channel.clone(),
+                        id: None,
+                    }],
+                    "channel_fallback",
+                )
+            } else {
+                (Vec::new(), "unavailable")
+            };
+            let artists: Vec<String> = artist_credits.iter().map(|c| c.name.clone()).collect();
+            let artist = artists.first().cloned().unwrap_or_default();
             let mut source_ids = HashMap::new();
             if let Some(vid) = vid_opt {
                 source_ids.insert("youtube".into(), vid);
@@ -483,14 +491,12 @@ impl PipelineService {
                             .map(upgrade_ytm_square_artwork_url)
                     })
             };
+            let mut track_prov = HashMap::new();
+            track_prov.insert("artists".to_string(), artists_prov.to_string());
             let track = TrackMetadata {
                 title: title.clone(),
-                primary_artist: artist.clone(),
-                artists: if artist.is_empty() {
-                    vec![]
-                } else {
-                    vec![artist]
-                },
+                primary_artist: artist,
+                artists,
                 artist_credits,
                 album: ytm_info.as_ref().and_then(|m| m.album.clone()).or_else(|| {
                     info.get("album")
@@ -519,6 +525,7 @@ impl PipelineService {
                 collection_position: Some(1),
                 source_ids,
                 source_url: Some(target_url.clone()),
+                provenance: track_prov,
                 media_mode: mode,
                 channel_name: (!channel.is_empty()).then_some(channel.clone()),
                 video_type: ytm_info.as_ref().map(|m| m.music_video_type.clone()),
@@ -653,55 +660,60 @@ impl PipelineService {
                         .filter(|s| !s.is_empty())
                         .or_else(|| {
                             entry
-                                .get("title")
+                                .get("track")
+                                .or_else(|| entry.get("title"))
                                 .and_then(|v| v.as_str())
                                 .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
                         })
                         .or_else(|| row_opt.map(|r| r.title.clone()).filter(|s| !s.is_empty()))
                         .unwrap_or_else(|| vid.clone());
-                    let raw_uploader = entry
-                        .get("artist")
-                        .or_else(|| entry.get("uploader"))
-                        .or_else(|| entry.get("channel"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
+                    let channel_only = clean_topic_author(
+                        entry
+                            .get("channel")
+                            .or_else(|| entry.get("uploader"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(""),
+                    );
+                    let ytdlp_entry_credits = extract_ytdlp_artist_credits(entry);
                     let row_credits: Vec<ArtistCredit> = row_opt
                         .map(|r| {
-                            r.artist_credits
-                                .iter()
-                                .filter_map(|c| {
-                                    let name = clean_topic_author(&c.name);
-                                    (!name.is_empty()).then_some(ArtistCredit {
-                                        name,
-                                        id: c.id.clone(),
-                                    })
-                                })
-                                .collect()
+                            if !r.artist_credits.is_empty() {
+                                r.artist_credits.clone()
+                            } else if !r.artist.trim().is_empty() {
+                                vec![ArtistCredit {
+                                    name: r.artist.clone(),
+                                    id: None,
+                                }]
+                            } else {
+                                Vec::new()
+                            }
                         })
                         .unwrap_or_default();
-                    let row_artist = row_opt.map(|r| r.artist.as_str()).unwrap_or("");
-                    let uploader = clean_topic_author(if !row_artist.is_empty() {
-                        row_artist
-                    } else {
-                        raw_uploader
-                    });
-                    let entry_artists: Vec<String> = if !row_credits.is_empty() {
-                        row_credits.iter().map(|c| c.name.clone()).collect()
-                    } else if !uploader.is_empty() {
-                        vec![uploader.clone()]
-                    } else {
-                        vec![]
-                    };
-                    let entry_credits: Vec<ArtistCredit> = if !row_credits.is_empty() {
-                        row_credits
-                    } else if !uploader.is_empty() {
-                        vec![ArtistCredit {
-                            name: uploader.clone(),
-                            id: None,
-                        }]
-                    } else {
-                        vec![]
-                    };
+                    let (entry_credits, entry_artists_prov) =
+                        if !row_credits.is_empty() || !ytdlp_entry_credits.is_empty() {
+                            let prov = if !row_credits.is_empty() {
+                                "ytm_playlist_row"
+                            } else {
+                                "ytdlp_artist"
+                            };
+                            (
+                                merge_artist_credits(&row_credits, &ytdlp_entry_credits),
+                                prov,
+                            )
+                        } else if !channel_only.is_empty() {
+                            (
+                                vec![ArtistCredit {
+                                    name: channel_only.clone(),
+                                    id: None,
+                                }],
+                                "channel_fallback",
+                            )
+                        } else {
+                            (Vec::new(), "unavailable")
+                        };
+                    let entry_artists: Vec<String> =
+                        entry_credits.iter().map(|c| c.name.clone()).collect();
                     // In Audio mode, only attach artwork from a verified official ATV row (never ordinary video thumbnails).
                     let entry_thumb = if mode == DownloadMode::Audio {
                         row_opt
@@ -722,6 +734,8 @@ impl PipelineService {
                     };
                     let mut source_ids = HashMap::new();
                     source_ids.insert("youtube".into(), vid);
+                    let mut entry_prov = HashMap::new();
+                    entry_prov.insert("artists".to_string(), entry_artists_prov.to_string());
                     tracks.push(TrackMetadata {
                         title: raw_title,
                         primary_artist: entry_artists.first().cloned().unwrap_or_default(),
@@ -736,8 +750,9 @@ impl PipelineService {
                         collection_position: Some((idx + 1) as u32),
                         source_ids,
                         source_url: Some(track_url),
+                        provenance: entry_prov,
                         media_mode: mode,
-                        channel_name: (!uploader.is_empty()).then_some(uploader),
+                        channel_name: (!channel_only.is_empty()).then_some(channel_only),
                         video_type: row_opt
                             .map(|r| r.video_type.clone())
                             .filter(|s| !s.is_empty()),
@@ -1996,6 +2011,8 @@ impl PipelineService {
                     };
                     let mut title = item.title.clone().filter(|s| !s.trim().is_empty());
                     let mut artist = item.artist.clone().filter(|s| !s.trim().is_empty());
+                    let mut artist_credits: Vec<ArtistCredit> = Vec::new();
+                    let mut artists_prov: Option<&'static str> = None;
                     let mut duration = item.duration_seconds;
                     let mut artwork = item.artwork_url.clone();
                     let mut album: Option<String> = None;
@@ -2008,16 +2025,27 @@ impl PipelineService {
                     {
                         if let Ok(ytm) = scraper.inspect_music_track(&vid).await {
                             if !ytm.title.is_empty() {
-                                title = Some(ytm.title);
+                                title = Some(ytm.title.clone());
                             }
-                            if let Some(a) = ytm.artist {
-                                let ca = clean_topic_author(&a);
-                                if !ca.is_empty() {
-                                    artist = Some(ca);
-                                }
+                            let ytm_credits: Vec<ArtistCredit> = if !ytm.artist_credits.is_empty() {
+                                ytm.artist_credits.clone()
+                            } else if let Some(ref a) = ytm.artist {
+                                vec![ArtistCredit {
+                                    name: a.clone(),
+                                    id: None,
+                                }]
+                            } else {
+                                Vec::new()
+                            };
+                            if !ytm_credits.is_empty() {
+                                artist_credits = merge_artist_credits(&ytm_credits, &[]);
+                                artist = artist_credits.first().map(|c| c.name.clone());
+                                artists_prov = Some("ytm_next");
                             }
                             duration = duration.or(ytm.duration_seconds);
-                            artwork = artwork.or(ytm.artwork_url);
+                            if ytm.is_atv() {
+                                artwork = artwork.or(ytm.artwork_url);
+                            }
                             album = ytm.album;
                             if !ytm.music_video_type.is_empty() {
                                 video_type = Some(ytm.music_video_type);
@@ -2032,32 +2060,47 @@ impl PipelineService {
                             "Untitled".to_string()
                         }
                     });
-                    let final_artist = artist.unwrap_or_default();
+                    if artist_credits.is_empty() {
+                        if let Some(ref a) = artist {
+                            artist_credits = merge_artist_credits(
+                                &[ArtistCredit {
+                                    name: a.clone(),
+                                    id: None,
+                                }],
+                                &[],
+                            );
+                        }
+                    }
+                    let final_artists: Vec<String> =
+                        artist_credits.iter().map(|c| c.name.clone()).collect();
+                    let final_artist = final_artists.first().cloned().unwrap_or_default();
                     let mut source_ids = HashMap::new();
                     if !vid.is_empty() {
                         source_ids.insert("youtube".into(), vid);
                     }
                     item.title = Some(final_title.clone());
                     if !final_artist.is_empty() {
-                        item.artist = Some(final_artist.clone());
+                        item.artist = Some(final_artists.join(", "));
                     }
                     item.duration_seconds = duration;
                     item.artwork_url = artwork.clone();
 
+                    let mut trk_prov = HashMap::new();
+                    if let Some(p) = artists_prov {
+                        trk_prov.insert("artists".to_string(), p.to_string());
+                    }
                     trk = Some(TrackMetadata {
                         title: final_title,
-                        primary_artist: final_artist.clone(),
-                        artists: if final_artist.is_empty() {
-                            vec![]
-                        } else {
-                            vec![final_artist]
-                        },
+                        primary_artist: final_artist,
+                        artists: final_artists,
+                        artist_credits,
                         album,
                         duration_seconds: duration,
                         artwork_url: artwork,
                         collection_position: Some((pos + 1) as u32),
                         source_ids,
                         source_url: Some(target_url),
+                        provenance: trk_prov,
                         media_mode: mode,
                         video_type,
                         ..Default::default()
@@ -2958,31 +3001,26 @@ impl PipelineService {
                             if let Some(ref alb) = ytm_info.album {
                                 job.track.album = Some(alb.clone());
                             }
-                            if !ytm_info.artist_credits.is_empty() {
-                                let clean_credits: Vec<ArtistCredit> = ytm_info
-                                    .artist_credits
-                                    .iter()
-                                    .filter_map(|c| {
-                                        let name = clean_topic_author(&c.name);
-                                        (!name.is_empty()).then_some(ArtistCredit {
-                                            name,
-                                            id: c.id.clone(),
-                                        })
-                                    })
-                                    .collect();
-                                if !clean_credits.is_empty() {
-                                    job.track.primary_artist = clean_credits[0].name.clone();
-                                    job.track.artists =
-                                        clean_credits.iter().map(|c| c.name.clone()).collect();
-                                    job.track.artist_credits = clean_credits;
-                                }
-                            } else if let Some(ref art) = ytm_info.artist {
-                                job.track.primary_artist = clean_topic_author(art);
-                                job.track.artists = vec![job.track.primary_artist.clone()];
-                                job.track.artist_credits = vec![ArtistCredit {
-                                    name: job.track.primary_artist.clone(),
-                                    id: None,
-                                }];
+                            let ytm_raw_credits: Vec<ArtistCredit> =
+                                if !ytm_info.artist_credits.is_empty() {
+                                    ytm_info.artist_credits.clone()
+                                } else if let Some(ref art) = ytm_info.artist {
+                                    vec![ArtistCredit {
+                                        name: art.clone(),
+                                        id: None,
+                                    }]
+                                } else {
+                                    Vec::new()
+                                };
+                            let clean_credits = merge_artist_credits(&ytm_raw_credits, &[]);
+                            if !clean_credits.is_empty() {
+                                job.track.primary_artist = clean_credits[0].name.clone();
+                                job.track.artists =
+                                    clean_credits.iter().map(|c| c.name.clone()).collect();
+                                job.track.artist_credits = clean_credits;
+                                job.track
+                                    .provenance
+                                    .insert("artists".to_string(), "ytm_next".to_string());
                             }
                             if job.track.duration_seconds.is_none() {
                                 job.track.duration_seconds = ytm_info.duration_seconds;
@@ -3029,6 +3067,57 @@ impl PipelineService {
                             job.is_fallback_source = false;
                             job.selection_note = Some("Official YouTube Music Art Track".into());
                             return true;
+                        }
+
+                        // Non-ATV video (OMV/UGC/other): still extract legitimate YouTube Music
+                        // artist credits & IDs without overwriting the true source title, channel_name,
+                        // or committing non-ATV artwork!
+                        let ytm_raw_credits: Vec<ArtistCredit> =
+                            if !ytm_info.artist_credits.is_empty() {
+                                ytm_info.artist_credits.clone()
+                            } else if !ytm_info.artists.is_empty() {
+                                ytm_info
+                                    .artists
+                                    .iter()
+                                    .map(|name| ArtistCredit {
+                                        name: name.clone(),
+                                        id: None,
+                                    })
+                                    .collect()
+                            } else if let Some(ref art) = ytm_info.artist {
+                                vec![ArtistCredit {
+                                    name: art.clone(),
+                                    id: None,
+                                }]
+                            } else {
+                                Vec::new()
+                            };
+                        if !ytm_raw_credits.is_empty() {
+                            let existing_is_channel_fallback = job
+                                .track
+                                .provenance
+                                .get("artists")
+                                .is_some_and(|p| p == "channel_fallback");
+                            let has_linked_id = ytm_raw_credits
+                                .iter()
+                                .any(|c| c.id.as_deref().is_some_and(|id| !id.trim().is_empty()));
+                            let merged_credits = if existing_is_channel_fallback && has_linked_id {
+                                merge_artist_credits(&ytm_raw_credits, &[])
+                            } else {
+                                merge_artist_credits(&ytm_raw_credits, &job.track.artist_credits)
+                            };
+                            if !merged_credits.is_empty() {
+                                job.track.primary_artist = merged_credits[0].name.clone();
+                                job.track.artists =
+                                    merged_credits.iter().map(|c| c.name.clone()).collect();
+                                job.track.artist_credits = merged_credits;
+                                job.track
+                                    .provenance
+                                    .insert("artists".to_string(), "ytm_next".to_string());
+                            }
+                        }
+                        if job.track.duration_seconds.is_none() {
+                            job.track.duration_seconds = ytm_info.duration_seconds;
                         }
                     }
                 }
@@ -3872,6 +3961,40 @@ fn effective_bitrate(s: &AppSettings) -> u32 {
     } else {
         s.bitrate_kbps
     }
+}
+
+/// Extract structured performer credits from yt-dlp metadata fields without
+/// substituting `uploader` or `channel` for actual artist identity.
+fn extract_ytdlp_artist_credits(info: &Value) -> Vec<ArtistCredit> {
+    let mut credits: Vec<ArtistCredit> = Vec::new();
+    if let Some(arr) = info.get("artists").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(name) = item.as_str() {
+                let cleaned = clean_topic_author(name);
+                if !cleaned.is_empty() {
+                    credits.push(ArtistCredit {
+                        name: cleaned,
+                        id: None,
+                    });
+                }
+            }
+        }
+    }
+    for key in ["artist", "creator", "album_artist"] {
+        if let Some(raw) = info.get(key).and_then(|v| v.as_str()) {
+            // Split only on ", " so duo/band names like "Simon & Garfunkel" stay intact.
+            for part in raw.split(", ") {
+                let cleaned = clean_topic_author(part);
+                if !cleaned.is_empty() {
+                    credits.push(ArtistCredit {
+                        name: cleaned,
+                        id: None,
+                    });
+                }
+            }
+        }
+    }
+    merge_artist_credits(&credits, &[])
 }
 
 fn extract_entry_video_id(entry: &Value) -> Option<String> {

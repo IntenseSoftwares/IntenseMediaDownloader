@@ -148,6 +148,8 @@ pub struct AeriPreparedSource {
     pub variants: Vec<String>,
     pub artist_credits: Vec<ArtistCredit>,
     pub duration_seconds: Option<f64>,
+    pub collection_position: Option<u32>,
+    pub track_number: Option<u32>,
     pub query: String,
 }
 
@@ -302,8 +304,44 @@ fn find_matching_close(slice: &str, open_ch: char, close_ch: char) -> Option<usi
     None
 }
 
-/// Remove one or more redundant leading `"Artist - "` prefixes ONLY when the prefix
-/// exactly matches (after word normalization) one of the identified credited artists.
+/// Split a compound credit string by recognized artist separators without mutating
+/// whitespace inside individual artist names.
+fn split_credit_segments(raw: &str) -> Vec<&str> {
+    let mut parts = vec![raw];
+    for sep in ARTIST_CREDIT_SEPARATORS {
+        parts = parts.into_iter().flat_map(|p| p.split(sep)).collect();
+    }
+    parts
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Check whether `lead` matches credited artists either as a single exact artist name
+/// (preserving bands like `"Simon & Garfunkel"`) or as a compound list where EVERY
+/// separated segment matches an exact normalized credited artist name.
+fn lead_matches_artist_list(lead: &str, artists: &[ArtistCredit]) -> bool {
+    let lead_norm = normalize_words(lead);
+    if lead_norm.is_empty() || artists.is_empty() {
+        return false;
+    }
+    if artists.iter().any(|a| normalize_words(&a.name) == lead_norm) {
+        return true;
+    }
+    let parts = split_credit_segments(lead);
+    if parts.len() < 2 {
+        return false;
+    }
+    parts.into_iter().all(|part| {
+        let p_norm = normalize_words(part);
+        !p_norm.is_empty() && artists.iter().any(|a| normalize_words(&a.name) == p_norm)
+    })
+}
+
+/// Remove one or more redundant leading `"Artist - "` prefixes (including compound credited
+/// artist prefixes such as `"OVERWERK, Pilotpriest - Parallel"`) ONLY when every artist in
+/// the prefix exactly matches (after word normalization) an identified credited artist.
 pub fn strip_matching_artist_prefix(title: &str, artists: &[ArtistCredit]) -> String {
     if artists.is_empty() {
         return title.trim().to_string();
@@ -318,10 +356,7 @@ pub fn strip_matching_artist_prefix(title: &str, artists: &[ArtistCredit]) -> St
         if lead.is_empty() || tail.is_empty() {
             break;
         }
-        let lead_norm = normalize_words(lead);
-        let matches_artist = !lead_norm.is_empty()
-            && artists.iter().any(|a| normalize_words(&a.name) == lead_norm);
-        if matches_artist {
+        if lead_matches_artist_list(lead, artists) {
             current = tail.to_string();
         } else {
             break;
@@ -467,26 +502,256 @@ pub fn same_artist(source: &ArtistCredit, candidate: &ArtistCredit) -> bool {
 }
 
 /// Check whether `target_artist` appears explicitly inside a `feat.`/`ft.`/`featuring`
-/// bracketed credit in `cand_title` (used to block matches where the source's primary artist
-/// only appears as a featured guest on another artist's song).
+/// bracketed or unbracketed credit in `cand_title` (used to block matches where the source's
+/// primary artist only appears as a featured guest on another artist's song).
 fn is_only_featured_in_title(target_artist: &ArtistCredit, cand_title: &str) -> bool {
     let target = normalize_words(&target_artist.name);
     if target.is_empty() {
         return false;
     }
+    let matches_guest_list = |guests_raw: &str| {
+        split_credit_segments(guests_raw)
+            .into_iter()
+            .any(|p| normalize_words(p) == target)
+    };
     for seg in extract_bracket_qualifiers(cand_title) {
         if let Some(caps) = FEAT_SEGMENT_RE.captures(&seg) {
             let guests_raw = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            let mut parts = vec![guests_raw];
-            for sep in ARTIST_CREDIT_SEPARATORS {
-                parts = parts.into_iter().flat_map(|p| p.split(sep)).collect();
-            }
-            if parts.into_iter().any(|p| normalize_words(p) == target) {
+            if matches_guest_list(guests_raw) {
                 return true;
             }
         }
     }
+    let outside = strip_bracket_groups(cand_title);
+    if let Some(caps) = FEAT_SEGMENT_RE.captures(&outside) {
+        let guests_raw = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        if matches_guest_list(guests_raw) {
+            return true;
+        }
+    }
     false
+}
+
+/// Strip balanced `(...)` and `[...]` segments without normalizing punctuation/case.
+fn strip_bracket_groups(title: &str) -> String {
+    let mut outside = String::with_capacity(title.len());
+    let mut depth = 0u32;
+    for ch in title.chars() {
+        match ch {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => outside.push(ch),
+            _ => {}
+        }
+    }
+    outside
+}
+
+/// Match a single exact normalized artist name against actual candidate YouTube Music
+/// artist credits (no fuzzy or substring matching). Prefers linked artist IDs when available.
+fn find_exact_candidate_artist<'a>(
+    raw_name: &str,
+    known_source: &[ArtistCredit],
+    cand_artists: &'a [ArtistCredit],
+) -> Option<&'a ArtistCredit> {
+    let name_norm = normalize_words(raw_name);
+    if name_norm.is_empty() {
+        return None;
+    }
+    // If the source happens to carry a linked ID for this exact artist name, prefer ID match first.
+    if let Some(src_id) = known_source
+        .iter()
+        .find(|sa| normalize_words(&sa.name) == name_norm)
+        .and_then(|sa| sa.id.as_deref())
+        .filter(|id| !id.trim().is_empty())
+    {
+        if let Some(by_id) = cand_artists
+            .iter()
+            .find(|ca| ca.id.as_deref() == Some(src_id))
+        {
+            return Some(by_id);
+        }
+    }
+    let probe = ArtistCredit {
+        name: raw_name.trim().to_string(),
+        id: None,
+    };
+    cand_artists
+        .iter()
+        .find(|ca| normalize_words(&ca.name) == name_norm)
+        .or_else(|| cand_artists.iter().find(|ca| same_artist(&probe, ca)))
+}
+
+/// Attempt to recognize one or more clearly separated leading `"Artist - "` prefixes
+/// corroborated by the candidate's actual YouTube Music artist credits.
+/// Preserves the full remainder (including all remix/piano/live/acoustic qualifiers).
+fn match_candidate_confirmed_prefix(
+    title: &str,
+    known_source: &[ArtistCredit],
+    cand_artists: &[ArtistCredit],
+) -> Option<(String, Vec<String>, Vec<String>)> {
+    if cand_artists.is_empty() {
+        return None;
+    }
+    let mut current = title.trim().to_string();
+    let mut confirmed_names: Vec<String> = Vec::new();
+    let mut evidence: Vec<String> = Vec::new();
+    for _ in 0..3 {
+        let Some(m) = DASH_PREFIX_RE.find(&current) else {
+            break;
+        };
+        let lead = current[..m.start()].trim();
+        let tail = current[m.end()..].trim();
+        if lead.is_empty() || tail.is_empty() || extract_base_title(tail).is_empty() {
+            break;
+        }
+        // Check whole prefix first (handles bands like `"Simon & Garfunkel"`), then
+        // compound separated artist names where EVERY part matches a candidate credit.
+        if let Some(ca) = find_exact_candidate_artist(lead, known_source, cand_artists) {
+            let label = match ca.id.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(id) => format!(
+                    "Matched candidate YTM artist credit '{}' (ID: {id}) by exact normalized identity",
+                    ca.name
+                ),
+                None => format!(
+                    "Matched candidate YTM artist credit '{}' by exact normalized identity (no artist ID returned)",
+                    ca.name
+                ),
+            };
+            confirmed_names.push(lead.to_string());
+            evidence.push(label);
+            current = tail.to_string();
+            continue;
+        }
+        let parts = split_credit_segments(lead);
+        if parts.len() >= 2 {
+            let mut matched_all = Vec::with_capacity(parts.len());
+            let mut ok = true;
+            for part in &parts {
+                if let Some(ca) = find_exact_candidate_artist(part, known_source, cand_artists) {
+                    matched_all.push((*part, ca));
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                for (part, ca) in matched_all {
+                    let label = match ca.id.as_deref().filter(|s| !s.trim().is_empty()) {
+                        Some(id) => format!(
+                            "Matched candidate YTM artist credit '{}' (ID: {id}) by exact normalized identity",
+                            ca.name
+                        ),
+                        None => format!(
+                            "Matched candidate YTM artist credit '{}' by exact normalized identity (no artist ID returned)",
+                            ca.name
+                        ),
+                    };
+                    confirmed_names.push(part.to_string());
+                    evidence.push(label);
+                }
+                current = tail.to_string();
+                continue;
+            }
+        }
+        break;
+    }
+    if confirmed_names.is_empty() {
+        None
+    } else {
+        Some((current, confirmed_names, evidence))
+    }
+}
+
+/// Remove a leading `"NN - "` track-number prefix ONLY when the integer exactly equals
+/// the source entry's known `collection_position` or `track_number`.
+fn strip_corroborated_track_number_prefix(
+    title: &str,
+    collection_position: Option<u32>,
+    track_number: Option<u32>,
+) -> Option<(String, u32)> {
+    let m = DASH_PREFIX_RE.find(title)?;
+    let lead = title[..m.start()].trim();
+    let tail = title[m.end()..].trim();
+    if lead.is_empty()
+        || lead.len() > 3
+        || !lead.bytes().all(|b| b.is_ascii_digit())
+        || tail.is_empty()
+        || extract_base_title(tail).is_empty()
+    {
+        return None;
+    }
+    let num = lead.parse::<u32>().ok()?;
+    if num == 0 {
+        return None;
+    }
+    let matches_pos = collection_position == Some(num) || track_number == Some(num);
+    matches_pos.then(|| (tail.to_string(), num))
+}
+
+/// Extract the unbracketed trailing `feat.` / `ft.` / `featuring` guest clause from the
+/// bracket-stripped title text, returning `(head_without_feat, guests)`.
+fn split_unbracketed_feat(title: &str) -> Option<(String, Vec<String>)> {
+    static TRAILING_FEAT_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?i)^(.+?)\s+(?:feat\.?|ft\.?|featuring)\s+(.+)$").unwrap());
+    let outside = normalize_whitespace(&strip_bracket_groups(title));
+    let caps = TRAILING_FEAT_RE.captures(&outside)?;
+    let head = caps.get(1)?.as_str().trim();
+    let guests_raw = caps.get(2)?.as_str().trim();
+    let head_norm = normalize_words(head);
+    if head_norm.is_empty() || guests_raw.is_empty() {
+        return None;
+    }
+    let guests: Vec<String> = split_credit_segments(guests_raw)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    if guests.is_empty() {
+        None
+    } else {
+        Some((head_norm, guests))
+    }
+}
+
+/// Check whether every guest named in an unbracketed `ft. <guest>` clause is explicitly
+/// corroborated by the counterpart title (bracketed or unbracketed `feat`/`ft` clause) or
+/// by an exact credited artist on the candidate.
+fn guests_corroborated(guests: &[String], other_title: &str, cand_artists: &[ArtistCredit]) -> bool {
+    let mut known_guests: Vec<String> = Vec::new();
+    for seg in extract_bracket_qualifiers(other_title) {
+        if let Some(caps) = FEAT_SEGMENT_RE.captures(&seg) {
+            if let Some(raw) = caps.get(1) {
+                for p in split_credit_segments(raw.as_str()) {
+                    let n = normalize_words(p);
+                    if !n.is_empty() {
+                        known_guests.push(n);
+                    }
+                }
+            }
+        }
+    }
+    if let Some((_, other_unbracketed)) = split_unbracketed_feat(other_title) {
+        for g in other_unbracketed {
+            let n = normalize_words(&g);
+            if !n.is_empty() {
+                known_guests.push(n);
+            }
+        }
+    }
+    guests.iter().all(|g| {
+        let gn = normalize_words(g);
+        !gn.is_empty()
+            && (known_guests.iter().any(|kg| kg == &gn)
+                || cand_artists.iter().any(|ca| {
+                    same_artist(
+                        &ArtistCredit {
+                            name: g.clone(),
+                            id: None,
+                        },
+                        ca,
+                    )
+                }))
+    })
 }
 
 /// Asymmetric duration check for matching a source video duration `v` against a song `s`:
@@ -507,47 +772,77 @@ pub fn duration_compatible(source_seconds: Option<f64>, candidate_seconds: Optio
     s.saturating_add(lower_slack) >= v && s <= v.saturating_mul(2)
 }
 
-/// Build clean artist credits for a source track, preserving linked artist page IDs when known
-/// and cleaning `- Topic` / `- Release` / `- YouTube` suffixes without altering source metadata.
-pub fn source_artist_credits(source: &TrackMetadata) -> Vec<ArtistCredit> {
+/// Merge compatible, non-duplicate artist credits while preserving linked YouTube Music
+/// artist IDs (never downgrading `Some(id)` to `None` and never fabricating IDs).
+/// Cleans `- Topic` / `- Release` / `- YouTube` suffixes and drops `"Unknown Artist"`.
+pub fn merge_artist_credits(
+    primary: &[ArtistCredit],
+    secondary: &[ArtistCredit],
+) -> Vec<ArtistCredit> {
     let mut out: Vec<ArtistCredit> = Vec::new();
-    let push_unique = |list: &mut Vec<ArtistCredit>, raw_name: &str, id: Option<String>| {
+    let mut push_unique = |raw_name: &str, id: Option<String>| {
         let cleaned = clean_topic_author(raw_name);
         let norm = normalize_words(&cleaned);
         if cleaned.is_empty() || norm.is_empty() || norm == "unknown artist" {
             return;
         }
-        if let Some(existing) = list.iter_mut().find(|a| normalize_words(&a.name) == norm) {
-            if existing.id.is_none() && id.is_some() {
-                existing.id = id;
+        let clean_id = id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(existing) = out.iter_mut().find(|a| normalize_words(&a.name) == norm) {
+            if existing.id.is_none() && clean_id.is_some() {
+                existing.id = clean_id;
             }
         } else {
-            list.push(ArtistCredit {
+            out.push(ArtistCredit {
                 name: cleaned,
-                id: id.filter(|s| !s.trim().is_empty()),
+                id: clean_id,
             });
         }
     };
-
-    if !source.artist_credits.is_empty() {
-        for credit in &source.artist_credits {
-            push_unique(&mut out, &credit.name, credit.id.clone());
-        }
-        return out;
+    for credit in primary {
+        push_unique(&credit.name, credit.id.clone());
     }
-
-    if !source.primary_artist.trim().is_empty() {
-        push_unique(&mut out, &source.primary_artist, None);
-    }
-    for name in &source.artists {
-        push_unique(&mut out, name, None);
-    }
-    if out.is_empty() {
-        if let Some(ref ch) = source.channel_name {
-            push_unique(&mut out, ch, None);
-        }
+    for credit in secondary {
+        push_unique(&credit.name, credit.id.clone());
     }
     out
+}
+
+/// Build clean merged artist credits for a source track by combining `artist_credits`,
+/// `primary_artist`, and `artists` without discarding compatible metadata, preferring
+/// linked YouTube Music artist IDs when known. Falls back to `channel_name` only when no
+/// artist credit metadata exists.
+pub fn source_artist_credits(source: &TrackMetadata) -> Vec<ArtistCredit> {
+    let mut fallback: Vec<ArtistCredit> = Vec::new();
+    if !source.primary_artist.trim().is_empty() {
+        fallback.push(ArtistCredit {
+            name: source.primary_artist.clone(),
+            id: None,
+        });
+    }
+    for name in &source.artists {
+        if !name.trim().is_empty() {
+            fallback.push(ArtistCredit {
+                name: name.clone(),
+                id: None,
+            });
+        }
+    }
+    let merged = merge_artist_credits(&source.artist_credits, &fallback);
+    if !merged.is_empty() {
+        return merged;
+    }
+    if let Some(ref ch) = source.channel_name {
+        return merge_artist_credits(
+            &[ArtistCredit {
+                name: ch.clone(),
+                id: None,
+            }],
+            &[],
+        );
+    }
+    Vec::new()
 }
 
 fn candidate_artist_credits(cand: &MatchCandidate) -> Vec<ArtistCredit> {
@@ -635,11 +930,27 @@ pub fn prepare_aeri_source(source: &TrackMetadata) -> Option<AeriPreparedSource>
         variants,
         artist_credits: artists,
         duration_seconds: source.duration_seconds,
+        collection_position: source.collection_position,
+        track_number: source.track_number,
         query,
     })
 }
 
+fn media_class_display_label(class: MusicMediaClass) -> &'static str {
+    match class {
+        MusicMediaClass::OfficialArtTrack => "Official Art Track",
+        MusicMediaClass::YtmCatalogueSong => "YTM Catalogue Song",
+        MusicMediaClass::OfficialMusicVideo => "Official Music Video",
+        MusicMediaClass::UserGeneratedVideo => "User Upload",
+        MusicMediaClass::Unknown => "Unknown",
+    }
+}
+
 /// Evaluate all Aeri `same_song` predicates against a single candidate song.
+/// Includes strictly validated candidate-confirmed artist-prefix handling when source
+/// artist metadata is incomplete, position-corroborated track-number prefix handling,
+/// and guest-corroborated unbracketed `ft.`/`feat.`/`featuring` normalization — without
+/// loosening title comparisons, recording-variant checks, qualifier checks, or artist checks.
 pub fn evaluate_same_song(
     prepared: &AeriPreparedSource,
     cand: &MatchCandidate,
@@ -651,8 +962,14 @@ pub fn evaluate_same_song(
         .map(|a| a.name.as_str())
         .collect::<Vec<_>>()
         .join(", ");
+    let src_artist_names: Vec<String> = prepared
+        .artist_credits
+        .iter()
+        .map(|a| a.name.clone())
+        .collect();
+    let src_artist_display = src_artist_names.join(", ");
     let cand_vid = extract_video_id_from_url(&cand.url).unwrap_or_default();
-    let cand_base = extract_base_title(&cand.title);
+    let raw_cand_base = extract_base_title(&cand.title);
     let cand_variants = extract_recording_variants(&cand.title);
 
     let has_valid_id = !cand_vid.is_empty() && is_valid_video_id(&cand_vid);
@@ -666,9 +983,139 @@ pub fn evaluate_same_song(
         && (cand.is_verified_atv()
             || (cand.media_class == MusicMediaClass::YtmCatalogueSong && has_songs_provenance));
 
-    let base_ok = !prepared.base_title.is_empty() && prepared.base_title == cand_base;
+    // Step 1: start with the source-credit-prepared title.
+    let mut effective_cleaned_title = prepared.cleaned_title.clone();
+    let mut effective_target_base = prepared.base_title.clone();
+    let mut effective_cand_base = raw_cand_base.clone();
+    let mut inferred_title_prefix: Option<String> = None;
+    let mut inferred_prefix_evidence: Option<String> = None;
+    let mut extra_title_notes: Vec<String> = Vec::new();
+
+    // Step 2: when direct base titles differ, check strictly corroborated prefixes
+    // (never stripping arbitrary dashes, numbers, or fuzzy/unverified names).
+    if effective_target_base != effective_cand_base {
+        // 2a. Candidate-confirmed leading `"Artist - "` prefix (requires exact match
+        // against actual candidate YTM artist credits).
+        if let Some((after_artist, names, evidence)) =
+            match_candidate_confirmed_prefix(&effective_cleaned_title, &prepared.artist_credits, &cand_artists)
+        {
+            let after_base = extract_base_title(&after_artist);
+            let mut candidate_matches_after = !after_base.is_empty() && after_base == effective_cand_base;
+            let mut test_target_base = after_base.clone();
+            let mut test_cand_base = effective_cand_base.clone();
+            let mut test_title_notes: Vec<String> = Vec::new();
+
+            if !candidate_matches_after {
+                if let Some((after_num, num)) = strip_corroborated_track_number_prefix(
+                    &after_artist,
+                    prepared.collection_position,
+                    prepared.track_number,
+                ) {
+                    let num_base = extract_base_title(&after_num);
+                    if !num_base.is_empty() && num_base == test_cand_base {
+                        test_target_base = num_base;
+                        candidate_matches_after = true;
+                        test_title_notes.push(format!("track-number prefix '{num:02}' matched position"));
+                    }
+                }
+            }
+            if !candidate_matches_after {
+                if let Some((src_head, guests)) = split_unbracketed_feat(&after_artist) {
+                    if guests_corroborated(&guests, &cand.title, &cand_artists) {
+                        test_target_base = src_head;
+                        if let Some((cand_head, cguests)) = split_unbracketed_feat(&cand.title) {
+                            if guests_corroborated(&cguests, &after_artist, &cand_artists) {
+                                test_cand_base = cand_head;
+                            }
+                        }
+                        if !test_target_base.is_empty() && test_target_base == test_cand_base {
+                            candidate_matches_after = true;
+                            test_title_notes.push("unbracketed featured-guest clause corroborated".to_string());
+                        }
+                    }
+                }
+            }
+            if candidate_matches_after {
+                effective_cleaned_title = after_artist;
+                effective_target_base = test_target_base;
+                effective_cand_base = test_cand_base;
+                inferred_title_prefix = Some(names.join(", "));
+                inferred_prefix_evidence = Some(evidence.join("; "));
+                extra_title_notes.extend(test_title_notes);
+            }
+        }
+    }
+
+    // 2b. Collection-position-corroborated leading track-number prefix (`"01 - Title"` when
+    // `collection_position == Some(1)` or `track_number == Some(1)`).
+    if effective_target_base != effective_cand_base {
+        if let Some((after_num, num)) = strip_corroborated_track_number_prefix(
+            &effective_cleaned_title,
+            prepared.collection_position,
+            prepared.track_number,
+        ) {
+            let num_base = extract_base_title(&after_num);
+            let mut matched_num = !num_base.is_empty() && num_base == effective_cand_base;
+            let mut test_target_base = num_base;
+            let mut test_cand_base = effective_cand_base.clone();
+            let mut feat_note: Option<String> = None;
+
+            if !matched_num {
+                if let Some((src_head, guests)) = split_unbracketed_feat(&after_num) {
+                    if guests_corroborated(&guests, &cand.title, &cand_artists) {
+                        test_target_base = src_head;
+                        if let Some((cand_head, cguests)) = split_unbracketed_feat(&cand.title) {
+                            if guests_corroborated(&cguests, &after_num, &cand_artists) {
+                                test_cand_base = cand_head;
+                            }
+                        }
+                        if !test_target_base.is_empty() && test_target_base == test_cand_base {
+                            matched_num = true;
+                            feat_note = Some("unbracketed featured-guest clause corroborated".to_string());
+                        }
+                    }
+                }
+            }
+            if matched_num {
+                effective_cleaned_title = after_num;
+                effective_target_base = test_target_base;
+                effective_cand_base = test_cand_base;
+                extra_title_notes.push(format!("track-number prefix '{num:02}' matched position"));
+                if let Some(note) = feat_note {
+                    extra_title_notes.push(note);
+                }
+            }
+        }
+    }
+
+    // 2c. Guest-corroborated unbracketed `ft.`/`feat.`/`featuring` clause comparison
+    // (only when every guest name is corroborated by the candidate title or artist credits).
+    if effective_target_base != effective_cand_base {
+        let mut test_target_base = effective_target_base.clone();
+        let mut test_cand_base = effective_cand_base.clone();
+        let mut changed = false;
+        if let Some((src_head, guests)) = split_unbracketed_feat(&effective_cleaned_title) {
+            if guests_corroborated(&guests, &cand.title, &cand_artists) {
+                test_target_base = src_head;
+                changed = true;
+            }
+        }
+        if let Some((cand_head, cguests)) = split_unbracketed_feat(&cand.title) {
+            if guests_corroborated(&cguests, &effective_cleaned_title, &cand_artists) {
+                test_cand_base = cand_head;
+                changed = true;
+            }
+        }
+        if changed && !test_target_base.is_empty() && test_target_base == test_cand_base {
+            effective_target_base = test_target_base;
+            effective_cand_base = test_cand_base;
+            extra_title_notes.push("unbracketed featured-guest clause corroborated".to_string());
+        }
+    }
+
+    let base_ok = !effective_target_base.is_empty() && effective_target_base == effective_cand_base;
     let variants_ok = prepared.variants == cand_variants;
-    let (quals_ok, quals_detail) = qualifier_agreement_detail(&prepared.cleaned_title, &cand.title);
+    let (quals_ok, quals_detail) = qualifier_agreement_detail(&effective_cleaned_title, &cand.title);
 
     let artist_ok = if prepared.artist_credits.is_empty() || cand_artists.is_empty() {
         false
@@ -723,10 +1170,11 @@ pub fn evaluate_same_song(
 
     let detail_reason = if passed {
         None
+    } else if is_explicit_video || !is_valid_song {
+        rejection_label.clone()
     } else if !base_ok {
         Some(format!(
-            "Rejected: title mismatch ('{}' vs '{}')",
-            prepared.base_title, cand_base
+            "Rejected: title mismatch ('{effective_target_base}' vs '{effective_cand_base}')"
         ))
     } else if !variants_ok {
         Some(format!(
@@ -736,14 +1184,8 @@ pub fn evaluate_same_song(
     } else if !quals_ok {
         Some(format!("Rejected: qualifier mismatch ({quals_detail})"))
     } else if !artist_ok {
-        let src_names = prepared
-            .artist_credits
-            .iter()
-            .map(|a| a.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
         Some(format!(
-            "Rejected: artist credit mismatch (target [{src_names}] vs candidate [{cand_artist_display}])"
+            "Rejected: artist credit mismatch (target [{src_artist_display}] vs candidate [{cand_artist_display}])"
         ))
     } else if !dur_ok {
         Some(match (prepared.duration_seconds, cand.duration_seconds) {
@@ -759,27 +1201,49 @@ pub fn evaluate_same_song(
         rejection_label.clone()
     };
 
+    let title_validation_detail = if base_ok {
+        let mut parts = vec![format!("Base title '{effective_target_base}'")];
+        if let Some(ref pfx) = inferred_title_prefix {
+            parts.push(format!("candidate-confirmed prefix '{pfx}'"));
+        }
+        parts.extend(extra_title_notes);
+        parts.join("; ")
+    } else {
+        format!("'{effective_target_base}' vs '{effective_cand_base}'")
+    };
+
+    let dur_detail = match (prepared.duration_seconds, cand.duration_seconds) {
+        (Some(v), Some(s)) => format!("{v:.0}s vs {s:.0}s"),
+        (None, _) => "source duration missing".to_string(),
+        (_, None) => "candidate duration missing".to_string(),
+    };
+
     let diagnostics = CatalogueValidationDiagnostics {
         original_source_title: prepared.original_title.clone(),
-        normalized_source_title: prepared.variant_source_title.clone(),
+        normalized_source_title: effective_cleaned_title.clone(),
         parsed_artist: prepared
             .artist_credits
             .first()
             .map(|a| a.name.clone())
             .unwrap_or_default(),
-        parsed_title: prepared.cleaned_title.clone(),
+        known_source_artists: src_artist_names,
+        parsed_title: effective_cleaned_title,
         candidate_title: cand.title.clone(),
         candidate_artist: cand_artist_display.clone(),
+        inferred_title_prefix,
+        inferred_prefix_evidence,
         target_duration_seconds: prepared.duration_seconds,
         candidate_duration_seconds: cand.duration_seconds,
         duration_diff_seconds: dur_diff,
-        normalized_target_base_title: prepared.base_title.clone(),
-        normalized_candidate_base_title: cand_base,
+        normalized_target_base_title: effective_target_base,
+        normalized_candidate_base_title: effective_cand_base,
+        title_validation_passed: base_ok,
+        title_validation_detail,
         artist_validation_passed: artist_ok,
         artist_validation_detail: if artist_ok {
             format!("Artists match ({cand_artist_display})")
         } else {
-            "Artist credit mismatch".to_string()
+            format!("Target [{src_artist_display}] vs candidate [{cand_artist_display}]")
         },
         qualifier_validation_passed: quals_ok,
         qualifier_validation_detail: quals_detail,
@@ -794,20 +1258,19 @@ pub fn evaluate_same_song(
         },
         duration_validation_passed: dur_ok,
         duration_validation_detail: if dur_ok {
-            format!(
-                "Duration compatible ({:?}s vs {:?}s)",
-                prepared.duration_seconds, cand.duration_seconds
-            )
+            format!("PASSED ({dur_detail})")
         } else {
-            format!(
-                "Duration incompatible ({:?}s vs {:?}s)",
-                prepared.duration_seconds, cand.duration_seconds
-            )
+            format!("FAILED ({dur_detail})")
         },
         source_classification: cand.media_class.as_str().to_string(),
         source_provenance: cand.source_provenance.clone(),
         collection_suffix_stripped: prepared.collection_suffix_stripped,
         validation_passed: passed,
+        final_decision: if passed {
+            "AUTO-APPROVED".to_string()
+        } else {
+            "REJECTED".to_string()
+        },
         rejection_reason: detail_reason.clone(),
     };
 
@@ -817,6 +1280,85 @@ pub fn evaluate_same_song(
         rejection_reason: detail_reason,
         diagnostics,
     }
+}
+
+fn format_candidate_diagnostic_log(
+    diag: &CatalogueValidationDiagnostics,
+    media_class: MusicMediaClass,
+) -> String {
+    let mut lines = vec![
+        format!("Original source title: {}", diag.original_source_title),
+        format!(
+            "Known source artists: {}",
+            diag.known_source_artists.join(", ")
+        ),
+        format!("Candidate artists: {}", diag.candidate_artist),
+    ];
+    if let Some(ref prefix) = diag.inferred_title_prefix {
+        lines.push(format!("Candidate-confirmed title prefix: {prefix}"));
+        if let Some(ref ev) = diag.inferred_prefix_evidence {
+            lines.push(format!("Prefix evidence: {ev}"));
+        }
+    }
+    lines.push(format!(
+        "Normalized source title: {}",
+        diag.normalized_source_title
+    ));
+    lines.push(format!("Candidate title: {}", diag.candidate_title));
+    if diag.normalized_target_base_title == diag.normalized_candidate_base_title {
+        lines.push(format!("Base title: {}", diag.normalized_target_base_title));
+    } else {
+        lines.push(format!(
+            "Base title: {} vs {}",
+            diag.normalized_target_base_title, diag.normalized_candidate_base_title
+        ));
+    }
+    lines.push(format!(
+        "Title validation: {}",
+        if diag.title_validation_passed {
+            "PASSED"
+        } else {
+            "FAILED"
+        }
+    ));
+    lines.push(format!(
+        "Artist validation: {}",
+        if diag.artist_validation_passed {
+            "PASSED"
+        } else {
+            "FAILED"
+        }
+    ));
+    lines.push(format!(
+        "Recording variant validation: {}",
+        if diag.variant_validation_passed {
+            "PASSED"
+        } else {
+            "FAILED"
+        }
+    ));
+    lines.push(format!(
+        "Qualifier validation: {}",
+        if diag.qualifier_validation_passed {
+            "PASSED"
+        } else {
+            "FAILED"
+        }
+    ));
+    lines.push(format!(
+        "Duration validation: {}",
+        diag.duration_validation_detail
+    ));
+    lines.push(format!(
+        "Source classification: {}",
+        media_class_display_label(media_class)
+    ));
+    lines.push(format!("Songs provenance: {}", diag.source_provenance));
+    lines.push(format!("Final decision: {}", diag.final_decision));
+    if let Some(ref reason) = diag.rejection_reason {
+        lines.push(format!("Reason: {reason}"));
+    }
+    lines.join(" | ")
 }
 
 /// Evaluate already-parsed Songs-filter candidates in their exact original YouTube Music order.
@@ -854,7 +1396,7 @@ pub fn select_from_songs_results(
 
     for (idx, mut cand) in raw_candidates.into_iter().enumerate() {
         cand.search_rank = Some(idx);
-        let outcome = evaluate_same_song(prepared, &cand, clean_only);
+        let mut outcome = evaluate_same_song(prepared, &cand, clean_only);
 
         // Compute supplemental match score purely for UI transparency (never used for selection).
         let scored_copy = display_scorer.score_candidate_for_ytm_upgrade(source, cand.clone());
@@ -863,15 +1405,20 @@ pub fn select_from_songs_results(
         cand.warnings = scored_copy.warnings;
 
         let in_first_five = idx < AERI_FIRST_PAGE_CANDIDATE_LIMIT;
+        let is_selected_match = selected.is_none() && in_first_five && outcome.passed;
+        outcome.diagnostics.final_decision = if is_selected_match {
+            "AUTO-APPROVED".to_string()
+        } else if outcome.passed {
+            if in_first_five {
+                "MATCHED (later rank)".to_string()
+            } else {
+                "MANUAL REVIEW (beyond first 5)".to_string()
+            }
+        } else {
+            "REJECTED".to_string()
+        };
+
         if in_first_five {
-            let artists_dbg = candidate_artist_credits(&cand)
-                .iter()
-                .map(|a| match &a.id {
-                    Some(id) => format!("{} ({id})", a.name),
-                    None => a.name.clone(),
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
             logs.push(AeriLogEntry {
                 is_warning: !outcome.passed,
                 summary: format!(
@@ -881,17 +1428,7 @@ pub fn select_from_songs_results(
                     cand.title,
                     outcome.summary_label
                 ),
-                detail: format!(
-                    "artists=[{}] dur={:?}s class={} prov={} detail={}",
-                    artists_dbg,
-                    cand.duration_seconds,
-                    cand.media_class.as_str(),
-                    cand.source_provenance,
-                    outcome
-                        .rejection_reason
-                        .as_deref()
-                        .unwrap_or("Accepted: same_song checks passed")
-                ),
+                detail: format_candidate_diagnostic_log(&outcome.diagnostics, cand.media_class),
             });
             if !outcome.passed {
                 first_five_reasons.push(format!(
@@ -932,7 +1469,7 @@ pub fn select_from_songs_results(
         });
 
         // Select the FIRST valid candidate within the first five results in original order.
-        if selected.is_none() && in_first_five && outcome.passed {
+        if is_selected_match {
             selected = Some(cand.clone());
             selected_rank = Some(idx);
         }

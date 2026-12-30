@@ -8,7 +8,7 @@
 
 **Free, open-source Windows desktop application with no ads and no telemetry** by **Parijat Das, Intense Softwares** for downloading and converting media from Spotify, YouTube Music, YouTube, Instagram, Threads, Facebook, Telegram chat exports, direct HTTP/HTTPS links, and HLS (`.m3u8`) streams. Built with Tauri 2, Rust, and Svelte 5.
 
-**Current release:** `v4.3.2` — Replaces the weighted YouTube-to-YouTube-Music matching gate with an independent Aeri-style song-discovery resolver (`search_songs_in_english` → first five Songs results → `same_song` selection), adds the Android VR `OLAK*` album song-queue substitution safeguard, preserves source video titles against Content-ID mislabeling, and verifies the full pipeline against real sanitized API fixtures.
+**Current release:** `v4.3.3` — Fixes multi-artist title prefix matching and non-ATV source artist extraction in the independent Aeri-style YouTube Music resolver (preserving linked and unlinked co-artists, merging compatible source credits, adding strictly guarded candidate-confirmed artist-prefix handling with full diagnostic evidence, and cutting false review items on the 140-track `OVERWERK (releases)` batch from 28 to 7 genuine variant/qualifier mismatches).
 
 ## Documentation & Wiki
 

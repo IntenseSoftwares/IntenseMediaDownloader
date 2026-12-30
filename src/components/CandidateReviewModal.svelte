@@ -195,6 +195,7 @@
               {#each job.candidates as c, idx}
                 {@const valReasons = validationReasons(c)}
                 {@const pct = Math.round(c.confidence * 100)}
+                {@const diag = c.validation_diagnostics}
                 <tr onclick={() => selectCandidate(idx)} style="cursor: pointer;">
                   <td><input type="radio" name="cand" checked={selectedIdx === idx} onchange={() => selectCandidate(idx)} /></td>
                   <td>
@@ -238,19 +239,38 @@
                       <div style="font-size: 10.5px;">{c.source_provenance}</div>
                     {/if}
                   </td>
-                  <td style="min-width: 240px; max-width: 340px; white-space: normal; font-size: 11.5px; line-height: 1.4;">
+                  <td style="min-width: 240px; max-width: 360px; white-space: normal; font-size: 11.5px; line-height: 1.4;">
                     <div><strong>Match score:</strong> {pct}%</div>
-                    <div><strong>Source:</strong> {sourceClassLabel(c)}</div>
+                    <div><strong>Source:</strong> {sourceClassLabel(c)}{c.source_provenance ? ` (${c.source_provenance})` : ''}</div>
                     {#if c.catalogue_validation_passed === true}
-                      <div><strong>Validation:</strong> Passed</div>
+                      <div><strong>Validation:</strong> Passed{#if diag?.final_decision} — {diag.final_decision}{/if}</div>
                     {:else if c.catalogue_validation_passed === false}
                       <div><strong>Validation:</strong> Rejected</div>
                       <div class="muted">
-                        <strong>Reason:</strong> {valReasons.length > 0 ? valReasons.join('; ') : (c.matching_basis || 'Did not meet strict catalogue validation requirements.')}
+                        <strong>Reason:</strong> {valReasons.length > 0 ? valReasons.join('; ') : (diag?.rejection_reason || c.matching_basis || 'Did not meet strict catalogue validation requirements.')}
                       </div>
                     {:else}
                       <div class="muted">
                         {[...c.rejection_reasons, ...c.warnings].join('; ') || c.matching_basis || 'Clean match'}
+                      </div>
+                    {/if}
+                    {#if diag}
+                      <div class="muted" style="margin-top: 4px; font-size: 11px; border-top: 1px solid var(--border-subtle, rgba(128,128,128,0.2)); padding-top: 4px;">
+                        <div><strong>Known source artists:</strong> {(diag.known_source_artists && diag.known_source_artists.length > 0) ? diag.known_source_artists.join(', ') : (diag.parsed_artist || '—')}</div>
+                        <div><strong>Candidate artists:</strong> {diag.candidate_artist || '—'}</div>
+                        {#if diag.inferred_title_prefix}
+                          <div title={diag.inferred_prefix_evidence || ''}>
+                            <strong>Candidate-confirmed prefix:</strong> {diag.inferred_title_prefix}
+                          </div>
+                        {/if}
+                        <div><strong>Base title:</strong> {diag.normalized_target_base_title || '—'} vs {diag.normalized_candidate_base_title || '—'}</div>
+                        <div>
+                          Title: {diag.title_validation_passed === false ? 'FAILED' : (diag.title_validation_passed === true ? 'PASSED' : '—')} ·
+                          Artist: {diag.artist_validation_passed ? 'PASSED' : 'FAILED'} ·
+                          Variant: {diag.variant_validation_passed ? 'PASSED' : 'FAILED'} ·
+                          Qualifier: {diag.qualifier_validation_passed ? 'PASSED' : 'FAILED'} ·
+                          Duration: {diag.duration_validation_passed ? 'PASSED' : 'FAILED'}
+                        </div>
                       </div>
                     {/if}
                   </td>

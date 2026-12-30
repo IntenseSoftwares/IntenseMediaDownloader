@@ -502,18 +502,32 @@ pub fn same_song_check(
         cand.channel.clone()
     };
 
+    let title_ok = !target_base.is_empty() && !cand_base.is_empty() && target_base == cand_base;
+    let title_detail = if title_ok {
+        format!("Base titles match ('{target_base}')")
+    } else if target_base.is_empty() || cand_base.is_empty() {
+        "Missing normalized title".to_string()
+    } else {
+        format!("Base title mismatch ('{target_base}' vs '{cand_base}')")
+    };
+
     let diagnostics = CatalogueValidationDiagnostics {
         original_source_title: track.title.clone(),
         normalized_source_title,
         parsed_artist: track.effective_primary_artist(),
+        known_source_artists: target_artist_hints.clone(),
         parsed_title: target_clean_title,
         candidate_title: cand.title.clone(),
         candidate_artist: candidate_artist_display,
+        inferred_title_prefix: None,
+        inferred_prefix_evidence: None,
         target_duration_seconds: track.duration_seconds,
         candidate_duration_seconds: cand.duration_seconds,
         duration_diff_seconds: duration_diff,
         normalized_target_base_title: target_base,
         normalized_candidate_base_title: cand_base,
+        title_validation_passed: title_ok,
+        title_validation_detail: title_detail,
         artist_validation_passed: artist_ok,
         artist_validation_detail: artist_detail,
         qualifier_validation_passed: qual_ok,
@@ -526,6 +540,11 @@ pub fn same_song_check(
         source_provenance: cand.source_provenance.clone(),
         collection_suffix_stripped,
         validation_passed: is_same,
+        final_decision: if is_same {
+            "AUTO-APPROVED".to_string()
+        } else {
+            "REJECTED".to_string()
+        },
         rejection_reason: (!is_same).then(|| reasons.join("; ")),
     };
 

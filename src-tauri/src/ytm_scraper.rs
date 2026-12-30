@@ -1376,7 +1376,13 @@ pub fn parse_ytm_next_track_info(data: &Value, video_id: &str) -> Option<MusicTr
     let byline_runs = renderer
         .get("longBylineText")
         .and_then(|t| t.get("runs"))
-        .and_then(|r| r.as_array());
+        .and_then(|r| r.as_array())
+        .or_else(|| {
+            renderer
+                .get("shortBylineText")
+                .and_then(|t| t.get("runs"))
+                .and_then(|r| r.as_array())
+        });
     let byline = byline_runs
         .map(|arr| {
             arr.iter()
@@ -1385,26 +1391,83 @@ pub fn parse_ytm_next_track_info(data: &Value, video_id: &str) -> Option<MusicTr
         })
         .unwrap_or_default();
 
-    let linked_artist_credits: Vec<ArtistCredit> = byline_runs
-        .map(|arr| {
-            arr.iter()
-                .filter(|run| {
-                    matches!(
-                        page_type_from_run(run),
-                        Some("MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL")
-                    )
-                })
-                .filter_map(|run| {
-                    let name = normalize_whitespace(run.get("text").and_then(|v| v.as_str())?);
-                    (!name.is_empty()).then_some(ArtistCredit {
-                        name,
-                        id: browse_id_from_run(run),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let linked_artists: Vec<String> = linked_artist_credits
+    // Extract BOTH linked artist credits (preserving browseId) AND unlinked co-artists
+    // in the artist zone before the first bullet separator (e.g. `"OVERWERK & Pilotpriest • 213K views"`
+    // where Pilotpriest has no navigationEndpoint), matching `parse_list_item_metadata()`.
+    let mut parsed_artist_credits: Vec<ArtistCredit> = Vec::new();
+    if let Some(arr) = byline_runs {
+        let mut in_artist_zone = true;
+        for (ri, run) in arr.iter().enumerate() {
+            let raw_text = run.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let trimmed = normalize_whitespace(raw_text);
+            if trimmed.is_empty() {
+                continue;
+            }
+            let pt = page_type_from_run(run);
+            let bid = browse_id_from_run(run);
+            if in_artist_zone {
+                if trimmed == "•" {
+                    if !parsed_artist_credits.is_empty() {
+                        in_artist_zone = false;
+                    }
+                    continue;
+                }
+                if ri == 0 && TYPE_TOKENS.contains(&trimmed.to_ascii_lowercase().as_str()) {
+                    continue;
+                }
+                if is_separator_run(arr, ri) || JOINER_RE.is_match(&trimmed) {
+                    continue;
+                }
+                let is_artist_kind = pt.is_none_or(|k| {
+                    k == "MUSIC_PAGE_TYPE_ARTIST" || k == "MUSIC_PAGE_TYPE_USER_CHANNEL"
+                });
+                if is_artist_kind
+                    && !looks_like_duration(&trimmed)
+                    && !ends_with_plays(&trimmed)
+                    && !VIEWS_RE.is_match(&trimmed)
+                    && !YEAR_ONLY_RE.is_match(&trimmed)
+                {
+                    if let Some(existing) = parsed_artist_credits
+                        .iter_mut()
+                        .find(|a| a.name.eq_ignore_ascii_case(&trimmed))
+                    {
+                        if existing.id.is_none() && bid.is_some() {
+                            existing.id = bid;
+                        }
+                    } else {
+                        parsed_artist_credits.push(ArtistCredit {
+                            name: trimmed,
+                            id: bid,
+                        });
+                    }
+                    continue;
+                }
+                if pt.is_some() {
+                    in_artist_zone = false;
+                }
+            }
+            if matches!(
+                pt,
+                Some("MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL")
+            ) {
+                if let Some(existing) = parsed_artist_credits
+                    .iter_mut()
+                    .find(|a| a.name.eq_ignore_ascii_case(&trimmed) && a.id.is_none())
+                {
+                    existing.id = bid;
+                } else if !parsed_artist_credits
+                    .iter()
+                    .any(|a| a.name.eq_ignore_ascii_case(&trimmed) && a.id == bid)
+                {
+                    parsed_artist_credits.push(ArtistCredit {
+                        name: trimmed,
+                        id: bid,
+                    });
+                }
+            }
+        }
+    }
+    let linked_artists: Vec<String> = parsed_artist_credits
         .iter()
         .map(|c| c.name.clone())
         .collect();
@@ -1440,9 +1503,13 @@ pub fn parse_ytm_next_track_info(data: &Value, video_id: &str) -> Option<MusicTr
         .and_then(parse_duration_text);
 
     let (artist_raw, album_raw, _dur, year, _item_type) = parse_meta_segments(&byline);
-    let artist_credits = if !linked_artist_credits.is_empty() {
-        linked_artist_credits
-    } else if !artist_raw.is_empty() {
+    let artist_credits = if !parsed_artist_credits.is_empty() {
+        parsed_artist_credits
+    } else if !artist_raw.is_empty()
+        && !VIEWS_RE.is_match(&artist_raw)
+        && !looks_like_duration(&artist_raw)
+        && !YEAR_ONLY_RE.is_match(&artist_raw)
+    {
         vec![ArtistCredit {
             name: artist_raw.clone(),
             id: None,
