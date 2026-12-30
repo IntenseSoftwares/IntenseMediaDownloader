@@ -25,6 +25,39 @@ const VIDEO_UPLOAD_HINTS: &[&str] = &[
     "music video",
 ];
 
+/// Recording-variant tokens that distinguish a remix/live/acoustic/edit/etc. from the studio track.
+/// Two entries must agree on these tokens to auto-approve during YouTube Music ATV upgrade.
+const VARIANT_TOKENS: &[&str] = &[
+    "live",
+    "acoustic",
+    "remix",
+    "remixed",
+    "cover",
+    "instrumental",
+    "karaoke",
+    "sped",
+    "slowed",
+    "reverb",
+    "nightcore",
+    "8d",
+    "demo",
+    "unplugged",
+    "orchestral",
+    "extended",
+    "mashup",
+    "rework",
+    "bootleg",
+    "edit",
+];
+
+fn extract_variant_tokens(title: &str) -> HashSet<String> {
+    normalize_for_compare(title)
+        .split_whitespace()
+        .filter(|w| VARIANT_TOKENS.contains(w))
+        .map(str::to_string)
+        .collect()
+}
+
 pub struct CandidateMatcher {
     pub auto_threshold: f64,
     pub review_threshold: f64,
@@ -203,10 +236,33 @@ impl CandidateMatcher {
         }
         breakdown.insert("album".into(), round3(album_score));
 
-        // 6. Musical qualifier / version parity
+        // 6. Musical qualifier / version parity & strict recording-variant check
         let target_quals = extract_qualifiers(&track.title);
         let cand_quals = extract_qualifiers(&cand.title);
-        let version_score = if !target_quals.is_empty() {
+        let target_variants = extract_variant_tokens(&track.title);
+        let cand_variants = extract_variant_tokens(&cand.title);
+        let variant_mismatch = target_variants != cand_variants;
+        if variant_mismatch && allow_video_duration_drift {
+            let mut extra_c: Vec<String> =
+                cand_variants.difference(&target_variants).cloned().collect();
+            let mut extra_t: Vec<String> =
+                target_variants.difference(&cand_variants).cloned().collect();
+            extra_c.sort();
+            extra_t.sort();
+            let detail = match (extra_t.is_empty(), extra_c.is_empty()) {
+                (false, false) => format!(
+                    "expected [{}], candidate has [{}]",
+                    extra_t.join(", "),
+                    extra_c.join(", ")
+                ),
+                (false, true) => format!("candidate is missing [{}]", extra_t.join(", ")),
+                _ => format!("candidate adds [{}]", extra_c.join(", ")),
+            };
+            rejections.push(format!("Recording variant mismatch: {detail}"));
+        }
+        let version_score = if variant_mismatch {
+            0.20
+        } else if !target_quals.is_empty() {
             let matched: HashSet<_> = target_quals.intersection(&cand_quals).cloned().collect();
             if matched.len() == target_quals.len() {
                 1.0
@@ -553,6 +609,34 @@ mod tests {
             dec,
             MatchDecision::AutoApproved,
             "Must not silently auto-approve OMV video!"
+        );
+    }
+
+    #[test]
+    fn refuses_auto_upgrade_when_remix_or_live_variant_mismatches() {
+        let matcher = CandidateMatcher::new(0.90, 0.55);
+        let remix_video = TrackMetadata {
+            title: "Midnight City (Summer Remix) [Official Video]".into(),
+            primary_artist: "M83".into(),
+            artists: vec!["M83".into()],
+            duration_seconds: Some(240.0),
+            video_type: Some("MUSIC_VIDEO_TYPE_OMV".into()),
+            ..Default::default()
+        };
+        let original_atv = MatchCandidate {
+            url: "https://music.youtube.com/watch?v=orig1234567".into(),
+            title: "Midnight City".into(),
+            artist: Some("M83".into()),
+            uploader: "M83 - Topic".into(),
+            duration_seconds: Some(244.0),
+            music_video_type: Some("MUSIC_VIDEO_TYPE_ATV".into()),
+            ..Default::default()
+        };
+        let (_, _, dec) = matcher.evaluate_ytm_catalogue_upgrade(&remix_video, vec![original_atv]);
+        assert_ne!(
+            dec,
+            MatchDecision::AutoApproved,
+            "Must never auto-match a Remix to the original studio Art Track!"
         );
     }
 }

@@ -30,7 +30,7 @@
         Would you like a quick tour of the application?
       </p>
       <p class="muted" style="margin: 6px 0 0; line-height: 1.5;">
-        We'll walk through Music &amp; Video, Bulk Import, Social Media, Unified Downloads, Universal Downloader, M3U8 &amp; Direct, Music Library, History, Failed, and Settings. You can also launch any page tutorial later from the <strong>Tutorial</strong> button or <strong>Settings → Tutorials &amp; Help</strong>.
+        We'll walk through Music &amp; Video, Bulk Import, Social Media, Universal Downloader, M3U8 &amp; Direct, Unified Downloads (Active, Completed &amp; All), Failed, Music Library, and Settings in top-to-bottom order. You can launch any page tutorial later from its <strong>Tutorial</strong> button or <strong>Settings → Tutorials &amp; Help</strong>.
       </p>
     </div>
 

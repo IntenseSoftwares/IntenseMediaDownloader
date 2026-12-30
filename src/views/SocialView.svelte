@@ -533,14 +533,14 @@
   }
 </script>
 
-<header class="page-header">
+<header class="page-header" data-tour="social-header">
   <div>
     <h1 class="page-title">Social Media</h1>
     <p class="page-subtitle">
       Anonymous-first extraction for public Instagram, Threads, and Facebook posts. Login is requested only when the platform requires it.
     </p>
   </div>
-  <div class="row" style="gap: 8px;">
+  <div class="row" style="gap: 8px;" data-tour="social-header-actions">
     {#if onStartTutorial}
       <button class="btn btn-ghost btn-sm" onclick={onStartTutorial} title="Open Social Media tutorial">
         <Icon name="help" size={14} /> Tutorial
@@ -590,11 +590,10 @@
     </div>
 
     <textarea
-      class="input"
-      rows="3"
-      style="width: 100%; resize: vertical; font-family: var(--font-mono); font-size: 12.5px;"
+      class="textarea"
       placeholder="Paste Instagram (/p/, /reel/, /tv/), Threads (@user/post/...), or Facebook (/reel/, /watch/?v=..., /photo/?fbid=..., fb.watch/...) links — or ordinary text containing them."
       bind:value={inputText}
+      aria-label="Social media URLs input"
     ></textarea>
 
     <div class="row" style="justify-content: space-between; margin-top: 10px; flex-wrap: wrap; gap: 8px;">
@@ -1067,7 +1066,7 @@
   {/each}
 
   <!-- Combined Batches & Centralized Queue -->
-  <section class="panel">
+  <section class="panel" data-tour="social-queue-section">
     <div class="section-head">
       <div>
         <h3 class="section-title">Social Download Queue</h3>

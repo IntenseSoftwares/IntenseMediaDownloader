@@ -60,6 +60,7 @@ The following projects were studied as technical and architectural references wh
 | **instagrapi** | MIT | https://github.com/subzeroid/instagrapi | Technical reference only (Instagram shortcode-to-media-ID encoding, GraphQL/sidecar data model fields, `video_versions` / `image_versions2` shapes, and error taxonomy). **No code copied; no Python dependency added.** |
 | **Youwee** | MIT | https://github.com/vanloctech/youwee | Architectural reference only (external `gallery-dl` CLI detection/JSON-output invocation patterns and cookie/error handling UX). **No code copied.** |
 | **Instaloader** | MIT | https://instaloader.github.io/as-module.html | Data-model reference only (`Post` / `PostSidecarNode` carousel representation). **No code copied; no Python dependency added.** |
+| **Aeri** | GPL-3.0 | https://github.com/grapedjuice/aeri | API-behavior reference only (YouTube Music InnerTube `WEB_REMIX` Songs filter params, `SOCS=CAISAiAD` anonymous consent cookie, and recording-variant/title matching invariants separating official songs from videos). **No code copied.** |
 
 ## Platform APIs
 

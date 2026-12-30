@@ -11,7 +11,7 @@
 
 Intense Media Downloader uses native Windows clipboard commands rather than WebView `navigator.clipboard.readText()`. Automatic clipboard monitoring is **off by default**.
 
-- Use the **Paste** button on **Dashboard** or **M3U8 & Direct** for one-off pastes.
+- Use the **Paste** button on **Music & Video** or **M3U8 & Direct** for one-off pastes.
 - Enable **Optional clipboard link monitoring** in **Settings → General** only if you want link detection when switching back to the app (requires clicking **Enable** in the in-app consent dialog).
 - Look for **Clipboard watch ON** in the status bar to verify whether monitoring is enabled, and click it to jump directly to Settings to turn it off.
 
@@ -31,7 +31,13 @@ Intense Media Downloader uses native Windows clipboard commands rather than WebV
 ## Spotify Playlist Caps at 100 Tracks
 
 - Spotify's unauthenticated public embed HTML commonly caps playlists at 100 tracks with no pagination cursor.
-- Intense Media Downloader marks these collections as **Partial** honestly and never fabricates missing tracks. Export the playlist to `.csv`, `.json`, or `.m3u/.m3u8` and click **Import List** on the Dashboard.
+- Intense Media Downloader marks these collections as **Partial** honestly and never fabricates missing tracks. Export the playlist to `.csv`, `.json`, or `.m3u/.m3u8` and click **Import List** on **Music & Video** (or use **Bulk Import**).
+
+## Audio Album Artwork Is Missing or Pending
+
+- In **Audio** mode, ordinary YouTube video thumbnails (`i.ytimg.com`, non-square banners, or video frames) are intentionally rejected so they never overwrite album or release folder icons.
+- Tracks awaiting manual review hold artwork uncommitted until you approve an official music candidate in **Downloads** or **Failed → Review**.
+- Missing artwork never blocks an audio download; existing folder icons or neutral fallbacks are preserved. Thumbnail `.sha256` sidecars are no longer generated (and legacy sidecars are safely removed automatically without deleting real images).
 
 ## Windows Folder Icon Does Not Update Immediately
 

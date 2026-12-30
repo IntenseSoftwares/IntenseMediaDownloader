@@ -6,7 +6,7 @@ Intense Media Downloader uses a Rust backend under Tauri 2 with a thin Svelte 5 
 Svelte 5 + TypeScript (src/)
    │  Typed invoke() commands & event listeners
    │  (activity-updated, job-updated, session-updated, direct-job-updated, universal-job-updated, social-job-updated, deps-updated, updater-status, notify-event, log-event)
-   ├── lib/tutorials.ts   Complete 10-page tour & per-page guided tutorial definitions
+   ├── lib/tutorials.ts   Complete 9-page sidebar-ordered tour & strict top-to-bottom per-page tutorial definitions
    ├── lib/windowTitle.ts Pure activity counting & authoritative unified window-title formatter
    └── components/        WelcomeTutorialModal, TutorialOverlay, CandidateReviewModal, ClipboardConsentModal, ConfirmDialog, TrackEditorModal, UpdaterPanel
    ▼
@@ -23,8 +23,8 @@ Tauri 2 Core & AppState (src-tauri/src/lib.rs)
    ├── matcher.rs         Multi-signal scoring prioritizing official MUSIC_VIDEO_TYPE_ATV Art Tracks
    ├── ytdlp.rs           MediaExtractor trait + standalone yt-dlp.exe engine (OS argv, kill_on_drop)
    ├── ffmpeg.rs          FFmpeg/FFprobe stream probe, 6-format conversion, honest quality report, first-frame decode
-   ├── artwork.rs         Image validation, mandatory 1:1 square center-crop, SHA-256 atomic cache
-   ├── folder_icon.rs     Multi-size ICO (16–256), atomic writes, SHA-256 reuse, desktop.ini preservation, SHChangeNotify
+   ├── artwork.rs         Strict Audio-mode artwork eligibility, square 1:1 validation, atomic disk cache (no thumbnail .sha256 sidecars)
+   ├── folder_icon.rs     Multi-size ICO (16–256), atomic writes, ICO validity reuse (no .imd_icon.sha256 sidecar), desktop.ini preservation, SHChangeNotify
    ├── tagger.rs          lofty 6-format tag & square front-cover writer + read-back verification
    ├── naming.rs          Windows-safe templates, Topic/Release cleanup, Artist/Release & Artist/Album hierarchy
    ├── direct_dl.rs       Streamed HTTP direct downloader (redirects, Range resume) + FFmpeg HLS .m3u8 engine

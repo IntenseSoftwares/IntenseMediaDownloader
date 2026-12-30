@@ -162,7 +162,10 @@ pub fn from_track_job(job: &TrackJob) -> ActivityJob {
         "needs_authorization" => "awaiting_authorization",
         other => other,
     };
-    let is_active = matches!(status, "downloading" | "converting" | "ready");
+    let is_active = matches!(
+        status,
+        "downloading" | "converting" | "resolving" | "verifying" | "ready"
+    );
     let is_terminal = matches!(status, "completed" | "skipped" | "failed" | "cancelled");
     let has_file = job
         .output_path
@@ -265,9 +268,15 @@ pub fn from_track_job(job: &TrackJob) -> ActivityJob {
         conversion_state,
         retries_used: job.retries_used,
         can_retry: matches!(status, "failed" | "cancelled"),
-        can_pause: matches!(status, "downloading" | "converting" | "ready" | "pending"),
+        can_pause: matches!(
+            status,
+            "downloading" | "converting" | "resolving" | "verifying" | "ready" | "pending"
+        ),
         can_resume: status == "paused",
-        can_cancel: matches!(status, "downloading" | "converting" | "ready" | "pending"),
+        can_cancel: matches!(
+            status,
+            "downloading" | "converting" | "resolving" | "verifying" | "ready" | "pending"
+        ),
         can_review: matches!(
             status,
             "awaiting_review" | "awaiting_authorization" | "failed"
@@ -275,7 +284,11 @@ pub fn from_track_job(job: &TrackJob) -> ActivityJob {
         can_remove: !is_active || status == "ready",
         can_open_file: has_file && is_terminal,
         can_open_folder: has_folder,
-        can_delete_file: has_file && !matches!(status, "downloading" | "converting"),
+        can_delete_file: has_file
+            && !matches!(
+                status,
+                "downloading" | "converting" | "resolving" | "verifying"
+            ),
         collection_name: job.collection_name.clone(),
         source_kind: job.source_kind.clone(),
         is_fallback_source: job.is_fallback_source,
@@ -294,7 +307,7 @@ pub fn from_direct_job(job: &DirectDownloadJob) -> ActivityJob {
     let source = if is_hls { SOURCE_M3U8 } else { SOURCE_DIRECT };
     let status = match job.status {
         DirectDownloadStatus::Pending => "pending",
-        DirectDownloadStatus::Inspecting => "downloading",
+        DirectDownloadStatus::Inspecting => "resolving",
         DirectDownloadStatus::Downloading => "downloading",
         DirectDownloadStatus::Paused => "paused",
         DirectDownloadStatus::Completed => "completed",
@@ -330,7 +343,7 @@ pub fn from_direct_job(job: &DirectDownloadJob) -> ActivityJob {
         .is_some_and(|p| !p.trim().is_empty());
     let completed_at = (status == "completed").then(|| job.updated_at.clone());
     let provider = if is_hls { "hls" } else { "direct" }.to_string();
-    let is_active = status == "downloading";
+    let is_active = matches!(status, "downloading" | "resolving");
 
     ActivityJob {
         id: format!("{source}:{}", job.id),
@@ -408,11 +421,10 @@ pub fn from_universal_job(job: &UniversalJob) -> ActivityJob {
     };
     let status = match job.status {
         UniversalJobStatus::Pending => "pending",
-        UniversalJobStatus::InspectingUrl | UniversalJobStatus::ResolvingResource => "downloading",
+        UniversalJobStatus::InspectingUrl | UniversalJobStatus::ResolvingResource => "resolving",
         UniversalJobStatus::Downloading | UniversalJobStatus::DownloadCompleted => "downloading",
-        UniversalJobStatus::PreparingConversion
-        | UniversalJobStatus::Converting
-        | UniversalJobStatus::VerifyingOutput => "converting",
+        UniversalJobStatus::PreparingConversion | UniversalJobStatus::Converting => "converting",
+        UniversalJobStatus::VerifyingOutput => "verifying",
         UniversalJobStatus::Paused => "paused",
         UniversalJobStatus::Completed => "completed",
         UniversalJobStatus::Failed => "failed",
@@ -507,7 +519,10 @@ pub fn from_universal_job(job: &UniversalJob) -> ActivityJob {
             .unwrap_or_default(),
     };
 
-    let is_active = matches!(status, "downloading" | "converting");
+    let is_active = matches!(
+        status,
+        "downloading" | "converting" | "resolving" | "verifying"
+    );
     let has_file = job
         .output_path
         .as_deref()
@@ -597,13 +612,13 @@ pub fn from_universal_job(job: &UniversalJob) -> ActivityJob {
 /// Normalize a `SocialDownloadJob` (Instagram, Threads, Facebook) into an `ActivityJob`.
 pub fn from_social_job(job: &SocialDownloadJob) -> ActivityJob {
     let status = match job.status {
-        SocialJobStatus::Resolving => "downloading",
+        SocialJobStatus::Resolving => "resolving",
         SocialJobStatus::PreviewReady => "pending",
         SocialJobStatus::AwaitingAuthorization => "awaiting_authorization",
         SocialJobStatus::Pending => "pending",
         SocialJobStatus::Downloading => "downloading",
         SocialJobStatus::Converting => "converting",
-        SocialJobStatus::Verifying => "converting",
+        SocialJobStatus::Verifying => "verifying",
         SocialJobStatus::Paused => "paused",
         SocialJobStatus::Completed => "completed",
         SocialJobStatus::Failed => "failed",
@@ -654,7 +669,10 @@ pub fn from_social_job(job: &SocialDownloadJob) -> ActivityJob {
         })
         .unwrap_or_else(|| format!("{} · {}", job.platform.display_name(), job.filename_hint));
 
-    let is_active = matches!(status, "downloading" | "converting");
+    let is_active = matches!(
+        status,
+        "downloading" | "converting" | "resolving" | "verifying"
+    );
     let has_file = job
         .output_path
         .as_deref()
@@ -834,17 +852,21 @@ pub fn compute_unified_summary(
     for item in &all {
         match item.source.as_str() {
             SOURCE_SOCIAL => match item.status.as_str() {
-                "downloading" | "converting" => summary.social_running += 1,
+                "downloading" | "converting" | "resolving" | "verifying" => {
+                    summary.social_running += 1
+                }
                 "pending" => summary.social_pending += 1,
                 _ => {}
             },
             SOURCE_UNIVERSAL => match item.status.as_str() {
-                "downloading" | "converting" => summary.universal_running += 1,
+                "downloading" | "converting" | "resolving" | "verifying" => {
+                    summary.universal_running += 1
+                }
                 "pending" => summary.universal_pending += 1,
                 _ => {}
             },
             SOURCE_CONVERSION => {
-                if item.status == "converting" {
+                if matches!(item.status.as_str(), "converting" | "verifying") {
                     summary.conversion_running += 1;
                 }
             }
@@ -1016,7 +1038,12 @@ pub async fn clear_by_status(
     let wanted: std::collections::HashSet<&str> = statuses
         .iter()
         .map(String::as_str)
-        .filter(|s| !matches!(*s, "downloading" | "converting" | "running"))
+        .filter(|s| {
+            !matches!(
+                *s,
+                "downloading" | "converting" | "resolving" | "verifying" | "running" | "ready"
+            )
+        })
         .collect();
     if wanted.is_empty() {
         return Ok(0);
@@ -1051,7 +1078,10 @@ pub async fn delete_disk_file(
     id: &str,
 ) -> Result<bool, String> {
     let item = get_details(db, social, id).ok_or_else(|| "Activity record not found.".to_string())?;
-    if matches!(item.status.as_str(), "downloading" | "converting") {
+    if matches!(
+        item.status.as_str(),
+        "downloading" | "converting" | "resolving" | "verifying"
+    ) {
         return Err("Cancel this active job before deleting its file.".to_string());
     }
     if item.source == SOURCE_MUSIC_VIDEO {

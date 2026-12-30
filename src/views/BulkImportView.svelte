@@ -566,7 +566,7 @@
   });
 </script>
 
-<div class="page-header">
+<div class="page-header" data-tour="bulk-header">
   <div>
     <h1 class="page-title">Bulk Import</h1>
     <p class="page-subtitle">Extract Spotify, YouTube, Instagram, Threads, Facebook, M3U8, direct files, and webpages from exports or text</p>
@@ -766,7 +766,7 @@
       </div>
 
       <!-- Output & Duplicate Settings Strip -->
-      <div class="grid-4">
+      <div class="grid-4" data-tour="bulk-output-settings">
         <div class="field" style="grid-column: span 2;">
           <span class="field-label">Output location</span>
           <div class="row">
@@ -815,7 +815,7 @@
       </div>
 
       <!-- Preview Toolbar -->
-      <div class="row-wrap" style="justify-content: space-between; gap: 8px;">
+      <div class="row-wrap" style="justify-content: space-between; gap: 8px;" data-tour="bulk-preview-toolbar">
         <div class="row-wrap" style="gap: 6px;">
           <select class="select" style="width: 145px;" bind:value={statusFilter} aria-label="Filter extracted entries">
             <option value="all">All supported ({supportedItems.length})</option>
@@ -853,6 +853,7 @@
       </div>
 
       <!-- Compact Supported Links Table -->
+      <div data-tour="bulk-preview-table">
       {#if supportedItems.length === 0}
         <div class="empty-state" style="padding: 24px;">
           <h3>No supported links found</h3>
@@ -932,6 +933,7 @@
           </table>
         </div>
       {/if}
+      </div>
 
       <!-- Separate Unsupported URLs Table -->
       {#if unsupportedItems.length > 0}

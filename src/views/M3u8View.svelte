@@ -198,7 +198,7 @@
   <section class="panel" data-tour="m3u8-input" style="display: flex; flex-direction: column; gap: 12px;">
     <div class="section-head" style="margin-bottom: 0;">
       <h2 class="section-title">Download URLs (.m3u8, .mp4, .mkv, .mp3, .flac, .zip, .pdf, images…)</h2>
-      <div class="row">
+      <div class="row" data-tour="m3u8-input-actions">
         <button class="btn btn-sm" onclick={pasteDirectUrl} title="Paste URL from clipboard">
           <Icon name="paste" size={13} /> Paste
         </button>
@@ -213,7 +213,7 @@
       aria-label="Direct and M3U8 URLs"
     ></textarea>
 
-    <div class="grid-3">
+    <div class="grid-3" data-tour="m3u8-output-opts">
       <div class="field" style="grid-column: span 2;">
         <span class="field-label">Destination Folder</span>
         <div class="row">
@@ -309,6 +309,7 @@
     </div>
   {/if}
 
+  <div data-tour="m3u8-queue-section">
   {#if downloads.length === 0}
     <div class="empty-state">
       <h3>No direct or HLS downloads yet</h3>
@@ -401,6 +402,7 @@
       </table>
     </div>
   {/if}
+  </div>
 </div>
 
 {#if confirmAction}

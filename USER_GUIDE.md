@@ -49,8 +49,8 @@ Paste a channel Releases URL (for example `https://www.youtube.com/@Timecop1983/
 
 1. Creates `Downloads/<Artist Name>/` with the channel avatar as its Windows folder icon.
 2. Creates each `Downloads/<Artist Name>/<Release Name>/` folder with its release artwork icon.
-3. **Finishes folder icon setup before starting audio downloads.**
-4. Preserves per-track metadata and enforces square 1:1 album covers (center-cropping 16:9 thumbnails only as a last resort).
+3. **Finishes folder icon setup before starting audio downloads** when verified official artwork is available.
+4. Preserves per-track metadata and enforces strict square 1:1 music artwork eligibility in **Audio** mode: official YouTube Music album/playlist/channel artwork and validated Art Track covers are preferred, ordinary YouTube video thumbnails are **never** assigned as album or release artwork, pending reviews do not commit or overwrite folder icons, and missing artwork falls back gracefully without blocking downloads.
 
 ## Social Media Downloader (Instagram, Threads & Facebook)
 
@@ -99,17 +99,20 @@ Open **Universal** in the sidebar for general-purpose file downloads and local f
 2. Each file's **real format** is detected using file signatures and container probes (flagging mismatches such as a PNG renamed `.jpg`).
 3. Pick a **Quick Preset** (only presets whose required engine is installed are shown) or choose a valid output format per file or in bulk.
 
-## Unified Downloads, History & Failed
+## Unified Downloads & Failed
 
-- **Downloads** is the single unified manager for **every** job in the app: Spotify, YouTube, YouTube Music, Instagram, Threads, Facebook, Direct HTTP, HLS (`.m3u8`), Universal Downloader, and local conversions. Filter by category, provider, operation, status, or date.
-- **History** displays all completed, skipped, failed, and cancelled records across every provider (plus a **Sessions & Batches** tab for grouped collections and imports). Removing history never deletes files on disk.
+- **Downloads** is the single unified activity manager for **every** job in the app: Spotify, YouTube, YouTube Music, Instagram, Threads, Facebook, Direct HTTP, HLS (`.m3u8`), Universal Downloader, and local conversions. It combines **Active**, **Completed**, and **All** views in one page (plus **Sessions & Batches** for grouped collections and imports) — there is no separate History sidebar page, while all existing SQLite history records are preserved intact.
+- Filter by lifecycle view, provider, media category (`Music`, `Video`, `Image`, `Document`, `Archive`, `Other`), operation, status, or date. Removing activity records never deletes files on disk.
 - **Failed** aggregates errors across every subsystem, separates ordinary failures from **Needs Review / Auth**, and dispatches retries directly back to each job's original backend engine.
 
 ## Guided Tutorials & Help
 
-- On first launch, choose **Start Tutorial** for a complete 10-page guided tour or **Skip for Now** (remembered persistently in SQLite).
-- Every main page has a **Tutorial** button in its header for its dedicated walkthrough.
+- On first launch, choose **Start Tutorial** for a complete 9-section top-to-bottom guided tour or **Skip for Now** (remembered persistently in SQLite).
+- Every main page has a **Tutorial** button in its header for its dedicated, top-to-bottom walkthrough with automatic smooth scrolling clear of fixed headers.
 - Open **Settings → Tutorials & Help** to replay the full tour, launch any page tutorial, restart tutorial completion flags, or reset the first-launch welcome prompt.
+
+### Universal Convert Tab Quality & Security
+
 4. Expand **Quality Options** to adjust only settings relevant to that category (image dimensions/quality/background/transparency, video remux-vs-transcode/codec/CRF/resolution/subtitles/chapters, audio bitrate/sample rate/metadata, Markdown HTML sanitization, archive compression level/structure/optional 7Z password).
 5. All conversions run **100% locally** with zero cloud uploads.
 
@@ -137,10 +140,9 @@ Open **Universal** in the sidebar for general-purpose file downloads and local f
 
 Open **M3U8 & Direct** in the sidebar for streamed HTTP files (redirects, HTTP Range resume) and HLS `.m3u8` playlists (master/media detection, resolution selector, live recording stop, honest DRM refusal). Direct downloads are tracked with separate IDs and combined accurately with track jobs in the window title count.
 
-## Managing Queue, History, Failed & Restart Recovery
+## Managing Activity, Failed & Restart Recovery
 
-- **Downloads:** Filter by status (including **Ready**), provider, or mode; pause/cancel active or queued items; retry; copy source URL; remove entries; clear pending, completed, or cancelled records.
-- **History:** Filter by search, provider, status, or date; delete individual, selected, or all inactive records.
+- **Downloads:** Switch between **Active**, **Completed**, and **All** (or **Sessions & Batches**); filter by provider, media category, operation, status (including **Resolving**, **Verifying**, and **Ready**), or date; pause/cancel active or queued items; retry; copy source URL; remove records without deleting disk files; or clear inactive/completed/cancelled records.
 - **Failed:** Retry one, selected, or all failed/paused/cancelled entries; use **Review** for items needing approval; expand **Diagnostics** to inspect stage statuses and errors.
 - **Restart recovery:** On launch, orphaned running jobs are reconciled to **Paused** (keeping valid `.part` files), jobs awaiting approval remain held, completed jobs are never restarted, and an interrupted-queue banner lets you resume eligible items.
 - Removing database records **never** deletes files on disk. Use **Downloads → Info → Delete File from Disk…** to delete a media file explicitly.

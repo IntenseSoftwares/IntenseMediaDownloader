@@ -1,11 +1,11 @@
 //! Windows Explorer folder icon generator.
-//! - Generates multi-resolution `.ico` (16..256) from square center-cropped artwork.
-//! - Reuses valid existing icons when artwork hash matches (never regenerates needlessly).
+//! - Generates multi-resolution `.ico` (16..256) from validated square artwork.
+//! - Reuses valid existing icons by checking file existence and ICO integrity (no `.sha256` sidecars).
 //! - Uses atomic temp-file writes to prevent partial icon or `desktop.ini` files.
 //! - Preserves unrelated sections/keys in existing `desktop.ini`.
 //! - Applies Win32 hidden/system/readonly attributes and broadcasts `SHChangeNotify`.
 
-use crate::artwork::{atomic_write_bytes, crop_center_square, sha256_bytes, ArtworkManager};
+use crate::artwork::{atomic_write_bytes, crop_center_square, ArtworkManager};
 use crate::ffmpeg::FFmpegTools;
 use image::imageops::FilterType;
 use image::DynamicImage;
@@ -15,9 +15,46 @@ use std::path::{Path, PathBuf};
 
 const ICON_SIZES: &[u32] = &[16, 24, 32, 48, 64, 128, 256];
 pub const DEFAULT_ICO_FILENAME: &str = "album_cover.ico";
-const HASH_FILENAME: &str = ".imd_icon.sha256";
+const LEGACY_ICON_HASH_FILENAME: &str = ".imd_icon.sha256";
 
-/// Remove stale temporary video clips left by older icon-helper scripts.
+/// Safely remove legacy thumbnail/icon SHA-256 sidecar files (never deletes actual images
+/// or executable/installer verification checksums).
+pub fn cleanup_stale_thumbnail_checksum_sidecars(folder: &Path) -> usize {
+    if !folder.is_dir() {
+        return 0;
+    }
+    let mut removed = 0usize;
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return 0;
+    };
+    const IMAGE_EXTS: &[&str] = &[".jpg", ".jpeg", ".png", ".webp", ".ico", ".gif", ".bmp", ".img"];
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let low = name.to_lowercase();
+        let is_thumb_sidecar = low == LEGACY_ICON_HASH_FILENAME
+            || (low.ends_with(".sha256")
+                && IMAGE_EXTS
+                    .iter()
+                    .any(|ext| low.strip_suffix(".sha256").is_some_and(|stem| stem.ends_with(ext))))
+            || (low.starts_with("album_cover.") && low.ends_with(".sha256"));
+        if is_thumb_sidecar {
+            #[cfg(target_os = "windows")]
+            clear_windows_attributes(&p);
+            if std::fs::remove_file(&p).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+/// Remove stale temporary video clips and legacy icon `.sha256` sidecars left by older versions.
 pub fn cleanup_stale_temp_clips(folder: &Path) {
     for ext in ["mp4", "webm", "mkv", "m4v", "part"] {
         let candidate = folder.join(format!("album_cover.{ext}"));
@@ -25,6 +62,18 @@ pub fn cleanup_stale_temp_clips(folder: &Path) {
             let _ = std::fs::remove_file(candidate);
         }
     }
+    let _ = cleanup_stale_thumbnail_checksum_sidecars(folder);
+}
+
+/// Return true if `folder` already has a valid `album_cover.ico` and `desktop.ini` reference.
+pub fn has_committed_folder_icon(folder: &Path) -> bool {
+    let ico_path = folder.join(DEFAULT_ICO_FILENAME);
+    let ini_path = folder.join("desktop.ini");
+    if !is_valid_ico_file(&ico_path) {
+        return false;
+    }
+    std::fs::read_to_string(&ini_path)
+        .is_ok_and(|c| c.contains(&format!("IconResource={DEFAULT_ICO_FILENAME},0")))
 }
 
 /// Check if an existing ICO file on disk is readable and contains at least one valid icon entry.
@@ -255,12 +304,6 @@ fn set_folder_icon_attributes(folder: &Path, ini_path: &Path, ico_path: &Path) {
             SetFileAttributesW(icw.as_ptr(), FILE_ATTRIBUTE_HIDDEN);
         }
 
-        let hash_path = folder.join(HASH_FILENAME);
-        if hash_path.exists() {
-            let hw = to_wide_null(&hash_path);
-            SetFileAttributesW(hw.as_ptr(), FILE_ATTRIBUTE_HIDDEN);
-        }
-
         SHChangeNotify(
             SHCNE_UPDATEDIR as i32,
             SHCNF_PATHW,
@@ -270,27 +313,62 @@ fn set_folder_icon_attributes(folder: &Path, ini_path: &Path, ico_path: &Path) {
     }
 }
 
-/// Apply pre-fetched validated square artwork bytes directly to `folder` as its Explorer icon.
-/// Reuses existing valid ICO when the artwork SHA-256 hash matches.
+/// Apply pre-fetched validated square artwork bytes directly to `folder` as its Explorer icon
+/// using atomic writes (without creating any `.sha256` sidecar file).
+/// If `overwrite_existing` is false and a valid `album_cover.ico` already exists, it is reused
+/// (repairing `desktop.ini` if missing).
 pub fn apply_folder_icon_from_bytes(
     folder: &Path,
     image_bytes: &[u8],
     folder_type: &str,
     save_preview_png: bool,
 ) -> Result<String, String> {
+    apply_folder_icon_from_bytes_inner(folder, image_bytes, folder_type, save_preview_png, true)
+}
+
+pub fn commit_folder_icon_if_absent(
+    folder: &Path,
+    image_bytes: &[u8],
+    folder_type: &str,
+    save_preview_png: bool,
+) -> Result<String, String> {
+    apply_folder_icon_from_bytes_inner(folder, image_bytes, folder_type, save_preview_png, false)
+}
+
+fn apply_folder_icon_from_bytes_inner(
+    folder: &Path,
+    image_bytes: &[u8],
+    folder_type: &str,
+    save_preview_png: bool,
+    overwrite_existing: bool,
+) -> Result<String, String> {
     if !folder.is_dir() {
         return Err(format!("Target folder missing: {}", folder.display()));
     }
     cleanup_stale_temp_clips(folder);
 
-    let hash = sha256_bytes(image_bytes);
     let ico_path = folder.join(DEFAULT_ICO_FILENAME);
-    let hash_path = folder.join(HASH_FILENAME);
     let ini_path = folder.join("desktop.ini");
+    let png_path = folder.join("album_cover.png");
 
-    let existing_hash = std::fs::read_to_string(&hash_path).unwrap_or_default();
-    if existing_hash.trim() == hash && is_valid_ico_file(&ico_path) {
-        // Ensure desktop.ini still points to the valid icon (recovery if deleted/corrupted)
+    // Reuse existing valid icon when not overwriting, or when preview PNG matches byte-for-byte.
+    let existing_ico_valid = is_valid_ico_file(&ico_path);
+    let matches_existing_png = save_preview_png
+        && existing_ico_valid
+        && png_path.is_file()
+        && std::fs::read(&png_path).is_ok_and(|existing| {
+            image::load_from_memory(image_bytes)
+                .ok()
+                .and_then(|img| {
+                    let sq = crop_center_square(&img);
+                    let mut buf = Cursor::new(Vec::new());
+                    sq.write_to(&mut buf, image::ImageFormat::Png).ok()?;
+                    Some(buf.into_inner() == existing)
+                })
+                .unwrap_or(false)
+        });
+
+    if (!overwrite_existing && existing_ico_valid) || matches_existing_png {
         let ini_ok = std::fs::read_to_string(&ini_path)
             .is_ok_and(|c| c.contains(&format!("IconResource={DEFAULT_ICO_FILENAME},0")));
         if !ini_ok {
@@ -301,7 +379,6 @@ pub fn apply_folder_icon_from_bytes(
     }
 
     if save_preview_png {
-        let png_path = folder.join("album_cover.png");
         if let Ok(img) = image::load_from_memory(image_bytes) {
             let sq = crop_center_square(&img);
             let mut png_buf = Cursor::new(Vec::new());
@@ -316,9 +393,6 @@ pub fn apply_folder_icon_from_bytes(
     }
 
     write_multi_size_ico(image_bytes, &ico_path)?;
-    #[cfg(target_os = "windows")]
-    clear_windows_attributes(&hash_path);
-    let _ = atomic_write_bytes(&hash_path, hash.as_bytes());
     apply_windows_folder_icon(folder, DEFAULT_ICO_FILENAME, folder_type)?;
     Ok("Folder icon applied".to_string())
 }
@@ -439,6 +513,22 @@ mod tests {
         // Second call with identical image bytes reuses valid ICO!
         let st2 = apply_folder_icon_from_bytes(tmp.path(), &png_bytes, "Music", true).unwrap();
         assert!(st2.contains("reused"), "Expected reuse, got: {st2}");
+
+        // Must never create a `.sha256` sidecar file for icons/thumbnails.
+        assert!(!tmp.path().join(LEGACY_ICON_HASH_FILENAME).exists());
+
+        // Legacy sidecar files are cleaned up safely while keeping real image files.
+        std::fs::write(tmp.path().join(LEGACY_ICON_HASH_FILENAME), "deadbeef").unwrap();
+        std::fs::write(tmp.path().join("album_cover.png.sha256"), "deadbeef").unwrap();
+        std::fs::write(tmp.path().join("setup.exe.sha256"), "keep-me").unwrap();
+        let cleaned = cleanup_stale_thumbnail_checksum_sidecars(tmp.path());
+        assert_eq!(cleaned, 2);
+        assert!(tmp.path().join("album_cover.png").is_file());
+        assert!(tmp.path().join(DEFAULT_ICO_FILENAME).is_file());
+        assert!(
+            tmp.path().join("setup.exe.sha256").is_file(),
+            "Must never remove installer/executable checksum files"
+        );
 
         // Delete desktop.ini and verify recovery!
         #[cfg(target_os = "windows")]

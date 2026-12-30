@@ -4,6 +4,7 @@
  */
 
 :root {
+  color-scheme: dark;
   --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
 
@@ -87,6 +88,7 @@
 
 /* ── LIGHT: Intense Indigo (cool crisp daylight surface) ── */
 :root[data-theme='light'] {
+  color-scheme: light;
   --bg-canvas: #f2f4f8;
   --bg-sidebar: #e7ebf2;
   --bg-surface: #ffffff;
@@ -540,18 +542,56 @@ html, body, #app {
   padding: 7px 10px;
   font: inherit;
   outline: none;
+  caret-color: var(--accent);
+  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-width: thin;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
-.input:focus, .select:focus, .textarea:focus {
+.input::placeholder, .textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+.input:focus, .select:focus, .textarea:focus,
+.input:focus-visible, .select:focus-visible, .textarea:focus-visible {
   border-color: var(--accent);
   box-shadow: var(--focus-ring);
+  outline: none;
+}
+.input:disabled, .select:disabled, .textarea:disabled {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  border-color: var(--border);
+  opacity: 0.7;
+  cursor: not-allowed;
 }
 .textarea {
-  resize: vertical;
-  min-height: 76px;
+  resize: none;
+  min-height: 88px;
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.5;
+}
+.textarea::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.textarea::-webkit-scrollbar-track {
+  background: transparent;
+}
+.textarea::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+.textarea::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+.textarea::-webkit-resizer {
+  display: none;
 }
 .select {
   cursor: pointer;

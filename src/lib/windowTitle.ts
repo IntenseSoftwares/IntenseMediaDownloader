@@ -287,7 +287,13 @@ export function resolveUnifiedWindowTitle(
   for (const a of activities) {
     if (seen.has(a.id)) continue;
     seen.add(a.id);
-    if (a.status === 'downloading' || a.status === 'converting') {
+    if (
+      a.status === 'downloading' ||
+      a.status === 'converting' ||
+      a.status === 'resolving' ||
+      a.status === 'verifying' ||
+      a.status === 'running'
+    ) {
       activeCount++;
       activeTotal++;
       if (a.session_id) activeSessions.add(a.session_id);
@@ -309,10 +315,27 @@ export function resolveUnifiedWindowTitle(
         if (seen.has(a.id)) continue;
         seen.add(a.id);
         if (a.session_id && activeSessions.has(a.session_id)) {
-          if (['downloading', 'converting', 'ready', 'completed', 'skipped'].includes(a.status)) {
+          if (
+            [
+              'downloading',
+              'converting',
+              'resolving',
+              'verifying',
+              'running',
+              'ready',
+              'completed',
+              'skipped',
+            ].includes(a.status)
+          ) {
             sessionMembers++;
           }
-        } else if (a.status === 'downloading' || a.status === 'converting') {
+        } else if (
+          a.status === 'downloading' ||
+          a.status === 'converting' ||
+          a.status === 'resolving' ||
+          a.status === 'verifying' ||
+          a.status === 'running'
+        ) {
           sessionMembers++;
         }
       }

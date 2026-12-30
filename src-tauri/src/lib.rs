@@ -2363,6 +2363,19 @@ pub fn run() {
                 }
             });
 
+            let cleaned_sidecars =
+                crate::folder_icon::cleanup_stale_thumbnail_checksum_sidecars(
+                    &get_artwork_cache_dir(),
+                );
+            if cleaned_sidecars > 0 {
+                logs.info(
+                    "artwork",
+                    format!("Removed {cleaned_sidecars} legacy thumbnail checksum sidecar file(s)."),
+                    "",
+                    None,
+                );
+            }
+
             logs.info(
                 "system",
                 format!("{APP_NAME} v{APP_VERSION} started ({COMPANY_NAME})."),

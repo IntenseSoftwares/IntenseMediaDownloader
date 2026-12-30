@@ -13,15 +13,18 @@
 //!   Stage 7: Start media downloads
 
 use crate::artwork::{
-    detect_is_likely_playlist_collage, upgrade_ytm_square_artwork_url, ArtworkManager,
-    ArtworkSourceKind,
+    classify_audio_artwork_url, detect_is_likely_playlist_collage, is_ordinary_video_thumbnail_url,
+    upgrade_ytm_square_artwork_url, ArtworkManager, ArtworkSourceKind,
 };
 use crate::cookies::CookieManager;
 use crate::db::{dump_manifest_to_file, Database};
 use crate::deps::DependencyManager;
 use crate::enrichers::MetadataEnrichers;
 use crate::ffmpeg::FFmpegTools;
-use crate::folder_icon::{apply_folder_icon_from_bytes, create_folder_icon};
+use crate::folder_icon::{
+    apply_folder_icon_from_bytes, commit_folder_icon_if_absent, create_folder_icon,
+    has_committed_folder_icon,
+};
 use crate::logging::ActivityBus;
 use crate::matcher::CandidateMatcher;
 use crate::models::{
@@ -421,15 +424,24 @@ impl PipelineService {
             if let Some(vid) = vid_opt {
                 source_ids.insert("youtube".into(), vid);
             }
-            // Prefer YouTube Music square artwork over 16:9 yt-dlp video thumbnail!
-            let artwork = ytm_info
-                .as_ref()
-                .and_then(|m| m.artwork_url.clone())
-                .or_else(|| {
-                    info.get("thumbnail")
-                        .and_then(|v| v.as_str())
-                        .map(upgrade_ytm_square_artwork_url)
-                });
+            // Separate official music artwork from ordinary video thumbnails in Audio mode!
+            let artwork = if mode == DownloadMode::Audio {
+                ytm_info
+                    .as_ref()
+                    .filter(|m| m.is_atv())
+                    .and_then(|m| m.artwork_url.clone())
+                    .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                    .map(|u| upgrade_ytm_square_artwork_url(&u))
+            } else {
+                ytm_info
+                    .as_ref()
+                    .and_then(|m| m.artwork_url.clone())
+                    .or_else(|| {
+                        info.get("thumbnail")
+                            .and_then(|v| v.as_str())
+                            .map(upgrade_ytm_square_artwork_url)
+                    })
+            };
             let track = TrackMetadata {
                 title: title.clone(),
                 primary_artist: artist.clone(),
@@ -610,16 +622,24 @@ impl PipelineService {
                     } else {
                         raw_uploader
                     });
-                    // Prefer square YTM row thumbnail over 16:9 entry thumbnail
-                    let entry_thumb = row_opt.and_then(|r| r.artwork_url.clone()).or_else(|| {
-                        entry
-                            .get("thumbnails")
-                            .and_then(|ts| ts.as_array())
-                            .and_then(|a| a.last())
-                            .and_then(|t| t.get("url"))
-                            .and_then(|v| v.as_str())
-                            .map(upgrade_ytm_square_artwork_url)
-                    });
+                    // In Audio mode, only attach artwork from a verified official ATV row (never ordinary video thumbnails).
+                    let entry_thumb = if mode == DownloadMode::Audio {
+                        row_opt
+                            .filter(|r| r.video_type.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV"))
+                            .and_then(|r| r.artwork_url.clone())
+                            .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                            .map(|u| upgrade_ytm_square_artwork_url(&u))
+                    } else {
+                        row_opt.and_then(|r| r.artwork_url.clone()).or_else(|| {
+                            entry
+                                .get("thumbnails")
+                                .and_then(|ts| ts.as_array())
+                                .and_then(|a| a.last())
+                                .and_then(|t| t.get("url"))
+                                .and_then(|v| v.as_str())
+                                .map(upgrade_ytm_square_artwork_url)
+                        })
+                    };
                     let mut source_ids = HashMap::new();
                     source_ids.insert("youtube".into(), vid);
                     tracks.push(TrackMetadata {
@@ -674,7 +694,13 @@ impl PipelineService {
                         },
                         album: row.album,
                         duration_seconds: row.duration_seconds,
-                        artwork_url: row.artwork_url,
+                        artwork_url: if row.video_type.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV")
+                        {
+                            row.artwork_url
+                                .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                        } else {
+                            None
+                        },
                         track_number: Some((idx + 1) as u32),
                         collection_position: Some((idx + 1) as u32),
                         source_ids,
@@ -706,12 +732,24 @@ impl PipelineService {
             .map(clean_topic_author)
             .filter(|s| !s.is_empty());
 
-        // B. Separate Release/Playlist artwork: square playlist art first, then first valid track art
-        let artwork = info
-            .as_ref()
-            .and_then(extract_best_release_artwork)
-            .or_else(|| ytm_pl_info.as_ref().and_then(|p| p.artwork_url.clone()))
-            .or_else(|| tracks.iter().find_map(|t| t.artwork_url.clone()));
+        // B. Separate Release/Playlist artwork: official square playlist/release art only.
+        // In Audio mode, never use unvalidated video thumbnails or non-ATV rows as release cover art.
+        let artwork = if mode == DownloadMode::Audio {
+            ytm_pl_info
+                .as_ref()
+                .and_then(|p| p.artwork_url.clone())
+                .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                .or_else(|| {
+                    info.as_ref()
+                        .and_then(extract_best_release_artwork)
+                        .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                })
+        } else {
+            info.as_ref()
+                .and_then(extract_best_release_artwork)
+                .or_else(|| ytm_pl_info.as_ref().and_then(|p| p.artwork_url.clone()))
+                .or_else(|| tracks.iter().find_map(|t| t.artwork_url.clone()))
+        };
 
         let total_tracks_count = tracks.len() as u32;
         for t in &mut tracks {
@@ -1029,12 +1067,7 @@ impl PipelineService {
                     }
                 }
                 if let Some(ref url) = ch_art_url {
-                    let upgraded = upgrade_ytm_square_artwork_url(url);
-                    let asset = match art_mgr.fetch_and_validate(&upgraded).await {
-                        Some(a) => Some(a),
-                        None if upgraded != *url => art_mgr.fetch_and_validate(url).await,
-                        None => None,
-                    };
+                    let asset = art_mgr.fetch_channel_avatar_square(url).await;
                     if let Some(a) = asset {
                         match apply_folder_icon_from_bytes(
                             &channel_folder,
@@ -1141,24 +1174,36 @@ impl PipelineService {
                         return Vec::new();
                     }
 
-                    // B. Release folder icon (release playlist art first; fallback: first valid track art; NEVER channel avatar!)
+                    // B. Release folder icon:
+                    // In Audio mode, ONLY commit verified official release/playlist artwork early.
+                    // Never commit unvalidated video thumbnails or extract video first frames in Audio mode.
+                    // If absent, leave existing icon untouched and wait for the first validated official track.
                     let mut rel_icon_status: Option<String> = None;
                     if settings_c.create_folder_icons {
                         let art_mgr_local = svc.build_artwork_mgr(&settings_c);
                         let ffmpeg_local = svc.build_ffmpeg(&settings_c);
                         let mut rel_sources: Vec<(String, ArtworkSourceKind)> = Vec::new();
                         if let Some(ra) = pl_col.artwork_url.as_ref().or(pl.artwork_url.as_ref()) {
-                            rel_sources.push((ra.clone(), ArtworkSourceKind::SquareReleaseArt));
+                            let kind = if mode == DownloadMode::Audio {
+                                ArtworkSourceKind::OfficialPlaylistArt
+                            } else {
+                                ArtworkSourceKind::OfficialAlbumArt
+                            };
+                            rel_sources.push((ra.clone(), kind));
                         }
-                        if let Some(first_art) =
-                            pl_col.tracks.iter().find_map(|t| t.artwork_url.clone())
-                        {
-                            rel_sources.push((first_art, ArtworkSourceKind::SquareYtmThumbnail));
-                        }
-
-                        if let Some((asset, _kind)) =
+                        let icon_asset = if mode == DownloadMode::Audio {
+                            art_mgr_local.fetch_best_audio_artwork(&rel_sources).await
+                        } else {
+                            if let Some(first_art) =
+                                pl_col.tracks.iter().find_map(|t| t.artwork_url.clone())
+                            {
+                                rel_sources
+                                    .push((first_art, ArtworkSourceKind::OfficialArtTrackArt));
+                            }
                             art_mgr_local.fetch_best_square(&rel_sources).await
-                        {
+                        };
+
+                        if let Some((asset, kind)) = icon_asset {
                             match apply_folder_icon_from_bytes(
                                 &release_dir,
                                 &asset.data,
@@ -1166,7 +1211,7 @@ impl PipelineService {
                                 true,
                             ) {
                                 Ok(st) => {
-                                    rel_icon_status = Some(format!("{st} (release artwork)"));
+                                    rel_icon_status = Some(format!("{st} ({})", kind.label()));
                                     svc.logs.info(
                                         "icon",
                                         format!("Release icon ready — {}", release_dir.display()),
@@ -1184,6 +1229,8 @@ impl PipelineService {
                                     );
                                 }
                             }
+                        } else if mode == DownloadMode::Audio {
+                            rel_icon_status = Some("artwork unavailable (pending validated track)".into());
                         } else if settings_c.icon_first_frame_fallback {
                             if let Some(first_url) =
                                 pl_col.tracks.iter().find_map(|t| t.source_url.clone())
@@ -1291,33 +1338,46 @@ impl PipelineService {
 
             let mut icon_status: Option<String> = None;
             if settings.create_folder_icons && target_dir != output_root {
-                // If target_dir is Artist/Album and we have channel_artwork_url, icon Artist folder too!
+                // If target_dir is Artist/Album and we have verified channel_artwork_url, icon Artist folder too!
                 if let (Some(parent), Some(ch_art)) =
                     (target_dir.parent(), collection.channel_artwork_url.as_ref())
                 {
                     if parent != output_root && parent.starts_with(&output_root) {
-                        if let Some(a) = art_mgr.fetch_and_validate(ch_art).await {
+                        if let Some(a) = art_mgr.fetch_channel_avatar_square(ch_art).await {
                             let _ =
                                 apply_folder_icon_from_bytes(parent, &a.data, folder_type, true);
                         }
                     }
                 }
 
-                // Collection folder icon (album/release/playlist art first; never playlist collage for single track)
+                // Collection folder icon:
+                // In Audio mode, only commit official album/playlist artwork early — never unvalidated
+                // video thumbnails or video first frames!
                 let mut col_sources: Vec<(String, ArtworkSourceKind)> = Vec::new();
                 if let Some(ref ca) = collection.artwork_url {
-                    col_sources.push((ca.clone(), ArtworkSourceKind::SquareReleaseArt));
+                    let kind = match collection.resource_type {
+                        ResourceType::Playlist | ResourceType::ChannelPlaylists => {
+                            ArtworkSourceKind::OfficialPlaylistArt
+                        }
+                        _ => ArtworkSourceKind::OfficialAlbumArt,
+                    };
+                    col_sources.push((ca.clone(), kind));
                 }
-                if let Some(first_art) =
-                    collection.tracks.iter().find_map(|t| t.artwork_url.clone())
-                {
-                    col_sources.push((first_art, ArtworkSourceKind::SquareYtmThumbnail));
-                }
-                if let Some((asset, _)) = art_mgr.fetch_best_square(&col_sources).await {
+                let icon_asset = if mode == DownloadMode::Audio {
+                    art_mgr.fetch_best_audio_artwork(&col_sources).await
+                } else {
+                    if let Some(first_art) =
+                        collection.tracks.iter().find_map(|t| t.artwork_url.clone())
+                    {
+                        col_sources.push((first_art, ArtworkSourceKind::OfficialArtTrackArt));
+                    }
+                    art_mgr.fetch_best_square(&col_sources).await
+                };
+                if let Some((asset, kind)) = icon_asset {
                     match apply_folder_icon_from_bytes(&target_dir, &asset.data, folder_type, true)
                     {
                         Ok(st) => {
-                            icon_status = Some(format!("{st} (artwork)"));
+                            icon_status = Some(format!("{st} ({})", kind.label()));
                             self.logs.info(
                                 "icon",
                                 format!("Folder icon ready — {}", target_dir.display()),
@@ -1329,6 +1389,8 @@ impl PipelineService {
                             icon_status = Some(format!("failed: {e}"));
                         }
                     }
+                } else if mode == DownloadMode::Audio {
+                    icon_status = Some("artwork unavailable (pending validated track)".into());
                 } else if settings.icon_first_frame_fallback {
                     if let Some(first_url) =
                         collection.tracks.iter().find_map(|t| t.source_url.clone())
@@ -2320,56 +2382,99 @@ impl PipelineService {
             }
         }
 
-        // Stage 6: Square 1:1 album artwork (prioritized sources; center-crop 16:9 ONLY as fallback!)
+        // Stage 6: Transactional Audio Artwork Commit
+        // Strict eligibility order:
+        //   1. Official album artwork (Spotify / YTM album / Cover Art Archive)
+        //   2. Official playlist artwork
+        //   3. Artwork from a validated official Art Track (MUSIC_VIDEO_TYPE_ATV)
+        //   4. Verified square music catalogue artwork (iTunes / CAA)
+        // Ordinary YouTube video thumbnails (`i.ytimg.com`, non-ATV frames, 16:9 images)
+        // are NEVER eligible as album/release/track artwork in Audio mode.
         let mut art_asset = None;
         if settings.embed_artwork {
             job.current_stage = "artwork".into();
             job.stages.artwork = StageStatus::Running;
             self.emit_job(&job);
 
+            let cand_is_verified_atv = cand
+                .music_video_type
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV"))
+                && !cand.is_fallback_source;
+
             let mut art_sources: Vec<(String, ArtworkSourceKind)> = Vec::new();
-            let push_art = |list: &mut Vec<(String, ArtworkSourceKind)>, url: &str| {
-                let low = url.to_lowercase();
-                if detect_is_likely_playlist_collage(Some(url)) {
-                    return;
-                }
-                let kind = if low.contains("i.scdn.co")
-                    || low.contains("coverartarchive.org")
-                    || low.contains("mzstatic.com")
-                    || low.contains("yt3.googleusercontent.com")
-                    || low.contains("lh3.googleusercontent.com")
+            let push_audio_art = |list: &mut Vec<(String, ArtworkSourceKind)>,
+                                  url: &str,
+                                  verified_atv: bool| {
+                let kind = classify_audio_artwork_url(url, verified_atv);
+                if kind.is_eligible_for_release_or_track_audio()
+                    && !detect_is_likely_playlist_collage(Some(url))
                 {
-                    ArtworkSourceKind::SquareAlbumArt
-                } else if low.contains("i.ytimg.com") || low.contains("img.youtube.com") {
-                    ArtworkSourceKind::VideoThumbnailCropFallback
-                } else {
-                    ArtworkSourceKind::SquareYtmThumbnail
-                };
-                list.push((url.to_string(), kind));
+                    list.push((url.to_string(), kind));
+                }
             };
 
             if let Some(ref u) = cand.thumbnail_url {
-                push_art(&mut art_sources, u);
+                if !cand.is_fallback_source {
+                    push_audio_art(&mut art_sources, u, cand_is_verified_atv);
+                }
             }
             if let Some(ref u) = job.track.artwork_url {
-                push_art(&mut art_sources, u);
+                let track_is_atv = job
+                    .track
+                    .video_type
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV"));
+                push_audio_art(&mut art_sources, u, track_is_atv || cand_is_verified_atv);
             }
 
-            if let Some((asset, kind)) = art_mgr.fetch_best_square(&art_sources).await {
-                let crop_note = if kind == ArtworkSourceKind::VideoThumbnailCropFallback {
-                    "center-cropped 1:1"
-                } else {
-                    "square"
-                };
+            if let Some((asset, kind)) = art_mgr.fetch_best_audio_artwork(&art_sources).await {
+                // Stage temp artwork file before committing to embedded tags or release folder icon.
+                let temp_art_path = get_work_dir().join(format!(
+                    "{}.art.{}",
+                    job.job_id,
+                    if asset.mime_type == "image/png" {
+                        "png"
+                    } else {
+                        "jpg"
+                    }
+                ));
+                let _ = crate::artwork::atomic_write_bytes(&temp_art_path, &asset.data);
+
+                // Commit to release folder icon ONLY if folder icons are enabled, target is not the
+                // shared root output dir, and no valid official icon has already been committed.
+                let output_root = PathBuf::from(&settings.output_dir);
+                if settings.create_folder_icons
+                    && base_dir != output_root
+                    && base_dir.is_dir()
+                    && !has_committed_folder_icon(&base_dir)
+                {
+                    if let Ok(st) =
+                        commit_folder_icon_if_absent(&base_dir, &asset.data, "Music", true)
+                    {
+                        job.folder_icon_status = Some(format!("{st} ({})", kind.label()));
+                        self.logs.info(
+                            "icon",
+                            format!("Committed validated artwork icon — {}", base_dir.display()),
+                            &st,
+                            Some(job.job_id.clone()),
+                        );
+                    }
+                }
+                let _ = std::fs::remove_file(&temp_art_path);
+
                 job.artwork_status = format!(
-                    "{}x{} {} ({})",
-                    asset.width, asset.height, crop_note, asset.mime_type
+                    "committed {}x{} square ({})",
+                    asset.width,
+                    asset.height,
+                    kind.label()
                 );
                 job.stages.artwork = StageStatus::Done;
                 art_asset = Some(asset);
             } else {
-                job.artwork_status = "missing".into();
-                job.stages.artwork = StageStatus::Failed;
+                // Artwork unavailable — preserve existing folder icon and allow download to succeed.
+                job.artwork_status = "unavailable (no official square music artwork)".into();
+                job.stages.artwork = StageStatus::Skipped;
             }
         } else {
             job.stages.artwork = StageStatus::Skipped;
@@ -2664,7 +2769,11 @@ impl PipelineService {
                 // Step 1: Check true `musicVideoType` of this video ID via YTM InnerTube `next`!
                 let orig_vid = extract_video_id_from_url(src_url);
                 let mut orig_mvt = job.track.video_type.clone().unwrap_or_default();
-                let mut orig_thumb = job.track.artwork_url.clone();
+                let mut orig_thumb = job
+                    .track
+                    .artwork_url
+                    .clone()
+                    .filter(|u| !is_ordinary_video_thumbnail_url(u));
                 if let Some(ref vid) = orig_vid {
                     if let Ok(ytm_info) = scraper.inspect_music_track(vid).await {
                         if !ytm_info.music_video_type.is_empty() {
@@ -2678,9 +2787,14 @@ impl PipelineService {
                             {
                                 job.track.title = ytm_info.title.clone();
                             }
-                            if let Some(sq_art) = ytm_info.artwork_url.clone() {
-                                job.track.artwork_url = Some(sq_art.clone());
-                                orig_thumb = Some(sq_art);
+                            if let Some(sq_art) = ytm_info
+                                .artwork_url
+                                .clone()
+                                .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                            {
+                                let upgraded = upgrade_ytm_square_artwork_url(&sq_art);
+                                job.track.artwork_url = Some(upgraded.clone());
+                                orig_thumb = Some(upgraded);
                             }
                             if let Some(ref alb) = ytm_info.album {
                                 job.track.album = Some(alb.clone());
@@ -2813,7 +2927,11 @@ impl PipelineService {
                                 job.track.album = Some(alb.clone());
                             }
                         }
-                        if let Some(ref art) = atv.thumbnail_url {
+                        if let Some(ref art) = atv
+                            .thumbnail_url
+                            .as_ref()
+                            .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                        {
                             job.track.artwork_url = Some(upgrade_ytm_square_artwork_url(art));
                         }
                         if let Some(vid) = extract_video_id_from_url(&atv.url) {
@@ -2834,6 +2952,7 @@ impl PipelineService {
                 }
 
                 // Step 3: No valid ATV catalogue track found — explicit fallback decision (NEVER silent default!)
+                // Keep provisional video candidates strictly separated from committed album/release artwork!
                 scored.push(fallback_cand.clone());
                 job.candidates = scored;
                 job.is_fallback_source = true;
@@ -2850,6 +2969,7 @@ impl PipelineService {
                     );
                     let mut fb = fallback_cand;
                     fb.is_authorized_source = true;
+                    fb.thumbnail_url = None;
                     job.selected_candidate = Some(fb);
                     job.match_decision = MatchDecision::AutoApproved;
                     job.user_authorized = true;
@@ -2864,6 +2984,8 @@ impl PipelineService {
                     &msg,
                     Some(job.job_id.clone()),
                 );
+                // Do not commit provisional artwork while awaiting review.
+                job.artwork_status = "pending review (not committed)".into();
                 job.selected_candidate = Some(fallback_cand);
                 job.match_decision = MatchDecision::Ambiguous;
                 job.stages.matching = StageStatus::NeedsReview;
@@ -3221,10 +3343,42 @@ impl PipelineService {
             };
         }
 
-        job.selected_candidate = Some(cand.clone());
         job.match_decision = MatchDecision::UserApproved;
         job.user_authorized = authorized;
         job.is_fallback_source = cand.is_fallback_source;
+        // Discard provisional artwork from rejected candidates; only carry forward validated artwork
+        // belonging to the approved official music candidate.
+        if cand.is_fallback_source {
+            cand.thumbnail_url = None;
+            if job
+                .track
+                .artwork_url
+                .as_deref()
+                .is_some_and(is_ordinary_video_thumbnail_url)
+            {
+                job.track.artwork_url = None;
+            }
+            job.artwork_status = "pending catalogue artwork".into();
+        } else if is_atv {
+            job.track.video_type = Some("MUSIC_VIDEO_TYPE_ATV".into());
+            if let Some(ref art) = cand
+                .thumbnail_url
+                .as_ref()
+                .filter(|u| !is_ordinary_video_thumbnail_url(u))
+            {
+                job.track.artwork_url = Some(upgrade_ytm_square_artwork_url(art));
+            }
+            job.artwork_status = "pending commit".into();
+        } else if job
+            .track
+            .artwork_url
+            .as_deref()
+            .is_some_and(is_ordinary_video_thumbnail_url)
+        {
+            job.track.artwork_url = None;
+            job.artwork_status = "pending catalogue artwork".into();
+        }
+        job.selected_candidate = Some(cand.clone());
         job.source_kind = Some(if cand.is_fallback_source {
             "user_approved_fallback_video".into()
         } else if is_atv {
@@ -3626,13 +3780,7 @@ fn extract_playlists_from_ytdlp_info(info: &Value) -> Vec<DiscoveredPlaylist> {
                     .map(|s| s.replace("Album - ", "").trim().to_string())
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| format!("Release {id}"));
-                let artwork = e
-                    .get("thumbnails")
-                    .and_then(|t| t.as_array())
-                    .and_then(|a| a.last())
-                    .and_then(|x| x.get("url"))
-                    .and_then(|v| v.as_str())
-                    .map(upgrade_ytm_square_artwork_url);
+                let artwork = extract_best_release_artwork(e);
                 out.push(DiscoveredPlaylist {
                     url: as_youtube_playlist_url(&id),
                     music_url: as_music_playlist_url(&id),

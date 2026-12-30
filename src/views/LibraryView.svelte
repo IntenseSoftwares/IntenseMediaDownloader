@@ -89,7 +89,7 @@
   }
 </script>
 
-<div class="page-header">
+<div class="page-header" data-tour="lib-header">
   <div>
     <h1 class="page-title">Music Library</h1>
     <p class="page-subtitle">{entries.length} indexed audio file(s) · Existing files are never modified without confirmation</p>
@@ -151,6 +151,7 @@
     </section>
   {/if}
 
+  <div data-tour="lib-list-section">
   {#if filtered.length === 0}
     <div class="empty-state">
       <h3>No audio files indexed</h3>
@@ -198,6 +199,7 @@
       </table>
     </div>
   {/if}
+  </div>
 </div>
 
 {#if editing}

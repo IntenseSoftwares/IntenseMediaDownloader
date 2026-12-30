@@ -1,0 +1,36 @@
+# Settings
+
+All settings are validated and persisted atomically to `%APPDATA%\Intense Media Downloader\settings.json`. Changes apply immediately without restarting the application.
+
+The Settings sidebar contains **15 sections** in this exact order:
+
+| # | Section | Key Controls |
+| :--- | :--- | :--- |
+| 1 | **General** | Default download mode (`audio` / `video`), default output folder, startup tool checks, **optional clipboard link monitoring** (default **OFF**, requires explicit consent dialog enforced in Rust), library edit confirmations, auto-open output folder on completion. |
+| 2 | **Audio** | Format (`MP3`, `M4A`, `AAC`, `OPUS`, `FLAC`, `WAV`), preset bitrate (`64–320 kbps`) or custom (`32–512 kbps`), quality mode, tag embedding, square 1:1 album artwork embedding (Audio mode only uses verified official music artwork), filename template with live preview. |
+| 3 | **Video** | Resolution (`Best` to `360p`), container (`MP4`, `MKV`, `WebM`), codec preference (`Auto`, `H.264`, `VP9`, `AV1`), audio preference, stream-copy merge, optional thumbnail embedding, video filename template. |
+| 4 | **Folder Organization** | Spotify folder template (default `Artist/Album`), playlist/release/video-channel templates, early Windows folder icon generation, artwork-vs-frame priority, first-frame fallback (**Video mode only**), duplicate file policy (`Skip`, `Keep both`, `Overwrite`). |
+| 5 | **Downloads** | Global scheduler concurrency (`1–8`), per-session playlist concurrency (`1–6`), retry attempts (`0–10`), exponential backoff, timeout, partial-download resume, duplicate detection. Updating concurrency wakes `JobScheduler` immediately. |
+| 6 | **Metadata & Artwork** | Metadata enrichment, MusicBrainz WS/2 (1 req/s), Cover Art Archive, iTunes Search API, max artwork dimension (`300–3000 px`), cache TTL. |
+| 7 | **YouTube & Cookies** | Prioritize official YouTube Music Art Tracks (ATV), optional fallback to ordinary YouTube videos (off by default), default audio/video channel tabs, InnerTube/HTML fallback, masked non-Spotify cookie profiles. |
+| 8 | **Spotify** | Zero-credential public metadata fetch, discovery search provider (`YouTube Music Songs ATV` / `yt-dlp ytsearch`), auto-match confidence threshold (default `0.90`), authorization mode. |
+| 9 | **Social Media** | Anonymous public resolution (default **ON**), Meta tokenless oEmbed preview assistance (default **ON**), preview metadata cache & TTL, per-host minimum request interval, oEmbed hourly cap (≤ 1,000 req/hr/endpoint), retry limit, per-host concurrency, default formats/quality, folder template (`{platform}/{author}/{date}_{post_id}`), optional clean metadata JSON sidecar, opt-in DPAPI-encrypted session management (default **OFF**), **Clear Social Session Data**, and **Clear Preview Cache**. |
+| 10 | **Notifications & Sounds** | Independent rules (`Neither`, `Windows Notification`, `Sound`, `Both`) for individual track, playlist/release, entire batch, and failure; sound toggle; 3 synthesized WAV chimes (`Soft Chime`, `Crystal Bell`, `Warm Tone`) + custom `.wav`/`.mp3`/`.ogg`/`.m4a` picker with preview. |
+| 11 | **Updates & Dependencies** | Signed GitHub Releases app updater (9-state workflow), startup app update check, core tool status (`yt-dlp`, `Deno`, `FFmpeg`, `FFprobe`), `yt-dlp` channel (`Stable` / `Nightly`), optional verified FFmpeg fallback, optional engine inspection (`libvips`, `Pandoc`, `LibreOffice`, `7-Zip`), and **Allow local/private network URLs** toggle (SSRF control, off by default). |
+| 12 | **Appearance** | Mode (`System`, `Light`, `Dark`) and 3 themes (**Intense Indigo**, **Neutral Slate**, **Emerald**), each with tuned Light and Dark palettes reflected across inputs, textareas, scrollbars, and overlays. |
+| 13 | **Tutorials & Help** | Replay the 9-section full application tour, launch any individual page tutorial, reset tutorial completion flags, or re-enable the first-launch welcome dialog. |
+| 14 | **Advanced & Logs** | Log level, custom binary locations (`yt-dlp`, `Deno`, `FFmpeg` dir, `libvips`, `Pandoc`, `LibreOffice`, `7-Zip`), optional HTTP/SOCKS proxy, app data directory button, cache clearing, filterable live diagnostic logs. |
+| 15 | **About & Privacy** | Product & publisher info, official website & GitHub links, embedded app updater, local-only privacy disclosure (no telemetry/analytics), third-party license summary. |
+
+## Clipboard Keys
+
+- `clipboard_watch_enabled` (default `false`)
+- `clipboard_consent_granted` (default `false`)
+
+`settings.rs` validation forces `clipboard_watch_enabled` back to `false` whenever `clipboard_consent_granted` is `false`.
+
+## Related Pages
+
+- [Dependencies](Dependencies)
+- [Tutorials and Help](Tutorials-and-Help)
+- [Privacy and Security](Privacy-and-Security)

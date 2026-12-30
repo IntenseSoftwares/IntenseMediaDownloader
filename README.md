@@ -8,7 +8,12 @@
 
 Windows desktop application by **Parijat Das, Intense Softwares** for downloading and converting media from Spotify, YouTube Music, YouTube, Instagram, Threads, Facebook, Telegram chat exports, direct HTTP/HTTPS links, and HLS (`.m3u8`) streams — with unified download management and built-in guided tutorials. Built with Tauri 2, Rust, and Svelte 5.
 
-**Current release:** `v4.1.0` — renames Dashboard to **Music & Video**, groups sidebar navigation, unifies **Downloads**, **History**, and **Failed** across every provider and conversion engine, expands **Bulk Import** to all URL categories, adds first-launch and per-page guided tutorials, and fixes the LibreOffice startup console window issue.
+**Current release:** `v4.2.0` — strict top-to-bottom detailed tutorials, strict official YouTube Music artwork eligibility (never uses ordinary video thumbnails as album covers), unified **Downloads** activity (**Active**, **Completed**, **All** — separate History page removed), consistent non-resizable theme-aware textareas, removal of unnecessary thumbnail `.sha256` sidecars, and comprehensive Wiki documentation.
+
+## Documentation & Wiki
+
+- **GitHub Wiki:** https://github.com/IntenseSoftwares/IntenseMediaDownloader/wiki
+- **Repository Wiki Source (complete local reference):** [docs/wiki/Home.md](docs/wiki/Home.md)
 
 ## Download for Windows
 
@@ -38,18 +43,18 @@ Do not download "Source code (zip)" unless you are building from source. Checksu
 - **Audio mode:** Zero-credential Spotify link resolution (tracks, albums, playlists, local JSON/CSV/M3U imports) and YouTube Music routing that prefers official Art Tracks (`MUSIC_VIDEO_TYPE_ATV`) with square 1:1 album artwork tagging and Windows folder icons for playlists and channel releases.
 - **Video mode:** YouTube video inspection with real `yt-dlp` format selection and FFmpeg stream merging (`MP4`, `MKV`, `WebM`).
 
-### Unified Downloads, History & Failed Management
+### Unified Downloads & Failed Management
 
-- One normalized **`ActivityJob`** projection aggregates **Music & Video**, **Bulk Import**, **Social Media**, **Universal Downloader**, **Direct HTTP**, **M3U8/HLS**, and **Local Conversions** inside **Downloads**, **History**, and **Failed** without creating duplicate queues.
-- Real-time event updates keep progress bars, sidebar badges, and the window title synchronized across every subsystem.
-- Filter by category (Music, Video, Images, Documents, Archives, Other), provider, operation (Download, Convert, Download + Convert), status, and date.
+- One normalized **`ActivityJob`** projection aggregates **Music & Video**, **Bulk Import**, **Social Media**, **Universal Downloader**, **Direct HTTP**, **M3U8/HLS**, and **Local Conversions** inside **Downloads** (**Active**, **Completed**, and **All** views, plus **Sessions & Batches**) and **Failed** without creating duplicate queues or a separate History page.
+- Real-time event updates keep progress bars, sidebar badges, and the window title synchronized across every subsystem. Jobs move automatically from **Active** to **Completed** (or **Failed**) without duplication.
+- Filter by category (Music, Video, Image, Document, Archive, Other), provider (Spotify, YouTube Music, YouTube, Instagram, Threads, Facebook, Universal, Direct, M3U8, Conversion), operation (Download, Convert, Download + Convert), status, and date.
 - Retries route back to the owning specialized engine, preserving original URL, quality, format, destination, and conversion settings. Login-required and review-required items stay clearly separated from ordinary failures.
-- Deleting queue, history, or failure records never removes files on disk; deleting a file requires a separate confirmed action.
+- Deleting activity or failure records never removes files on disk; deleting a file requires a separate confirmed action.
 
 ### Guided Onboarding & Per-Page Tutorials
 
-- First-launch welcome prompt with **Start Tutorial** (complete 10-page guided tour) or **Skip for Now** (persisted in SQLite so it does not nag again on restart).
-- Every main page includes a contextual **Tutorial** button for its own step-by-step walkthrough.
+- First-launch welcome prompt with **Start Tutorial** (complete 9-page guided tour matching top-to-bottom sidebar order) or **Skip for Now** (persisted in SQLite so it does not nag again on restart).
+- Every page includes a contextual **Tutorial** button with a complete walkthrough ordered strictly from top to bottom, container-aware smooth scrolling clear of headers, non-overlapping tooltip positioning, and graceful skipping/explanation for conditional controls.
 - **Settings → Tutorials & Help** lets users replay the full tour, launch any page tutorial, view completion progress, restart all tutorials, or reset the first-launch prompt.
 
 ### Social Media Downloader (Instagram, Threads, Facebook)
@@ -115,7 +120,7 @@ Third-party Rust crates, frontend packages, external binaries (`yt-dlp`, `Deno`,
 - **Repository:** https://github.com/IntenseSoftwares/IntenseMediaDownloader
 - **Issues:** https://github.com/IntenseSoftwares/IntenseMediaDownloader/issues
 - **Website:** https://intensesoftwares.github.io/IntenseSoftwares/
-- **Guides:** [User Guide](USER_GUIDE.md) · [Installation](INSTALLATION.md) · [Settings](SETTINGS.md) · [Architecture](ARCHITECTURE.md) · [Building](BUILDING.md) · [Releases & Signing](docs/RELEASING.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+- **Guides & Wiki:** [Wiki Home](docs/wiki/Home.md) · [User Guide](USER_GUIDE.md) · [Installation](INSTALLATION.md) · [Settings](SETTINGS.md) · [Architecture](ARCHITECTURE.md) · [Building](BUILDING.md) · [Releases & Signing](docs/RELEASING.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ## Privacy
 

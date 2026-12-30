@@ -1314,6 +1314,5 @@ export type AppPage =
   | 'universal'
   | 'm3u8'
   | 'library'
-  | 'history'
   | 'failed'
   | 'settings';

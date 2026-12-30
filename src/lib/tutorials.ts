@@ -5,7 +5,14 @@ export interface TutorialStep {
   page: AppPage;
   title: string;
   description: string;
-  target?: string; // matches `data-tour="<value>"`
+  /** Matches `data-tour="<value>"` in strict visual top-to-bottom page order. */
+  target?: string;
+  /** Optional safe anchor to highlight when a conditional element is not currently visible. */
+  fallbackTarget?: string;
+  /** Behavior when `target` (and `fallbackTarget`) are absent: `'skip'` or `'explain'`. */
+  whenMissing?: 'skip' | 'explain';
+  /** Helpful explanation shown if the control is conditional or currently hidden. */
+  missingReason?: string;
   settingsSection?: string;
 }
 
@@ -16,375 +23,668 @@ export interface PageTutorial {
   steps: TutorialStep[];
 }
 
+/**
+ * Every page tutorial is explicitly authored in strict visual TOP-TO-BOTTOM order
+ * following the logical page layout:
+ * 1. Heading & description
+ * 2. Primary mode / input controls
+ * 3. Secondary input options
+ * 4. Output / conversion settings
+ * 5. Main action buttons
+ * 6. Preview / selection / filtering controls
+ * 7. Queue / progress / results
+ * 8. Review, diagnostics, and recovery options
+ */
 export const PAGE_TUTORIALS: PageTutorial[] = [
   {
     page: 'music_video',
     label: 'Music & Video',
-    shortDesc: 'Spotify tracks, albums, playlists and YouTube/YouTube Music downloads',
+    shortDesc: 'Spotify & YouTube/YTM URLs, modes, preview, metadata, formats, queue & review',
     steps: [
+      {
+        id: 'mv-header',
+        page: 'music_video',
+        title: 'Music & Video overview',
+        description:
+          'Download music and videos from Spotify, YouTube, and YouTube Music with zero Spotify developer credentials required.',
+        target: 'mv-header',
+      },
       {
         id: 'mv-mode',
         page: 'music_video',
-        title: 'Choose Audio or Video mode',
+        title: 'Audio vs. Video mode',
         description:
-          'Switch between Audio mode (Spotify & YouTube Music Art Tracks) and Video mode (regular YouTube with resolution picker).',
+          'Switch between Audio mode (Spotify tracks/albums/playlists and official YouTube Music Art Tracks with strict square album covers) and Video mode (regular www.youtube.com with real format selection).',
         target: 'mv-mode-toggle',
+      },
+      {
+        id: 'mv-secondary',
+        page: 'music_video',
+        title: 'Paste, import playlists & clear',
+        description:
+          'Use Paste for explicit one-click clipboard import (no background prompt), Import List to load local JSON/CSV/M3U/M3U8 files, or Clear to reset the box.',
+        target: 'mv-secondary-inputs',
       },
       {
         id: 'mv-input',
         page: 'music_video',
-        title: 'Paste links or import playlists',
+        title: 'Spotify & YouTube URL input (multiple URLs)',
         description:
-          'Paste one or more Spotify tracks, albums, playlists, YouTube videos, playlists, or channel URLs — or import local CSV/M3U files.',
+          'Enter one or more URLs — one per line — including Spotify tracks/albums/playlists/links, YouTube videos, playlists, or channel tabs (@handle/releases, /playlists, /videos). Each line is classified live below the box.',
         target: 'mv-link-input',
       },
       {
-        id: 'mv-options',
+        id: 'mv-settings',
         page: 'music_video',
-        title: 'Select output folder and format',
+        title: 'Output folder, format & quality',
         description:
-          'Pick your destination directory, audio format & bitrate, or video resolution & container before downloading.',
+          'Choose your destination folder (or pick a recent folder / open it directly). In Audio mode set Format (MP3, M4A, AAC, OPUS, FLAC, WAV) and Bitrate; in Video mode set Max Resolution (up to 4K) and Container (MP4, MKV, WebM).',
         target: 'mv-output-settings',
+      },
+      {
+        id: 'mv-actions',
+        page: 'music_video',
+        title: 'Preview & Add to Queue',
+        description:
+          'Click Preview to inspect track metadata, channel sections, artwork, and available yt-dlp video formats before downloading — or click Add to Queue to resolve and enqueue all pasted lines immediately.',
+        target: 'mv-action-buttons',
       },
       {
         id: 'mv-preview',
         page: 'music_video',
-        title: 'Preview metadata first',
+        title: 'Metadata preview & item selection',
         description:
-          'Click Preview to inspect track lists, channel tabs, artwork, and available yt-dlp formats before adding to the queue.',
-        target: 'mv-preview-btn',
+          'When Preview is loaded, you can switch channel tabs (Releases, Playlists, Videos, Shorts, Streams), choose a specific yt-dlp format in Video mode, and select or deselect individual tracks or releases before queueing.',
+        target: 'mv-preview-area',
+        whenMissing: 'explain',
+        missingReason:
+          'No preview is open yet. Paste a link and click Preview to inspect tracks, channel releases, and format options here.',
       },
       {
-        id: 'mv-queue',
+        id: 'mv-recent',
         page: 'music_video',
-        title: 'Add to unified Downloads queue',
+        title: 'Recent Downloads & queue link',
         description:
-          'Queue selected items or paste links directly. Track progress for everything inside Downloads.',
-        target: 'mv-queue-btn',
+          'Monitor the latest queued items right here — notice ATV badges for verified official YouTube Music Art Tracks and Fallback badges for non-ATV sources. Click View All to open the unified Downloads page.',
+        target: 'mv-recent-downloads',
+      },
+      {
+        id: 'mv-review',
+        page: 'music_video',
+        title: 'Candidate Review & authorization',
+        description:
+          'If an Audio track cannot be matched confidently to an official YouTube Music Art Track (or is a remix/live mismatch), it pauses safely in Review instead of silently committing an ordinary video or its thumbnail as album artwork. Open it from Downloads or Failed to approve a source.',
+        whenMissing: 'explain',
       },
     ],
   },
   {
     page: 'bulk',
     label: 'Bulk Import',
-    shortDesc: 'Telegram exports, pasted paragraphs, and multi-provider link lists',
+    shortDesc: 'Telegram exports, HTML/JSON/text files, multi-link extraction, dedup & queueing',
     steps: [
+      {
+        id: 'bulk-header',
+        page: 'bulk',
+        title: 'Bulk Import overview',
+        description:
+          'Extract links locally from Telegram Desktop exports, text/CSV/Markdown files, or pasted paragraphs and route every supported URL to the right downloader automatically.',
+        target: 'bulk-header',
+      },
+      {
+        id: 'bulk-mode',
+        page: 'bulk',
+        title: 'Default Audio or Video mode',
+        description:
+          'Choose whether Spotify and YouTube links extracted from this import should resolve in Audio mode or Video mode. Changing mode re-classifies your active preview automatically.',
+        target: 'bulk-mode-toggle',
+      },
       {
         id: 'bulk-tabs',
         page: 'bulk',
-        title: 'Import files or paste text',
+        title: 'Import File, Paste Text & Import History',
         description:
-          'Drop a Telegram Desktop export (ZIP, HTML folder, or result.json), select TXT/MD/CSV files, or paste paragraphs containing mixed URLs.',
+          'Switch between importing files/folders, pasting ordinary paragraphs with mixed URLs, or reopening past Import History batches (storing link metadata only — never full chat transcripts).',
         target: 'bulk-source-tabs',
       },
       {
         id: 'bulk-input',
         page: 'bulk',
-        title: 'Local-only universal extraction',
+        title: 'Telegram exports, folders & multi-link extraction',
         description:
-          'Every HTTP/HTTPS link is extracted safely on your device (scripts never execute) and routed to Music & Video, Social Media, HLS, or Universal Downloader.',
+          'Drop or select Telegram ZIP archives (read safely in memory), extracted HTML folders (messages.html, messages2.html…), result.json exports, or TXT/MD/CSV files — or paste mixed paragraphs. Scripts never execute and every HTTP/HTTPS URL is classified by provider.',
         target: 'bulk-drop-or-text',
       },
       {
-        id: 'bulk-dups',
+        id: 'bulk-output',
         page: 'bulk',
-        title: 'Duplicate detection & review',
+        title: 'Output settings & duplicate detection',
         description:
-          'Duplicate links are flagged automatically. Review previews, choose duplicate handling, and select the exact entries you want.',
-        target: 'bulk-mode-toggle',
+          'After extraction, configure your output folder, audio/video format, and duplicate policy: Skip duplicates, Import only new, or Include duplicates. Already-active queue jobs are never duplicated.',
+        target: 'bulk-output-settings',
+        whenMissing: 'explain',
+        missingReason:
+          'These controls appear right below once you extract links from a file or pasted text.',
       },
       {
-        id: 'bulk-history',
+        id: 'bulk-toolbar',
         page: 'bulk',
-        title: 'Batch import history',
+        title: 'Filtering, selection, metadata resolution & queueing',
         description:
-          'Open past import batches anytime to check completion, failures, and items requiring review without duplicating active downloads.',
-        target: 'bulk-history-tab',
+          'Filter by Valid, Duplicates, Queued/Done, or Failed/Review; use Select All, Deselect All, Valid Only, Remove Selected, or Remove Duplicates; click Retry Metadata to fetch missing titles; then submit with Add Selected or Add All Valid.',
+        target: 'bulk-preview-toolbar',
+        whenMissing: 'explain',
+        missingReason:
+          'Load an export or extract pasted text to use the filter, selection, metadata resolution, and Add to Queue buttons.',
+      },
+      {
+        id: 'bulk-table',
+        page: 'bulk',
+        title: 'Provider classification & unsupported URLs',
+        description:
+          'Supported rows display provider, detected route (Music & Video, Social Media, HLS, or Universal), status, and message dates. Unsupported websites are listed separately below so they never block valid items.',
+        target: 'bulk-preview-table',
+        whenMissing: 'explain',
+        missingReason:
+          'Extracted links and any unsupported URLs appear in structured tables here after extraction.',
       },
     ],
   },
   {
     page: 'social',
     label: 'Social Media',
-    shortDesc: 'Public Instagram, Threads, and Facebook posts, reels, and carousels',
+    shortDesc: 'Instagram, Threads & Facebook public previews, selection, conversion & batches',
     steps: [
       {
-        id: 'social-providers',
+        id: 'social-header',
         page: 'social',
-        title: 'Public Instagram, Threads & Facebook',
+        title: 'Social Media overview',
         description:
-          'Paste public Reels, videos, photos, or carousel links. Public content is always fetched anonymously — no Meta login or API keys required.',
+          'Preview and download public Instagram, Threads, and Facebook posts, Reels, videos, photos, and mixed carousels anonymously first — no Meta login or API key is required for public content.',
+        target: 'social-header',
+      },
+      {
+        id: 'social-auth',
+        page: 'social',
+        title: 'Quick actions & optional login only when needed',
+        description:
+          'Jump to Manage in Downloads, refresh results, or open Auth to manage optional DPAPI-encrypted session cookies. Login is requested ONLY when a platform genuinely marks a post private or login-walled.',
+        target: 'social-header-actions',
+      },
+      {
+        id: 'social-input',
+        page: 'social',
+        title: 'Instagram, Threads & Facebook URLs',
+        description:
+          'Paste one or more public links — or ordinary text containing them. Live badges identify Instagram, Threads, and Facebook URLs and filter out unrelated hosts.',
         target: 'social-input',
       },
       {
         id: 'social-resolve',
         page: 'social',
-        title: 'Preview before downloading',
+        title: 'Resolve previews anonymously',
         description:
-          'Resolve metadata to inspect each photo or video inside a post or carousel before choosing what to save.',
+          'Click Paste, Clear, Refresh (bypass preview cache), or Resolve Previews to run anonymous public resolution via embed pages, canonical SSR HTML, yt-dlp, and tokenless oEmbed preview metadata.',
         target: 'social-resolve-btn',
       },
       {
-        id: 'social-options',
+        id: 'social-batch',
         page: 'social',
-        title: 'Individual media, conversion & batches',
+        title: 'Selection, batch settings & packaging',
         description:
-          'Download items individually, convert image/video formats, or package carousels as ZIP, PDF, contact sheet, GIF, or combined video.',
+          'Once media resolves, select All, None, Images Only, or Videos Only; keep individual settings or apply one format to all compatible items; and choose Download separately, Package together (ZIP), or Combine compatible media (PDF, contact sheet, GIF, or FFmpeg video concat).',
         target: 'social-batch-bar',
+        whenMissing: 'explain',
+        missingReason:
+          'The batch selection and packaging bar appears automatically after resolving a post with downloadable media.',
       },
       {
-        id: 'social-auth',
+        id: 'social-previews',
         page: 'social',
-        title: 'Optional authentication only when needed',
+        title: 'Preview states, media availability & per-item conversion',
         description:
-          'Only private or follower-only posts ask for an optional DPAPI-encrypted session cookie configured in Settings → Social Media.',
-        target: 'social-auth-link',
-      },
-    ],
-  },
-  {
-    page: 'downloads',
-    label: 'Downloads',
-    shortDesc: 'Single unified download manager for every category and provider',
-    steps: [
-      {
-        id: 'dl-overview',
-        page: 'downloads',
-        title: 'One queue for the entire app',
-        description:
-          'Every Spotify, YouTube, Instagram, Threads, Facebook, Direct HTTP, HLS/M3U8, Universal, and Local Conversion job appears right here automatically.',
-        target: 'downloads-header',
+          'Each post explicitly distinguishes Download-ready, Original media resolved, Preview only (oEmbed thumbnail — not original media), Login required, Unsupported, and Media unavailable. Inside each card you can pick quality variants, convert formats (image quality/resize/background or video codec/CRF/resolution), and download individually.',
+        whenMissing: 'explain',
       },
       {
-        id: 'dl-filters',
-        page: 'downloads',
-        title: 'Filter by category, provider & status',
+        id: 'social-queue',
+        page: 'social',
+        title: 'Social Download Queue & recovery',
         description:
-          'Narrow the table by Music, Video, Images, Documents, Archives, provider, operation (Download / Convert), status, or date.',
-        target: 'downloads-filters',
-      },
-      {
-        id: 'dl-controls',
-        page: 'downloads',
-        title: 'Global pause & cancel controls',
-        description:
-          'Pause or cancel all active jobs at once, or manage individual entries with Pause, Resume, Cancel, Retry, Open File, and Details.',
-        target: 'downloads-global-actions',
-      },
-      {
-        id: 'dl-cleanup',
-        page: 'downloads',
-        title: 'Safe bulk removal',
-        description:
-          'Removing entries or clearing completed/pending records only removes queue entries. Deleting files on disk is always a separate confirmed action.',
-        target: 'downloads-clear-actions',
+          'Combined packages and individual social jobs run inside the shared scheduler with automatic one-time permalink refresh if signed CDN URLs expire. Retry failed items, cancel active ones, or clear finished records safely.',
+        target: 'social-queue-section',
       },
     ],
   },
   {
     page: 'universal',
     label: 'Universal Downloader',
-    shortDesc: 'Direct URLs, webpage inspection, download-and-convert, and local converter',
+    shortDesc: 'URL inspection, webpage resource discovery, download & convert, and local converter',
     steps: [
       {
-        id: 'uni-tabs',
+        id: 'uni-header',
         page: 'universal',
-        title: 'Download URLs or convert local files',
+        title: 'Universal Downloader & Converter',
         description:
-          'Switch between Download & Convert for web links and Local Convert for files or folders already on your computer.',
-        target: 'uni-tabs',
-      },
-      {
-        id: 'uni-input',
-        page: 'universal',
-        title: 'Inspect URLs or webpages',
-        description:
-          'Paste a direct file URL or webpage URL to detect its real format and discover downloadable images, audio, videos, documents, or archives.',
-        target: 'uni-main-panel',
-      },
-      {
-        id: 'uni-conv',
-        page: 'universal',
-        title: 'Capability-verified conversion',
-        description:
-          'Only valid conversions supported by built-in engines or installed optional tools (FFmpeg, LibreOffice, Pandoc, 7-Zip, libvips) are offered.',
+          'Download arbitrary HTTP/HTTPS files (including extensionless links), inspect webpages for downloadable assets, run download-and-convert in one step, or batch-convert local files privately with zero cloud uploads.',
         target: 'uni-header',
       },
       {
-        id: 'uni-unified',
+        id: 'uni-tabs',
         page: 'universal',
-        title: 'Tracked in unified Downloads',
+        title: 'Switch between Download and Convert',
         description:
-          'Download, download-and-convert, and local conversion jobs all stream live progress to Downloads, History, and Failed.',
-        target: 'uni-downloads-link',
+          'Use Download for web URLs, webpages, and HLS streams; switch to Convert for files and folders already on your computer. Click Manage in Downloads anytime to view everything together.',
+        target: 'uni-tabs',
+      },
+      {
+        id: 'uni-url',
+        page: 'universal',
+        title: 'Universal URL input',
+        description:
+          'Paste one or more HTTP/HTTPS links (direct files, webpages, or .m3u8 streams). Specialized Spotify and YouTube links are automatically directed back to Music & Video.',
+        target: 'uni-url-input',
+        fallbackTarget: 'uni-main-panel',
+      },
+      {
+        id: 'uni-dest',
+        page: 'universal',
+        title: 'Destination & filename override',
+        description:
+          'Pick a destination folder and optionally override the filename for single-URL downloads (otherwise detected from server headers and magic-byte signatures).',
+        target: 'uni-dest-row',
+        fallbackTarget: 'uni-main-panel',
+      },
+      {
+        id: 'uni-mode',
+        page: 'universal',
+        title: 'Download original vs. Download & convert',
+        description:
+          'Choose Download original or Download & convert, select a capability-verified output format, decide whether to Keep original, and toggle Quality Options for codecs, CRF, resolution, image quality, compression, or HTML sanitization.',
+        target: 'uni-mode-row',
+        fallbackTarget: 'uni-main-panel',
+      },
+      {
+        id: 'uni-actions',
+        page: 'universal',
+        title: 'Inspect URL & webpage resource discovery',
+        description:
+          'Click Inspect URL to verify magic-byte file type, Range resumability, HLS quality variants, or discover downloadable videos, audio, images, documents, and archives on a webpage without running scripts. Then click Download.',
+        target: 'uni-action-btns',
+        fallbackTarget: 'uni-main-panel',
+      },
+      {
+        id: 'uni-local',
+        page: 'universal',
+        title: 'Local Convert tab & optional engines',
+        description:
+          'Switch to the Convert tab to drag-and-drop files or folders, pick built-in presets, preserve folder hierarchy, and apply batch output formats. Only pairs supported by built-in Rust engines, FFmpeg, or installed optional tools (libvips, Pandoc, LibreOffice, 7-Zip) are offered.',
+        whenMissing: 'explain',
+      },
+      {
+        id: 'uni-queue',
+        page: 'universal',
+        title: 'Universal Queue progress & details',
+        description:
+          'Tracks separate download and conversion progress bars with independent concurrency bounds. Expand Details on any job to inspect errors, warnings, engine used, and output path, or manage all jobs inside Downloads.',
+        target: 'uni-queue-section',
       },
     ],
   },
   {
     page: 'm3u8',
     label: 'M3U8 & Direct',
-    shortDesc: 'Direct HTTP files and HLS (.m3u8) playlists with variant selection',
+    shortDesc: 'Direct HTTP files, HLS playlists, format recognition, variants & output options',
     steps: [
+      {
+        id: 'm3u8-header',
+        page: 'm3u8',
+        title: 'M3U8 & Direct overview',
+        description:
+          'Stream direct HTTP/HTTPS files and HLS (.m3u8) playlists via FFmpeg, with live stream recording controls and honest refusal of encrypted/DRM-protected streams.',
+        target: 'm3u8-header',
+      },
+      {
+        id: 'm3u8-input-actions',
+        page: 'm3u8',
+        title: 'Paste or open local .m3u8 file',
+        description:
+          'Use Paste for clipboard URLs or Open Local .m3u8 to inspect and download an HLS playlist saved on your computer.',
+        target: 'm3u8-input-actions',
+      },
       {
         id: 'm3u8-input',
         page: 'm3u8',
-        title: 'Direct links & HLS playlists',
+        title: 'Direct file & HLS playlist URLs',
         description:
-          'Paste an HTTP/HTTPS file link or an .m3u8 URL, or open a local .m3u8 playlist file from disk.',
+          'Enter one or more direct HTTP/HTTPS file URLs (.mp4, .mkv, .mp3, .flac, .zip, .pdf, images…) or .m3u8 URLs, one per line.',
         target: 'm3u8-input',
       },
       {
-        id: 'm3u8-inspect',
+        id: 'm3u8-output',
         page: 'm3u8',
-        title: 'Inspect format & stream qualities',
+        title: 'Output folder & filename override',
         description:
-          'Click Inspect to detect file size, Range resume support, HLS quality variants, or live stream / DRM status.',
+          'Select your destination folder and optionally override the output filename for single-URL downloads.',
+        target: 'm3u8-output-opts',
+      },
+      {
+        id: 'm3u8-actions',
+        page: 'm3u8',
+        title: 'Inspect URL & download controls',
+        description:
+          'Click Inspect URL to detect direct file vs. HLS Master/Media playlist, MIME type, size, Range resume support, live status, audio/subtitle renditions, and resolution variants — then click Download.',
         target: 'm3u8-inspect-btn',
       },
       {
         id: 'm3u8-queue',
         page: 'm3u8',
-        title: 'Monitor in Downloads',
+        title: 'Queue status & actions',
         description:
-          'Enqueued direct and HLS downloads appear in both this quick view and the unified Downloads manager.',
-        target: 'm3u8-header',
+          'Monitor progress, speed, and ETA; pause resumable direct files; stop & save live HLS recordings; retry failed jobs; or clear finished records without deleting saved files.',
+        target: 'm3u8-queue-section',
       },
     ],
   },
   {
-    page: 'library',
-    label: 'Music Library',
-    shortDesc: 'Scan folders, inspect metadata, artwork, duplicates, and rename files',
+    page: 'downloads',
+    label: 'Downloads',
+    shortDesc: 'Unified Active, Completed & All views, filters, actions, details & safe cleanup',
     steps: [
       {
-        id: 'lib-scan',
-        page: 'library',
-        title: 'Scan your music folder',
+        id: 'dl-header',
+        page: 'downloads',
+        title: 'One unified Downloads activity page',
         description:
-          'Scan the default output directory or pick any local folder to read embedded tags, codecs, bitrates, and album artwork.',
-        target: 'lib-actions',
+          'Replaces separate Downloads and History pages with one unified lifecycle view covering Music & Video, Bulk Import, Social Media, Universal Downloader, M3U8 & Direct, and Local Conversions.',
+        target: 'downloads-header',
       },
       {
-        id: 'lib-filters',
-        page: 'library',
-        title: 'Filter & find metadata issues',
+        id: 'dl-global',
+        page: 'downloads',
+        title: 'Global Pause, Cancel & Refresh',
         description:
-          'Search tracks, filter by audio format, or show only entries missing tags or artwork.',
-        target: 'lib-filters',
+          'Pause or cancel all running jobs at once, or click Refresh. Live events update progress bars, badges, and the window title automatically.',
+        target: 'downloads-global-actions',
       },
       {
-        id: 'lib-dups',
-        page: 'library',
-        title: 'Detect duplicates & edit safely',
+        id: 'dl-tabs',
+        page: 'downloads',
+        title: 'Active, Completed, All & Sessions',
         description:
-          'Run duplicate detection, repair metadata via MusicBrainz/iTunes/CAA, or edit tags and rename files with explicit confirmation.',
-        target: 'lib-dups-btn',
-      },
-    ],
-  },
-  {
-    page: 'history',
-    label: 'History',
-    shortDesc: 'Unified completed, skipped, failed, and cancelled history across all providers',
-    steps: [
-      {
-        id: 'hist-tabs',
-        page: 'history',
-        title: 'All records or grouped batches',
-        description:
-          'Browse every completed download and conversion in one All Records view, or switch to Sessions & Batches for grouped collections.',
-        target: 'history-tabs',
+          'Active shows Pending, Resolving, Awaiting approval, Ready, Downloading, Converting, Verifying, and Paused items. Completed holds successfully finished jobs (automatically moved out of Active). All shows every record. Use Sessions & Batches to inspect grouped collections and imports.',
+        target: 'downloads-lifecycle-tabs',
       },
       {
-        id: 'hist-filters',
-        page: 'history',
-        title: 'Search & filter across everything',
+        id: 'dl-clear',
+        page: 'downloads',
+        title: 'Safe record-only cleanup',
         description:
-          'Filter by provider, category, operation (Download / Convert), status, or completion date.',
-        target: 'history-filters',
+          'Clear Pending, Clear Completed, Clear Cancelled, or Clear Failed removes database records only — active processes are never terminated and files on disk are never deleted.',
+        target: 'downloads-clear-actions',
+        whenMissing: 'explain',
+        missingReason:
+          'Contextual Clear buttons appear here automatically whenever matching removable records exist in the active view.',
       },
       {
-        id: 'hist-safe',
-        page: 'history',
-        title: 'Safe history deletion',
+        id: 'dl-filters',
+        page: 'downloads',
+        title: 'Search, category, provider, status, operation & date',
         description:
-          'Removing history records never deletes media files on disk. Deleting a file is a separate confirmed action inside Details.',
-        target: 'history-clear-btn',
+          'Combine search with Media Category (Music, Video, Image, Document, Archive, Other), Provider (Spotify, YouTube Music, YouTube, Instagram, Threads, Facebook, Universal, Direct, M3U8, Conversion), Status, Operation, and Date filters.',
+        target: 'downloads-filters',
+      },
+      {
+        id: 'dl-table',
+        page: 'downloads',
+        title: 'Item actions, bulk operations & file deletion',
+        description:
+          'Select multiple removable rows for bulk Retry or Remove. Each row provides contextual Pause, Resume, Cancel, Retry, Review, Open File, Open Folder, Copy URL, Info (details & diagnostics), and Trash. Permanently deleting a file on disk is a separate confirmed action inside Info.',
+        target: 'downloads-table-section',
       },
     ],
   },
   {
     page: 'failed',
     label: 'Failed',
-    shortDesc: 'Cross-provider failure diagnostics, retry, review, and bulk cleanup',
+    shortDesc: 'Cross-provider errors, review/auth separation, diagnostics, retry & cleanup',
     steps: [
       {
-        id: 'fail-overview',
+        id: 'fail-header',
         page: 'failed',
-        title: 'Failures & review separated clearly',
+        title: 'Failed & Pending Review overview',
         description:
-          'Actual errors are separated from items awaiting candidate review or login authorization, across Music & Video, Social, Universal, Direct, HLS, and Conversions.',
-        target: 'failed-filters',
+          'Collects failures and items awaiting manual review or login authorization from every subsystem in one place.',
+        target: 'failed-header',
       },
       {
-        id: 'fail-retry',
+        id: 'fail-actions',
         page: 'failed',
-        title: 'Retry using the original engine',
+        title: 'Retry all eligible & clear failures',
         description:
-          'Retrying a job always routes back to its original subsystem and preserves URL, format, destination, and conversion settings.',
+          'Retry All Eligible re-runs failed items through their original engine with saved settings. Clear Failures removes error records only — never files on disk, and never items waiting for review/approval.',
         target: 'failed-actions',
       },
       {
-        id: 'fail-diag',
+        id: 'fail-filters',
         page: 'failed',
-        title: 'Inspect diagnostics & clean up',
+        title: 'Separate Failures from Needs Review / Auth',
         description:
-          'Expand any entry for stage, error kind, and actual error details, or clear resolved failure records without deleting files.',
-        target: 'failed-header',
+          'Use All, Failures, and Needs Review / Auth tabs alongside search and provider filtering to keep real errors clearly separated from candidate approvals or private-post logins.',
+        target: 'failed-filters',
+      },
+      {
+        id: 'fail-list',
+        page: 'failed',
+        title: 'Diagnostics, Retry, Review & selection',
+        description:
+          'Click Info on any row to expand stage, error kind, retry count, URL, and full diagnostic message. Review opens Candidate Review (or Social settings for private posts); Retry resumes using the original settings; checkboxes enable bulk Retry or Remove.',
+        target: 'failed-list-section',
+      },
+    ],
+  },
+  {
+    page: 'library',
+    label: 'Music Library',
+    shortDesc: 'Folder scanning, metadata editing, artwork repair, duplicates & safe renaming',
+    steps: [
+      {
+        id: 'lib-header',
+        page: 'library',
+        title: 'Music Library overview',
+        description:
+          'Index your local audio files with FFprobe and tag read-back. Existing files are never modified, renamed, or overwritten without explicit confirmation.',
+        target: 'lib-header',
+      },
+      {
+        id: 'lib-actions',
+        page: 'library',
+        title: 'Scan folders & detect duplicates',
+        description:
+          'Click Scan Library to index your default output folder, Choose Folder… for any directory, or Find Duplicates to catch duplicate audio fingerprints and matching artist/title pairs.',
+        target: 'lib-actions',
+      },
+      {
+        id: 'lib-filters',
+        page: 'library',
+        title: 'Search, format & metadata issues filter',
+        description:
+          'Search by title, artist, album, or filename, filter by audio format (MP3, M4A, AAC, OPUS, FLAC, WAV), or show only files missing tags or square artwork.',
+        target: 'lib-filters',
+      },
+      {
+        id: 'lib-list',
+        page: 'library',
+        title: 'Edit tags, repair artwork, rename & open folder',
+        description:
+          'Inspect codecs, bitrates, lossless status, and metadata issues per row. Use Edit to update tags and artwork manually, Repair to enrich missing metadata via MusicBrainz/iTunes/CAA, Rename to apply tag-based filenames, or Folder to reveal the file in Explorer.',
+        target: 'lib-list-section',
       },
     ],
   },
   {
     page: 'settings',
     label: 'Settings',
-    shortDesc: 'Audio, video, downloads, appearance, dependencies, privacy, and tutorials',
+    shortDesc: 'Complete walkthrough of every settings category in top-to-bottom order',
     steps: [
       {
-        id: 'set-nav',
+        id: 'set-header',
         page: 'settings',
-        title: 'All preferences organized by section',
+        title: 'Settings & Save button',
         description:
-          'Configure General, Audio, Video, Folders, Downloads, Metadata, YouTube & Cookies, Spotify, Social Media, Notifications, Dependencies, Appearance, and Privacy.',
-        target: 'settings-nav',
+          'All preferences validate and persist immediately without restarting. Click Save Settings after editing form values (appearance and clipboard toggles save instantly).',
+        target: 'settings-header',
       },
       {
-        id: 'set-deps',
+        id: 'set-general',
         page: 'settings',
-        title: 'Dependencies & app updates',
+        title: 'General',
         description:
-          'Check and update yt-dlp, Deno, FFmpeg/FFprobe, inspect optional engines (LibreOffice, Pandoc, 7-Zip, libvips), and install signed app updates.',
-        target: 'settings-nav-deps',
+          'Default Audio/Video launch mode, default output folder, startup tool checks, opt-in clipboard link monitoring (disabled by default until explicitly consented), library confirmation safety, and auto-open output folder.',
+        target: 'settings-nav-general',
+        settingsSection: 'general',
+      },
+      {
+        id: 'set-audio',
+        page: 'settings',
+        title: 'Audio',
+        description:
+          'Default audio format, quality mode (Best Available, Preserve Original, Fixed/Custom Bitrate, Prefer Lossless), bitrate, metadata tag embedding, verified square 1:1 album artwork embedding, and live filename template preview.',
+        target: 'settings-nav-audio',
+        settingsSection: 'audio',
+      },
+      {
+        id: 'set-video',
+        page: 'settings',
+        title: 'Video',
+        description:
+          'Preferred resolution, container (MP4, MKV, WebM), codec preference (Auto, H.264, VP9, AV1), audio stream preference, stream-copy merging without re-encoding, optional thumbnail embedding, and video filename template.',
+        target: 'settings-nav-video',
+        settingsSection: 'video',
+      },
+      {
+        id: 'set-folders',
+        page: 'settings',
+        title: 'Folder Organization',
+        description:
+          'Custom folder templates for Spotify, playlists, channel releases, and video channels; early Windows folder icons (Audio mode strictly uses official artwork, never ordinary video thumbnails or first frames); and duplicate file policy.',
+        target: 'settings-nav-folders',
+        settingsSection: 'folders',
+      },
+      {
+        id: 'set-downloads',
+        page: 'settings',
+        title: 'Downloads',
+        description:
+          'Simultaneous downloads, per-playlist concurrency, retry attempts and backoff delay, connection timeout, partial .part file resumption, and duplicate download detection.',
+        target: 'settings-nav-downloads',
+        settingsSection: 'downloads',
+      },
+      {
+        id: 'set-metadata',
+        page: 'settings',
+        title: 'Metadata & Artwork',
+        description:
+          'Toggle metadata enrichment via MusicBrainz WS/2 (rate-limited 1 req/s), Cover Art Archive, and iTunes Search; set max artwork pixel dimension and collection cache TTL.',
+        target: 'settings-nav-metadata',
+        settingsSection: 'metadata',
+      },
+      {
+        id: 'set-youtube',
+        page: 'settings',
+        title: 'YouTube & Cookies',
+        description:
+          'Prioritize official YouTube Music Art Tracks (ATV), control whether fallback to ordinary videos is allowed (off by default so non-ATV tracks pause in Review), default channel tabs, InnerTube/HTML fallback, and optional DPAPI-encrypted cookie profiles (Spotify domains stripped).',
+        target: 'settings-nav-youtube',
+        settingsSection: 'youtube',
+      },
+      {
+        id: 'set-spotify',
+        page: 'settings',
+        title: 'Spotify',
+        description:
+          'Zero-credential public Spotify metadata fetching, discovery search provider (YouTube Music Songs ATV catalogue or yt-dlp), auto-match confidence threshold, and candidate authorization mode.',
+        target: 'settings-nav-spotify',
+        settingsSection: 'spotify',
+      },
+      {
+        id: 'set-social',
+        page: 'settings',
+        title: 'Social Media',
+        description:
+          'Anonymous public resolution, Meta tokenless oEmbed preview assistance, preview cache TTL, request pacing and hourly caps, default image/video conversion formats, folder template, clean metadata JSON sidecar, and optional DPAPI-encrypted social session controls.',
+        target: 'settings-nav-social',
+        settingsSection: 'social',
+      },
+      {
+        id: 'set-notifications',
+        page: 'settings',
+        title: 'Notifications & Sounds',
+        description:
+          'Choose Windows notification, sound, both, or neither independently for individual items, playlists/releases, whole batches, and failures. Pick or preview built-in chimes or select a custom audio file.',
+        target: 'settings-nav-notifications',
+        settingsSection: 'notifications',
+      },
+      {
+        id: 'set-dependencies',
+        page: 'settings',
+        title: 'Updates & Dependencies',
+        description:
+          'Signed GitHub Releases app updater, SHA-256 verified yt-dlp/Deno/FFmpeg/FFprobe manager, update channel/policy controls, silent detection for optional conversion engines (libvips, Pandoc, LibreOffice, 7-Zip), and Universal Downloader safety/concurrency limits.',
+        target: 'settings-nav-dependencies',
+        settingsSection: 'dependencies',
+      },
+      {
+        id: 'set-appearance',
+        page: 'settings',
+        title: 'Appearance',
+        description:
+          'Switch instantly between System, Light, and Dark modes across three complete themes (Intense Indigo, Neutral Slate, Emerald). Text inputs, borders, and scrollbars follow the active theme automatically.',
+        target: 'settings-nav-appearance',
+        settingsSection: 'appearance',
       },
       {
         id: 'set-tutorials',
         page: 'settings',
-        title: 'Tutorials & Help anytime',
+        title: 'Tutorials & Help',
         description:
-          'Replay the full application tour, launch any page tutorial, or reset tutorial progress right here whenever needed.',
+          'Replay the complete application tour, launch or replay any individual page tutorial, inspect completion status, restart all tutorials, or reset the first-launch welcome prompt.',
         target: 'settings-nav-tutorials',
         settingsSection: 'tutorials',
+      },
+      {
+        id: 'set-advanced',
+        page: 'settings',
+        title: 'Advanced & Logs',
+        description:
+          'Logging level, custom executable paths for required and optional tools, HTTP/SOCKS proxy, app data directory, cache clearing, and live redacted diagnostic log viewer.',
+        target: 'settings-nav-advanced',
+        settingsSection: 'advanced',
+      },
+      {
+        id: 'set-about',
+        page: 'settings',
+        title: 'About & Privacy',
+        description:
+          'Version info, official website and GitHub repository links, signed app updater status, local-only zero-telemetry privacy summary, MIT Attribution License, and third-party notices.',
+        target: 'settings-nav-about',
+        settingsSection: 'about',
       },
     ],
   },
 ];
 
+/**
+ * Full application tour ordered strictly TOP-TO-BOTTOM matching the sidebar navigation.
+ * History is unified inside Downloads (Active, Completed, All) and is no longer a separate page.
+ */
 export const FULL_TOUR_STEPS: TutorialStep[] = [
   {
     id: 'tour-music-video',
     page: 'music_video',
     title: 'Music & Video',
     description:
-      'Download music and videos from Spotify, YouTube, and YouTube Music. Switch between Audio and Video modes, preview metadata, and queue items.',
+      'Download music and videos from Spotify, YouTube, and YouTube Music. Switch Audio/Video modes, inspect previews, choose formats, and route non-ATV audio tracks safely through Review.',
     target: 'nav-music_video',
   },
   {
@@ -392,7 +692,7 @@ export const FULL_TOUR_STEPS: TutorialStep[] = [
     page: 'bulk',
     title: 'Bulk Import',
     description:
-      'Import Telegram exports (ZIP, HTML, JSON), CSV/text files, or paste paragraphs containing mixed URLs from any supported provider.',
+      'Import Telegram exports (ZIP, HTML folder, result.json), CSV/text files, or pasted paragraphs with mixed URLs. Duplicates are detected and every link routes automatically.',
     target: 'nav-bulk',
   },
   {
@@ -400,23 +700,15 @@ export const FULL_TOUR_STEPS: TutorialStep[] = [
     page: 'social',
     title: 'Social Media',
     description:
-      'Preview and download public Instagram, Threads, and Facebook posts, Reels, and carousels anonymously — no login required for public content.',
+      'Preview and download public Instagram, Threads, and Facebook posts, Reels, and carousels anonymously — login is requested only for genuinely private content.',
     target: 'nav-social',
-  },
-  {
-    id: 'tour-downloads',
-    page: 'downloads',
-    title: 'Unified Downloads',
-    description:
-      'Your single queue for the entire application: Music & Video, Social Media, Universal, Direct HTTP, HLS/M3U8, and local conversions all live here.',
-    target: 'nav-downloads',
   },
   {
     id: 'tour-universal',
     page: 'universal',
     title: 'Universal Downloader',
     description:
-      'Inspect arbitrary URLs and webpages, download and convert files in one step, or batch-convert local images, media, documents, and archives.',
+      'Inspect arbitrary URLs and webpages, download and convert files in one step, or batch-convert local images, media, documents, and archives privately.',
     target: 'nav-universal',
   },
   {
@@ -424,39 +716,39 @@ export const FULL_TOUR_STEPS: TutorialStep[] = [
     page: 'm3u8',
     title: 'M3U8 & Direct',
     description:
-      'Inspect direct HTTP downloads and HLS (.m3u8) playlists, pick stream quality variants, and record live unencrypted streams.',
+      'Inspect direct HTTP downloads and HLS (.m3u8) playlists, select quality variants, and record live unencrypted streams via FFmpeg.',
     target: 'nav-m3u8',
+  },
+  {
+    id: 'tour-downloads',
+    page: 'downloads',
+    title: 'Unified Downloads (Active, Completed & All)',
+    description:
+      'One activity center for the entire application: active jobs automatically move into Completed when finished, and grouped Sessions & Batches stay accessible right inside Downloads.',
+    target: 'nav-downloads',
+  },
+  {
+    id: 'tour-failed',
+    page: 'failed',
+    title: 'Failed & Pending Review',
+    description:
+      'Diagnose errors from every subsystem and retry with the original engine. Items needing candidate approval or login authorization remain clearly separated from real failures.',
+    target: 'nav-failed',
   },
   {
     id: 'tour-library',
     page: 'library',
     title: 'Music Library',
     description:
-      'Scan local music folders to inspect codecs and tags, detect duplicates, repair missing metadata and artwork, and rename files safely.',
+      'Scan local music folders to inspect codecs and tags, detect duplicates, repair missing metadata and square artwork, and rename files with explicit confirmation.',
     target: 'nav-library',
-  },
-  {
-    id: 'tour-history',
-    page: 'history',
-    title: 'Unified History',
-    description:
-      'Review completed, skipped, failed, and cancelled items across every provider. Deleting history records never deletes files on disk.',
-    target: 'nav-history',
-  },
-  {
-    id: 'tour-failed',
-    page: 'failed',
-    title: 'Unified Failed & Review',
-    description:
-      'Diagnose errors from every subsystem and retry using the original provider engine. Review-required and login-required items stay clearly separated.',
-    target: 'nav-failed',
   },
   {
     id: 'tour-settings',
     page: 'settings',
     title: 'Settings & Tutorials',
     description:
-      'Customize formats, folders, appearance, notifications, privacy, dependencies, and replay any guided tutorial here in Tutorials & Help.',
+      'Configure audio, video, folders, downloads, metadata, providers, notifications, dependencies, appearance, privacy, and replay any detailed tutorial from Tutorials & Help.',
     target: 'nav-settings',
     settingsSection: 'tutorials',
   },

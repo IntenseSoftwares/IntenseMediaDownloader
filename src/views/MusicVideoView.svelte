@@ -272,7 +272,7 @@
   let videoOnlyFormats = $derived(preview?.available_formats.filter((f) => !f.is_audio_only) ?? []);
 </script>
 
-<div class="page-header">
+<div class="page-header" data-tour="mv-header">
   <div>
     <h1 class="page-title">Music &amp; Video</h1>
     <p class="page-subtitle">Download music and videos from Spotify, YouTube and YouTube Music.</p>
@@ -301,7 +301,7 @@
       <h2 class="section-title">
         {mode === 'audio' ? 'Audio Links (YouTube Music routing & Spotify)' : 'Video Links (Regular YouTube)'}
       </h2>
-      <div class="row">
+      <div class="row" data-tour="mv-secondary-inputs">
         <button class="btn btn-sm" onclick={pasteFromClipboard} title="Paste URL from clipboard">
           <Icon name="paste" size={13} /> Paste
         </button>
@@ -427,7 +427,7 @@
       {/if}
     </div>
 
-    <div class="row" style="justify-content: flex-end;">
+    <div class="row" style="justify-content: flex-end;" data-tour="mv-action-buttons">
       <button class="btn" data-tour="mv-preview-btn" onclick={() => handlePreview(null)} disabled={resolving || queueing || !inputText.trim()}>
         <Icon name="search" size={14} /> {resolving ? 'Inspecting…' : 'Preview'}
       </button>
@@ -446,7 +446,7 @@
 
   <!-- Metadata Preview Panel -->
   {#if preview}
-    <section class="panel" style="display: flex; flex-direction: column; gap: 12px;">
+    <section class="panel" data-tour="mv-preview-area" style="display: flex; flex-direction: column; gap: 12px;">
       <div class="preview-hero">
         {#if preview.collection.channel_artwork_url || preview.collection.artwork_url}
           <img
@@ -591,7 +591,7 @@
   {/if}
 
   <!-- Recent Activity Summary -->
-  <section class="panel">
+  <section class="panel" data-tour="mv-recent-downloads">
     <div class="section-head">
       <h2 class="section-title">Recent Downloads</h2>
       <button class="btn btn-ghost btn-sm" onclick={onNavigateDownloads}>View All</button>

@@ -612,12 +612,13 @@
 
       <textarea
         class="textarea"
+        data-tour="uni-url-input"
         bind:value={urlInput}
         placeholder={'Paste one or more HTTP/HTTPS URLs (one per line):\nhttps://example.org/photo\nhttps://example.org/video.mkv\nhttps://example.org/downloads-page\nhttps://example.org/media/playlist.m3u8'}
         aria-label="Universal download URLs"
       ></textarea>
 
-      <div class="grid-3">
+      <div class="grid-3" data-tour="uni-dest-row">
         <div class="field" style="grid-column: span 2;">
           <span class="field-label">Destination Folder</span>
           <div class="row">
@@ -632,7 +633,7 @@
       </div>
 
       <div class="row-wrap" style="justify-content: space-between; gap: 10px;">
-        <div class="row-wrap" style="gap: 10px;">
+        <div class="row-wrap" style="gap: 10px;" data-tour="uni-mode-row">
           <div class="segmented" role="group" aria-label="Download mode">
             <button class:active={convertMode === 'original'} onclick={() => (convertMode = 'original')}>Download original</button>
             <button class:active={convertMode === 'convert'} onclick={() => (convertMode = 'convert')}>Download &amp; convert</button>
@@ -667,7 +668,7 @@
           </button>
         </div>
 
-        <div class="row">
+        <div class="row" data-tour="uni-action-btns">
           <button class="btn" onclick={inspectFirstUrl} disabled={busy || !urlInput.trim()}>
             <Icon name="search" size={14} /> Inspect URL
           </button>
@@ -1099,7 +1100,7 @@
     </div>
   {/if}
 
-  <div class="section-head" style="margin-bottom: -4px;">
+  <div class="section-head" style="margin-bottom: -4px;" data-tour="uni-queue-section">
     <h3 class="section-title">Universal Queue ({jobs.length})</h3>
     <span class="muted">Downloads &amp; conversions use separate bounded concurrency ({settings.concurrency} downloads · {settings.max_concurrent_conversions} conversions).</span>
   </div>

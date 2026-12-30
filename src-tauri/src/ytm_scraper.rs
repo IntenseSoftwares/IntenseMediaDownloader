@@ -7,7 +7,9 @@
 //!   for release/playlist metadata, square release artwork, and ordered track rows.
 //! - Respects consent/verification/rate-limit gates (never bypasses restrictions).
 
-use crate::artwork::upgrade_ytm_square_artwork_url;
+use crate::artwork::{
+    is_ordinary_video_thumbnail_url, is_square_aspect, upgrade_ytm_square_artwork_url,
+};
 use crate::constants::BROWSER_USER_AGENT;
 use crate::models::{DiscoveredPlaylist, MatchCandidate};
 use crate::text::{normalize_whitespace, parse_duration_text, parse_year};
@@ -21,9 +23,11 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
 
-/// Official YouTube Music InnerTube search filter param for **Songs** (official catalogue Art Tracks).
+/// Official YouTube Music InnerTube search filter params for **Songs** (official catalogue Art Tracks).
 const YTM_SONGS_FILTER_PARAMS: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D";
-const YTM_INNERTUBE_CLIENT_VER: &str = "1.20250101.01.00";
+const YTM_SONGS_FILTER_PARAMS_ALT: &str = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D";
+const YTM_INNERTUBE_CLIENT_VER: &str = "1.20261006.10.00";
+const YTM_CONSENT_COOKIE: &str = "SOCS=CAISAiAD";
 
 static PUSH_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?s)initialData\.push\(\{\s*path:\s*'([^']+)'\s*,\s*params:\s*JSON\.parse\('(?:\\.|[^'\\])*'\)\s*,\s*data:\s*'((?:\\.|[^'\\])*)'\s*\}\)").unwrap()
@@ -153,7 +157,10 @@ fn extract_og_image(html: &str) -> Option<String> {
     let doc = Html::parse_document(html);
     let sel = Selector::parse(r#"meta[property="og:image"]"#).ok()?;
     let url = doc.select(&sel).next()?.value().attr("content")?.trim();
-    (!url.is_empty()).then(|| upgrade_ytm_square_artwork_url(url))
+    if url.is_empty() || is_ordinary_video_thumbnail_url(url) {
+        return None;
+    }
+    Some(upgrade_ytm_square_artwork_url(url))
 }
 
 #[derive(Debug, Clone)]
@@ -204,51 +211,56 @@ pub fn extract_best_channel_avatar(info: &Value) -> Option<String> {
             .is_some_and(|id| id == "avatar_uncropped")
     }) {
         if let Some(u) = av.get("url").and_then(|v| v.as_str()) {
-            return Some(upgrade_ytm_square_artwork_url(u));
+            if !is_ordinary_video_thumbnail_url(u) {
+                return Some(upgrade_ytm_square_artwork_url(u));
+            }
         }
     }
-    // 2. Largest near-square thumbnail (width ~ height, no fcrop64 banner)
+    // 2. Largest near-square thumbnail (never banner, never ordinary video thumbnail)
     thumbs
         .iter()
         .filter_map(|t| {
             let url = t.get("url")?.as_str()?;
-            if url.contains("fcrop64") {
+            if is_ordinary_video_thumbnail_url(url) {
                 return None;
             }
-            let w = t.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
-            let h = t.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
-            if w < 100 || h < 100 {
+            let w = t.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let h = t.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            if w < 100 || h < 100 || !is_square_aspect(w, h) {
                 return None;
             }
-            let ratio = (w.max(h) as f64) / (w.min(h) as f64);
-            if ratio > 1.25 {
-                return None;
-            }
-            Some((w * h, upgrade_ytm_square_artwork_url(url)))
+            Some(((w as u64) * (h as u64), upgrade_ytm_square_artwork_url(url)))
         })
         .max_by_key(|(area, _)| *area)
         .map(|(_, url)| url)
 }
 
 /// Pick the best square release/playlist artwork from a `yt-dlp` playlist JSON response.
+/// Strictly rejects `i.ytimg.com` video thumbnails, `fcrop64` banners, and non-square frames
+/// so ordinary YouTube video thumbnails never become audio release artwork.
 pub fn extract_best_release_artwork(info: &Value) -> Option<String> {
     if let Some(thumbs) = info.get("thumbnails").and_then(|t| t.as_array()) {
-        // Prefer largest square thumbnail first
         let best_sq = thumbs
             .iter()
             .filter_map(|t| {
                 let url = t.get("url")?.as_str()?;
-                if url.contains("fcrop64") {
+                if is_ordinary_video_thumbnail_url(url) {
                     return None;
                 }
-                let w = t.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
-                let h = t.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
-                if w > 0 && h > 0 {
-                    let ratio = (w.max(h) as f64) / (w.min(h) as f64);
-                    if ratio <= 1.15 {
-                        return Some((w * h, upgrade_ytm_square_artwork_url(url)));
+                let w = t.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let h = t.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if w >= 100 && h >= 100 && is_square_aspect(w, h) {
+                    return Some(((w as u64) * (h as u64), upgrade_ytm_square_artwork_url(url)));
+                }
+                if w == 0 && h == 0 {
+                    if let Some((pw, ph)) = crate::artwork::parse_google_cdn_dims(url) {
+                        if is_square_aspect(pw, ph) {
+                            return Some((
+                                (pw as u64) * (ph as u64),
+                                upgrade_ytm_square_artwork_url(url),
+                            ));
+                        }
                     }
-                    return None;
                 }
                 None
             })
@@ -257,26 +269,14 @@ pub fn extract_best_release_artwork(info: &Value) -> Option<String> {
         if best_sq.is_some() {
             return best_sq;
         }
-        // Fallback: largest available thumbnail (will be center-cropped to 1:1 by ArtworkManager)
-        let best_any = thumbs
-            .iter()
-            .filter_map(|t| {
-                let url = t.get("url")?.as_str()?;
-                if url.contains("fcrop64") {
-                    return None;
-                }
-                let w = t.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
-                let h = t.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
-                Some((w * h, upgrade_ytm_square_artwork_url(url)))
-            })
-            .max_by_key(|(area, _)| *area)
-            .map(|(_, u)| u);
-        if best_any.is_some() {
-            return best_any;
-        }
     }
     info.get("thumbnail")
         .and_then(|v| v.as_str())
+        .filter(|url| {
+            !is_ordinary_video_thumbnail_url(url)
+                && crate::artwork::parse_google_cdn_dims(url)
+                    .is_some_and(|(w, h)| is_square_aspect(w, h))
+        })
         .map(upgrade_ytm_square_artwork_url)
 }
 
@@ -317,6 +317,7 @@ impl YouTubeMusicScraper {
             .header("Origin", "https://music.youtube.com")
             .header("Referer", "https://music.youtube.com/")
             .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Cookie", YTM_CONSENT_COOKIE)
             .json(&body)
             .send()
             .await
@@ -346,16 +347,24 @@ impl YouTubeMusicScraper {
         if clean.is_empty() {
             return Ok(Vec::new());
         }
-        let json = self
-            .post_innertube(
-                "search",
-                json!({
-                    "query": clean,
-                    "params": YTM_SONGS_FILTER_PARAMS
-                }),
-            )
-            .await?;
-        Ok(parse_ytm_json_search(&json, limit))
+        for params in [YTM_SONGS_FILTER_PARAMS, YTM_SONGS_FILTER_PARAMS_ALT] {
+            if let Ok(json) = self
+                .post_innertube(
+                    "search",
+                    json!({
+                        "query": clean,
+                        "params": params
+                    }),
+                )
+                .await
+            {
+                let parsed = parse_ytm_json_search(&json, limit);
+                if !parsed.is_empty() {
+                    return Ok(parsed);
+                }
+            }
+        }
+        Ok(Vec::new())
     }
 
     /// General YouTube Music search combining InnerTube Songs search first, falling back to unfiltered
@@ -629,9 +638,15 @@ pub fn parse_ytm_next_track_info(data: &Value, video_id: &str) -> Option<MusicTr
                 arr.iter()
                     .filter_map(|th| {
                         let u = th.get("url")?.as_str()?;
-                        let w = th.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
-                        let h = th.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
-                        Some((w * h, upgrade_ytm_square_artwork_url(u)))
+                        if is_ordinary_video_thumbnail_url(u) {
+                            return None;
+                        }
+                        let w = th.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                        let h = th.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                        if w > 0 && h > 0 && !is_square_aspect(w, h) {
+                            return None;
+                        }
+                        Some(((w as u64) * (h as u64), upgrade_ytm_square_artwork_url(u)))
                     })
                     .max_by_key(|(area, _)| *area)
                     .map(|(_, u)| u)
@@ -1229,7 +1244,8 @@ fn classify_video_type(mvt: &str, item_type: &str, artist: &str) -> (String, u8)
 
 fn pick_largest_thumb(node: Option<&Value>) -> Option<String> {
     let thumbs = node?
-        .get("musicThumbnailRenderer")?
+        .get("musicThumbnailRenderer")
+        .or_else(|| node?.get("croppedSquareThumbnailRenderer"))?
         .get("thumbnail")?
         .get("thumbnails")?
         .as_array()?;
@@ -1237,12 +1253,15 @@ fn pick_largest_thumb(node: Option<&Value>) -> Option<String> {
         .iter()
         .filter_map(|t| {
             let url = t.get("url")?.as_str()?;
-            if url.contains("fcrop64") {
+            if is_ordinary_video_thumbnail_url(url) {
                 return None;
             }
-            let w = t.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
-            let h = t.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
-            Some((w * h, upgrade_ytm_square_artwork_url(url)))
+            let w = t.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let h = t.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            if w > 0 && h > 0 && !is_square_aspect(w, h) {
+                return None;
+            }
+            Some(((w as u64) * (h as u64), upgrade_ytm_square_artwork_url(url)))
         })
         .max_by_key(|(area, _)| *area)
         .map(|(_, url)| url)

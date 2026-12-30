@@ -1,5 +1,5 @@
-//! Artwork fetching, decoding, mandatory 1:1 square center-cropping, resizing,
-//! playlist-collage filtering, and SHA-256 atomic disk caching.
+//! Artwork fetching, decoding, strict Audio-mode eligibility checks, 1:1 square validation,
+//! resizing, playlist-collage filtering, and atomic disk caching (no SHA-256 sidecar files).
 
 use crate::constants::USER_AGENT;
 use crate::paths::get_artwork_cache_dir;
@@ -21,13 +21,164 @@ pub struct ArtworkAsset {
 }
 
 /// Priority classification for artwork sources.
-/// Order: Spotify/YTM square album art -> Release square art -> YTM square thumb -> 16:9 center-crop fallback.
+/// In Audio mode, only validated official music sources (variants 1..=5) are eligible.
+/// `OrdinaryVideoThumbnail` must NEVER be used as album, playlist, release, or channel artwork in Audio mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ArtworkSourceKind {
-    SquareAlbumArt = 1,
-    SquareReleaseArt = 2,
-    SquareYtmThumbnail = 3,
-    VideoThumbnailCropFallback = 4,
+    OfficialAlbumArt = 1,
+    OfficialPlaylistArt = 2,
+    OfficialArtistChannelArt = 3,
+    OfficialArtTrackArt = 4,
+    VerifiedCatalogueSquareArt = 5,
+    OrdinaryVideoThumbnail = 99,
+}
+
+impl ArtworkSourceKind {
+    /// Whether this source kind is eligible to become Audio-mode album/release/track artwork.
+    /// Channel avatars (`OfficialArtistChannelArt`) are handled separately for channel folders only.
+    pub fn is_eligible_for_release_or_track_audio(self) -> bool {
+        matches!(
+            self,
+            Self::OfficialAlbumArt
+                | Self::OfficialPlaylistArt
+                | Self::OfficialArtTrackArt
+                | Self::VerifiedCatalogueSquareArt
+        )
+    }
+
+    /// Whether this source kind is eligible for a channel/artist root folder icon.
+    pub fn is_eligible_for_channel_folder(self) -> bool {
+        matches!(self, Self::OfficialArtistChannelArt)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OfficialAlbumArt => "official_album_art",
+            Self::OfficialPlaylistArt => "official_playlist_art",
+            Self::OfficialArtistChannelArt => "official_artist_channel_art",
+            Self::OfficialArtTrackArt => "official_art_track",
+            Self::VerifiedCatalogueSquareArt => "verified_catalogue_square",
+            Self::OrdinaryVideoThumbnail => "ordinary_video_thumbnail",
+        }
+    }
+}
+
+/// Detect ordinary YouTube video thumbnail hosts/URLs (16:9 frames, never official album covers)
+/// and wide YouTube channel banners (`fcrop64`).
+pub fn is_ordinary_video_thumbnail_url(url: &str) -> bool {
+    let low = url.trim().to_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if low.contains("fcrop64") {
+        return true;
+    }
+    if low.contains("i.ytimg.com")
+        || low.contains("img.youtube.com")
+        || low.contains("i1.ytimg.com")
+        || low.contains("i2.ytimg.com")
+        || low.contains("i3.ytimg.com")
+        || low.contains("i4.ytimg.com")
+        || low.contains("i9.ytimg.com")
+    {
+        return true;
+    }
+    // Check explicit Google CDN non-square sizing params like `=w320-h180-l90-rj`.
+    if (low.contains("yt3.googleusercontent.com")
+        || low.contains("lh3.googleusercontent.com")
+        || low.contains("yt3.ggpht.com"))
+        && has_non_square_google_size_param(&low)
+    {
+        return true;
+    }
+    false
+}
+
+/// Parse `=w<W>-h<H>...` on Google/YouTube CDN URLs; returns Some((w, h)) when both are present.
+pub fn parse_google_cdn_dims(url: &str) -> Option<(u32, u32)> {
+    let (_base, params) = url.trim().rsplit_once('=')?;
+    let mut w: Option<u32> = None;
+    let mut h: Option<u32> = None;
+    for token in params.split('-') {
+        if let Some(rest) = token.strip_prefix('w') {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                w = rest.parse::<u32>().ok();
+            }
+        } else if let Some(rest) = token.strip_prefix('h') {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                h = rest.parse::<u32>().ok();
+            }
+        }
+    }
+    match (w, h) {
+        (Some(width), Some(height)) if width > 0 && height > 0 => Some((width, height)),
+        _ => None,
+    }
+}
+
+pub fn is_square_aspect(width: u32, height: u32) -> bool {
+    if width == 0 || height == 0 {
+        return false;
+    }
+    let ratio = (width.max(height) as f64) / (width.min(height) as f64);
+    ratio <= 1.12
+}
+
+fn has_non_square_google_size_param(low_url: &str) -> bool {
+    parse_google_cdn_dims(low_url).is_some_and(|(w, h)| !is_square_aspect(w, h))
+}
+
+/// Strict Audio-mode eligibility check combining source classification and URL sanity.
+pub fn is_audio_artwork_source_eligible(url: &str, kind: ArtworkSourceKind) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if !kind.is_eligible_for_release_or_track_audio() {
+        return false;
+    }
+    if detect_is_likely_playlist_collage(Some(trimmed)) {
+        return false;
+    }
+    if is_ordinary_video_thumbnail_url(trimmed) {
+        return false;
+    }
+    true
+}
+
+/// Classify a known URL heuristically when caller only has a URL and knows whether it came
+/// from a verified ATV track or official music catalogue entry.
+pub fn classify_audio_artwork_url(url: &str, from_verified_atv: bool) -> ArtworkSourceKind {
+    let low = url.trim().to_lowercase();
+    if low.is_empty() || is_ordinary_video_thumbnail_url(&low) {
+        return ArtworkSourceKind::OrdinaryVideoThumbnail;
+    }
+    if low.contains("i.scdn.co") || low.contains("coverartarchive.org") {
+        return ArtworkSourceKind::OfficialAlbumArt;
+    }
+    if low.contains("mzstatic.com") {
+        return ArtworkSourceKind::VerifiedCatalogueSquareArt;
+    }
+    if from_verified_atv
+        && (low.contains("yt3.googleusercontent.com")
+            || low.contains("lh3.googleusercontent.com")
+            || low.contains("yt3.ggpht.com"))
+    {
+        return ArtworkSourceKind::OfficialArtTrackArt;
+    }
+    if low.contains("yt3.googleusercontent.com")
+        || low.contains("lh3.googleusercontent.com")
+        || low.contains("yt3.ggpht.com")
+    {
+        // Only square Google CDN covers from official catalogue entries qualify.
+        if let Some((w, h)) = parse_google_cdn_dims(&low) {
+            if is_square_aspect(w, h) {
+                return ArtworkSourceKind::OfficialArtTrackArt;
+            }
+        }
+        return ArtworkSourceKind::OrdinaryVideoThumbnail;
+    }
+    ArtworkSourceKind::OrdinaryVideoThumbnail
 }
 
 pub fn detect_is_likely_playlist_collage(url: Option<&str>) -> bool {
@@ -36,8 +187,9 @@ pub fn detect_is_likely_playlist_collage(url: Option<&str>) -> bool {
     low.contains("mosaic.scdn.co") || low.contains("playlist-cover")
 }
 
-/// Upgrade Google/YouTube Music square thumbnail URLs (e.g. `=w120-h120-l90-rj`, `=w544-h544-l90-rj`)
-/// to high-resolution square artwork (`=w1200-h1200-l90-rj`) without touching 16:9 `i.ytimg.com` URLs.
+/// Upgrade genuinely square Google/YouTube Music thumbnail URLs (e.g. `=w120-h120-l90-rj`,
+/// `=w544-h544-l90-rj`, `=s900-...`) to high-resolution square artwork (`=w1200-h1200-l90-rj`).
+/// Leaves 16:9 `i.ytimg.com` URLs, wide `fcrop64` banners, and non-square `w320-h180` thumbnails untouched.
 pub fn upgrade_ytm_square_artwork_url(url: &str) -> String {
     let trimmed = url.trim();
     let low = trimmed.to_lowercase();
@@ -52,18 +204,25 @@ pub fn upgrade_ytm_square_artwork_url(url: &str) -> String {
         if params.contains("fcrop64") {
             return trimmed.to_string();
         }
-        // Replace sizing directives like `w120-h120-l90-rj`, `s900-c-k-c0x00ffffff-no-rj`, `w544-h544-l90-rj`
-        if params.starts_with('w') && params.contains("-h") {
-            return format!("{base}=w1200-h1200-l90-rj");
+        // Only rewrite sizing directives that are ALREADY near-square (`w` ~= `h`)!
+        if let Some((w, h)) = parse_google_cdn_dims(trimmed) {
+            if is_square_aspect(w, h) {
+                return format!("{base}=w1200-h1200-l90-rj");
+            }
+            return trimmed.to_string();
         }
         if params.starts_with('s') {
-            return format!("{base}=s1200-c-k-c0x00ffffff-no-rj");
+            let digits: String = params[1..].chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                return format!("{base}=s1200-c-k-c0x00ffffff-no-rj");
+            }
         }
     }
     trimmed.to_string()
 }
 
-/// Compute SHA-256 hex digest for arbitrary bytes (used for icon cache reuse).
+/// Compute SHA-256 hex digest in memory (used only for artwork cache key derivation —
+/// no `.sha256` sidecar files are written to disk for thumbnails).
 pub fn sha256_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -142,6 +301,7 @@ impl ArtworkManager {
     }
 
     /// Try prioritized artwork sources in order; returns the first valid square artwork asset.
+    /// Used by Video mode or general artwork consumers.
     pub async fn fetch_best_square(
         &self,
         sources: &[(String, ArtworkSourceKind)],
@@ -165,10 +325,68 @@ impl ArtworkManager {
         None
     }
 
+    /// Strict Audio-mode album/release/track artwork fetcher.
+    /// - Rejects `OrdinaryVideoThumbnail`, `OfficialArtistChannelArt`, collages, `i.ytimg.com`,
+    ///   `fcrop64` banners, and non-square images (`max/min > 1.12`).
+    /// - Never center-crops a 16:9 video thumbnail into album artwork.
+    pub async fn fetch_best_audio_artwork(
+        &self,
+        sources: &[(String, ArtworkSourceKind)],
+    ) -> Option<(ArtworkAsset, ArtworkSourceKind)> {
+        let mut ordered: Vec<&(String, ArtworkSourceKind)> = sources
+            .iter()
+            .filter(|(u, kind)| is_audio_artwork_source_eligible(u, *kind))
+            .collect();
+        ordered.sort_by_key(|(_, kind)| *kind);
+        for (url, kind) in ordered {
+            let upgraded = upgrade_ytm_square_artwork_url(url);
+            if let Some(asset) = self.fetch_and_validate_strict_square(&upgraded).await {
+                return Some((asset, *kind));
+            }
+            if upgraded != *url {
+                if let Some(asset) = self.fetch_and_validate_strict_square(url).await {
+                    return Some((asset, *kind));
+                }
+            }
+        }
+        None
+    }
+
+    /// Strict square fetch for channel/artist avatars (rejects `i.ytimg.com`, banners, and 16:9 frames).
+    pub async fn fetch_channel_avatar_square(&self, url: &str) -> Option<ArtworkAsset> {
+        let trimmed = url.trim();
+        if trimmed.is_empty() || is_ordinary_video_thumbnail_url(trimmed) {
+            return None;
+        }
+        let upgraded = upgrade_ytm_square_artwork_url(trimmed);
+        if let Some(asset) = self.fetch_and_validate_strict_square(&upgraded).await {
+            return Some(asset);
+        }
+        if upgraded != trimmed {
+            return self.fetch_and_validate_strict_square(trimmed).await;
+        }
+        None
+    }
+
+    /// Fetch and validate an image, strictly rejecting non-square aspect ratios (`max/min > 1.12`).
+    pub async fn fetch_and_validate_strict_square(&self, url_or_path: &str) -> Option<ArtworkAsset> {
+        self.fetch_and_validate_mode(url_or_path, true, true).await
+    }
+
     async fn fetch_and_validate_inner(
         &self,
         url_or_path: &str,
         force_square: bool,
+    ) -> Option<ArtworkAsset> {
+        self.fetch_and_validate_mode(url_or_path, force_square, false)
+            .await
+    }
+
+    async fn fetch_and_validate_mode(
+        &self,
+        url_or_path: &str,
+        force_square: bool,
+        reject_non_square: bool,
     ) -> Option<ArtworkAsset> {
         let target = url_or_path.trim();
         if target.is_empty() {
@@ -177,21 +395,38 @@ impl ArtworkManager {
         let local = Path::new(target);
         if local.is_file() {
             let bytes = std::fs::read(local).ok()?;
-            return self.validate_bytes_inner(&bytes, Some(local.to_path_buf()), force_square);
+            return self.validate_bytes_mode(
+                &bytes,
+                Some(local.to_path_buf()),
+                force_square,
+                reject_non_square,
+            );
         }
 
-        let cache_tag = if force_square { "sq:" } else { "raw:" };
+        let cache_tag = if reject_non_square {
+            "strict_sq:"
+        } else if force_square {
+            "sq:"
+        } else {
+            "raw:"
+        };
         let key = sha256_bytes(format!("{cache_tag}{target}").as_bytes());
         let img_file = self.cache_dir.join(format!("{key}.img"));
         let mime_file = self.cache_dir.join(format!("{key}.mime"));
 
         if img_file.is_file() && mime_file.is_file() {
             if let Ok(bytes) = std::fs::read(&img_file) {
-                if let Some(asset) =
-                    self.validate_bytes_inner(&bytes, Some(img_file.clone()), force_square)
-                {
+                if let Some(asset) = self.validate_bytes_mode(
+                    &bytes,
+                    Some(img_file.clone()),
+                    force_square,
+                    reject_non_square,
+                ) {
                     return Some(asset);
                 }
+                // Replace corrupted/incomplete cached thumbnail files safely.
+                let _ = std::fs::remove_file(&img_file);
+                let _ = std::fs::remove_file(&mime_file);
             }
         }
 
@@ -206,7 +441,7 @@ impl ArtworkManager {
             return None;
         }
         let bytes = resp.bytes().await.ok()?;
-        let mut asset = self.validate_bytes_inner(&bytes, None, force_square)?;
+        let mut asset = self.validate_bytes_mode(&bytes, None, force_square, reject_non_square)?;
         let _ = atomic_write_bytes(&img_file, &asset.data);
         let _ = atomic_write_bytes(&mime_file, asset.mime_type.as_bytes());
         asset.cache_path = Some(img_file);
@@ -230,11 +465,29 @@ impl ArtworkManager {
         self.validate_bytes_inner(raw, cache_path, false)
     }
 
+    pub fn validate_bytes_strict_square(
+        &self,
+        raw: &[u8],
+        cache_path: Option<PathBuf>,
+    ) -> Option<ArtworkAsset> {
+        self.validate_bytes_mode(raw, cache_path, true, true)
+    }
+
     fn validate_bytes_inner(
         &self,
         raw: &[u8],
         cache_path: Option<PathBuf>,
         force_square: bool,
+    ) -> Option<ArtworkAsset> {
+        self.validate_bytes_mode(raw, cache_path, force_square, false)
+    }
+
+    fn validate_bytes_mode(
+        &self,
+        raw: &[u8],
+        cache_path: Option<PathBuf>,
+        force_square: bool,
+        reject_non_square: bool,
     ) -> Option<ArtworkAsset> {
         if raw.len() < 128 {
             return None;
@@ -243,6 +496,9 @@ impl ArtworkManager {
         let img = image::load_from_memory(raw).ok()?;
         let (orig_w, orig_h) = (img.width(), img.height());
         if orig_w < 64 || orig_h < 64 {
+            return None;
+        }
+        if reject_non_square && !is_square_aspect(orig_w, orig_h) {
             return None;
         }
 
@@ -396,6 +652,32 @@ mod tests {
             upgrade_ytm_square_artwork_url(small),
             "https://yt3.googleusercontent.com/abc123=w1200-h1200-l90-rj"
         );
+        let rect_thumb = "https://lh3.googleusercontent.com/abc123=w320-h180-l90-rj";
+        assert_eq!(
+            upgrade_ytm_square_artwork_url(rect_thumb),
+            rect_thumb,
+            "Must never rewrite 16:9 Google CDN video thumbnails into square URLs"
+        );
+        assert!(is_ordinary_video_thumbnail_url(rect_thumb));
+        assert!(is_ordinary_video_thumbnail_url(
+            "https://i.ytimg.com/vi/QctPOiCkjt0/maxresdefault.jpg"
+        ));
+        assert!(!is_audio_artwork_source_eligible(
+            "https://i.ytimg.com/vi/QctPOiCkjt0/maxresdefault.jpg",
+            ArtworkSourceKind::OfficialAlbumArt
+        ));
+        assert!(!is_audio_artwork_source_eligible(
+            "https://i.scdn.co/image/ab67616d0000b273",
+            ArtworkSourceKind::OrdinaryVideoThumbnail
+        ));
+        assert!(!is_audio_artwork_source_eligible(
+            "https://yt3.googleusercontent.com/ytc/AIdro_k=s900-c-k-c0x00ffffff-no-rj",
+            ArtworkSourceKind::OfficialArtistChannelArt
+        ));
+        assert!(is_audio_artwork_source_eligible(
+            small,
+            ArtworkSourceKind::OfficialArtTrackArt
+        ));
         let avatar = "https://yt3.googleusercontent.com/ytc/AIdro_k=s900-c-k-c0x00ffffff-no-rj";
         assert_eq!(
             upgrade_ytm_square_artwork_url(avatar),
@@ -405,5 +687,27 @@ mod tests {
         assert_eq!(upgrade_ytm_square_artwork_url(banner), banner);
         let ytimg = "https://i.ytimg.com/vi/QctPOiCkjt0/maxresdefault.jpg";
         assert_eq!(upgrade_ytm_square_artwork_url(ytimg), ytimg);
+    }
+
+    #[test]
+    fn strict_square_validation_rejects_16_by_9_video_thumbnails() {
+        let mgr = ArtworkManager::new(1200, 10, Some(tempfile::tempdir().unwrap().keep()));
+        let wide = image::RgbImage::from_pixel(320, 180, image::Rgb([40, 80, 160]));
+        let mut buf = Cursor::new(Vec::new());
+        wide.write_to(&mut buf, ImageFormat::Png).unwrap();
+        assert!(
+            mgr.validate_bytes_strict_square(&buf.into_inner(), None)
+                .is_none(),
+            "16:9 image must be rejected in strict Audio artwork mode"
+        );
+
+        let sq = image::RgbImage::from_pixel(544, 544, image::Rgb([40, 80, 160]));
+        let mut sq_buf = Cursor::new(Vec::new());
+        sq.write_to(&mut sq_buf, ImageFormat::Png).unwrap();
+        let asset = mgr
+            .validate_bytes_strict_square(&sq_buf.into_inner(), None)
+            .expect("Square album cover must be accepted");
+        assert_eq!(asset.width, 544);
+        assert_eq!(asset.height, 544);
     }
 }

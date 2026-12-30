@@ -105,6 +105,7 @@ export function sourceLabel(source: string): string {
 export function normalizePageId(raw: string | null | undefined): string {
   if (!raw) return 'music_video';
   if (raw === 'dashboard') return 'music_video';
+  if (raw === 'history') return 'downloads';
   return raw;
 }
 

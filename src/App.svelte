@@ -19,7 +19,6 @@
   import M3u8View from './views/M3u8View.svelte';
   import UniversalView from './views/UniversalView.svelte';
   import LibraryView from './views/LibraryView.svelte';
-  import HistoryView from './views/HistoryView.svelte';
   import FailedView from './views/FailedView.svelte';
   import SettingsView from './views/SettingsView.svelte';
   import {
@@ -82,13 +81,18 @@
     index: number;
   }
 
+  let downloadsInitialTab = $state<'active' | 'completed' | 'all'>('active');
+
   function initialPageFromLocation(): AppPage {
     try {
       const hash = window.location.hash.replace(/^#\/?/, '').trim();
+      if (hash === 'history') {
+        downloadsInitialTab = 'completed';
+      }
       const norm = normalizePageId(hash);
       const valid: AppPage[] = [
-        'music_video', 'bulk', 'social', 'downloads', 'universal',
-        'm3u8', 'library', 'history', 'failed', 'settings',
+        'music_video', 'bulk', 'social', 'universal', 'm3u8',
+        'downloads', 'failed', 'library', 'settings',
       ];
       return (valid.includes(norm as AppPage) ? norm : 'music_video') as AppPage;
     } catch {
@@ -144,6 +148,11 @@
   let lastAppliedTitle = '';
 
   function navigateTo(rawPage: string) {
+    if (rawPage === 'history') {
+      downloadsInitialTab = 'completed';
+      activePage = 'downloads';
+      return;
+    }
     const norm = normalizePageId(rawPage) as AppPage;
     activePage = norm;
   }
@@ -301,7 +310,7 @@
       ...tutorialState,
       first_run_completed: true,
       initial_tutorial_choice: 'started',
-      last_tutorial_version: appInfo?.version ?? '4.1.0',
+      last_tutorial_version: appInfo?.version ?? '4.2.0',
     });
     startFullTour();
   }
@@ -312,7 +321,7 @@
       ...tutorialState,
       first_run_completed: true,
       initial_tutorial_choice: 'skipped',
-      last_tutorial_version: appInfo?.version ?? '4.1.0',
+      last_tutorial_version: appInfo?.version ?? '4.2.0',
     });
   }
 
@@ -360,7 +369,7 @@
         ...tutorialState,
         first_run_completed: true,
         full_tutorial_completed: true,
-        last_tutorial_version: appInfo?.version ?? '4.1.0',
+        last_tutorial_version: appInfo?.version ?? '4.2.0',
       });
       pushToast('Tour complete', 'You can replay the tour or any page tutorial from Settings → Tutorials & Help.', 'ok');
     } else if (tut.page) {
@@ -368,7 +377,7 @@
       await persistTutorial({
         ...tutorialState,
         completed_tutorials: done,
-        last_tutorial_version: appInfo?.version ?? '4.1.0',
+        last_tutorial_version: appInfo?.version ?? '4.2.0',
       });
     }
   }
@@ -487,6 +496,7 @@
     for (const j of ses.jobs) {
       upsertJob(j);
     }
+    downloadsInitialTab = 'all';
     activePage = 'downloads';
   }
 
@@ -558,11 +568,6 @@
       a.status === 'failed' || a.status === 'awaiting_review' || a.status === 'awaiting_authorization',
     ),
   );
-  let historyActivities = $derived(
-    activities.filter((a) =>
-      ['completed', 'skipped', 'failed', 'cancelled'].includes(a.status),
-    ),
-  );
   let unifiedTitleState = $derived.by(() =>
     resolveUnifiedWindowTitle(activities, windowFocused && !windowMinimized),
   );
@@ -572,13 +577,14 @@
     activities.filter(
       (a) =>
         (a.source === 'universal' || a.source === 'conversion') &&
-        (a.status === 'downloading' || a.status === 'converting'),
+        ['downloading', 'converting', 'resolving', 'verifying'].includes(a.status),
     ).length,
   );
   let activeSocialCount = $derived(
     activities.filter(
       (a) =>
-        a.source === 'social' && (a.status === 'downloading' || a.status === 'converting'),
+        a.source === 'social' &&
+        ['downloading', 'converting', 'resolving', 'verifying'].includes(a.status),
     ).length,
   );
   let clipboardMonitoringActive = $derived(
@@ -838,22 +844,13 @@
         class="nav-item"
         class:active={activePage === 'downloads'}
         data-tour="nav-downloads"
-        title="Unified download and conversion manager across all providers"
-        onclick={() => navigateTo('downloads')}
+        title="Unified Downloads activity (Active, Completed, and All)"
+        onclick={() => { downloadsInitialTab = 'active'; navigateTo('downloads'); }}
       >
         <Icon name="download" /> <span>Downloads</span>
         {#if activeCount > 0}
           <span class="nav-badge">{activeCount}</span>
         {/if}
-      </button>
-      <button
-        class="nav-item"
-        class:active={activePage === 'history'}
-        data-tour="nav-history"
-        title="Unified history across all completed downloads and conversions"
-        onclick={() => navigateTo('history')}
-      >
-        <Icon name="history" /> <span>History</span>
       </button>
       <button
         class="nav-item"
@@ -904,7 +901,7 @@
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '4.1.0'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '4.2.0'}</div>
     </div>
   </aside>
 
@@ -966,6 +963,11 @@
       {:else if activePage === 'downloads'}
         <DownloadsView
           {activities}
+          {sessions}
+          {socialBatches}
+          {bulkImports}
+          initialTab={downloadsInitialTab}
+          onOpenSession={openSession}
           onReviewActivity={handleReviewActivity}
           onRefresh={refreshAll}
           onStartTutorial={() => startPageTutorial('downloads')}
@@ -1000,16 +1002,6 @@
         <LibraryView
           defaultDir={settings.output_dir}
           onStartTutorial={() => startPageTutorial('library')}
-        />
-      {:else if activePage === 'history'}
-        <HistoryView
-          historyItems={historyActivities}
-          {sessions}
-          {socialBatches}
-          {bulkImports}
-          onOpenSession={openSession}
-          onRefresh={refreshAll}
-          onStartTutorial={() => startPageTutorial('history')}
         />
       {:else if activePage === 'failed'}
         <FailedView

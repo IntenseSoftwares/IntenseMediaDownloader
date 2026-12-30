@@ -322,7 +322,7 @@
   }
 </script>
 
-<div class="page-header">
+<div class="page-header" data-tour="settings-header">
   <div>
     <h1 class="page-title">Settings</h1>
     <p class="page-subtitle">All preferences validate and save persistently without restarting</p>
@@ -347,7 +347,7 @@
     {#each sections as sec}
       <button
         class:active={activeSection === sec.id}
-        data-tour={sec.id === 'dependencies' ? 'settings-nav-deps' : sec.id === 'tutorials' ? 'settings-nav-tutorials' : undefined}
+        data-tour="settings-nav-{sec.id}"
         onclick={() => (activeSection = sec.id)}
       >
         {sec.label}
@@ -470,7 +470,7 @@
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.embed_metadata} /></div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Embed Square 1:1 Album Artwork</div><div class="desc">Always prefers official square album covers; center-crops 16:9 thumbnails only as last resort. Verified after embedding.</div></div>
+          <div class="setting-meta"><div class="name">Embed Square 1:1 Album Artwork</div><div class="desc">Strictly embeds verified official square music artwork (album, playlist, official Art Track, or verified catalogue). Ordinary YouTube video thumbnails are never committed as album artwork.</div></div>
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.embed_artwork} /></div>
         </div>
         <div class="setting-row">
@@ -565,7 +565,7 @@
           <div class="setting-ctrl"><input class="input" bind:value={draft.video_channel_folder_template} /></div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Generate Windows folder icons early</div><div class="desc">Sets channel avatar on artist folder and release artwork on each release folder BEFORE downloads begin. Reuses unchanged valid icons.</div></div>
+          <div class="setting-meta"><div class="name">Generate Windows folder icons early</div><div class="desc">Sets verified channel avatar on artist folder and official release artwork on each release folder BEFORE downloads begin. Audio mode never uses ordinary video thumbnails or first video frames.</div></div>
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.create_folder_icons} /></div>
         </div>
         <div class="setting-row">
@@ -573,7 +573,7 @@
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.icon_prefer_artwork_over_frame} /></div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">First-frame extraction fallback</div><div class="desc">Decodes the first video frame only when square artwork is unavailable.</div></div>
+          <div class="setting-meta"><div class="name">First-frame extraction fallback (Video mode only)</div><div class="desc">In Video mode only, decodes the first video frame when square artwork is unavailable. Disabled for Audio mode so video frames never become album artwork.</div></div>
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.icon_first_frame_fallback} /></div>
         </div>
         <div class="setting-row">
@@ -1317,7 +1317,7 @@
           <div>
             <h3 class="section-title"><Icon name="compass" size={14} /> Complete Application Tour</h3>
             <p class="muted" style="margin: 2px 0 0;">
-              Walks through all 10 sections of Intense Media Downloader in order.
+              Walks through all 9 sections of Intense Media Downloader in strict top-to-bottom order.
               {#if tutorialState.full_tutorial_completed}
                 <strong style="color: var(--ok);">Completed</strong>
               {:else}
@@ -1381,7 +1381,7 @@
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '4.1.0'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '4.2.0'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>

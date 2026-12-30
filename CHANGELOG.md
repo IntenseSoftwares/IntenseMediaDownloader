@@ -4,6 +4,39 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [4.2.0] — Strict Tutorial Ordering, YouTube Music Artwork Eligibility, Unified Downloads & Wiki
+
+### Added
+- **Expanded Top-to-Bottom Guided Tutorials (`src/lib/tutorials.ts`, `src/components/TutorialOverlay.svelte`):**
+  - Rebuilt every page tutorial (`Music & Video`, `Bulk Import`, `Social Media`, `Universal Downloader`, `M3U8 & Direct`, `Downloads`, `Failed`, `Music Library`, `Settings`) to cover all user-facing controls, filters, settings subsections, error handling, and advanced features in strict visual top-to-bottom order.
+  - Added container-aware smooth scrolling with fixed-header clearance, zero-overlap tooltip placement, and graceful skipping/explanation when conditional controls are not currently visible.
+  - Aligned the complete 9-page application tour with the exact top-to-bottom sidebar navigation order.
+- **Structured Wiki Documentation (`docs/wiki/`):**
+  - Added 19 factual, cross-linked Wiki pages plus `_Sidebar.md` covering installation, every application feature, conversion engines, settings, tutorials, dependencies, architecture, SQLite schema/migrations, troubleshooting, development/building, privacy/security, and licensing/attribution.
+  - Note: GitHub Wiki remote (`.wiki.git`) requires creating the initial page once in the GitHub web UI before Git pushes are accepted.
+- **YouTube Music Artwork Regression Suite (`src-tauri/tests/ytm_artwork_regression.rs`):**
+  - Tests official Art Track matching, rejection of ordinary `i.ytimg.com` and 16:9 Google CDN video thumbnails, remix mismatch review gating, channel avatar vs. release artwork separation, icon reuse consistency, and safe cleanup of legacy thumbnail `.sha256` sidecars.
+
+### Changed
+- **Unified Downloads Activity Page (`src/views/DownloadsView.svelte`, `src/App.svelte`, `src/lib/types.ts`, `src/lib/format.ts`, `src-tauri/src/activity.rs`):**
+  - Removed the separate **History** sidebar navigation item and redundant `HistoryView.svelte` UI without deleting any SQLite history data or backend history commands.
+  - Consolidated activity into three lifecycle views inside **Downloads**: **Active** (pending, resolving, awaiting approval, ready, downloading, converting, verifying, paused), **Completed** (successfully completed/skipped jobs automatically moved out of Active), and **All**, plus a **Sessions & Batches** toggle preserving access to grouped Music & Video sessions, Social batches, and Bulk Import batches.
+  - Exposed explicit `resolving` and `verifying` statuses in `ActivityJob`, normalized `Universal`, `Direct`, `M3U8`, and `Conversion` provider filters across **Downloads** and **Failed**, and mapped legacy `#history` routes to **Downloads → Completed**.
+- **Version bumped to `4.2.0`:** Synchronized across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src-tauri/src/constants.rs`, `src/App.svelte`, `src/components/UpdaterPanel.svelte`, and `src/views/SettingsView.svelte`.
+- **Website product page & docs:** Updated Intense Softwares product page for v4.2.0, linked the primary **Download for Windows** button to `#downloads` with smooth scrolling, removed Email from Support & Bug Reports (retaining GitHub Issues and Telegram), linked to the Wiki, and referenced existing repository Privacy Policy and Terms files.
+
+### Fixed
+- **Audio-mode YouTube Music artwork eligibility (`src-tauri/src/artwork.rs`, `src-tauri/src/ytm_scraper.rs`, `src-tauri/src/matcher.rs`, `src-tauri/src/pipeline.rs`, `src-tauri/src/folder_icon.rs`):**
+  - Strictly separated official album art, official playlist art, official artist/channel avatars, validated official Art Track (`MUSIC_VIDEO_TYPE_ATV`) artwork, verified square catalogue art, and ordinary YouTube video thumbnails.
+  - Fixed `upgrade_ytm_square_artwork_url` so non-square Google CDN thumbnails (e.g. `=w320-h180-l90-rj`) are never rewritten to `=w1200-h1200`.
+  - Enforced strict square aspect validation (`max/min <= 1.12`) in Audio mode and blocked `i.ytimg.com` / `img.youtube.com` / `fcrop64` / first-frame extraction fallback from becoming album, release, playlist, or channel artwork in Audio mode.
+  - Treated artwork assignment as a validated commit transaction: candidates awaiting manual review never commit or overwrite release folder icons, rejected candidates discard provisional artwork, and missing official artwork preserves existing icons without blocking downloads.
+  - Tightened clean-room YouTube Music ATV upgrade matching (studied Aeri's public API behavior; zero GPL code copied) with strict recording-variant parity (`remix`, `live`, `acoustic`, `cover`, `instrumental`, `edit`, etc.) and `SOCS=CAISAiAD` consent cookie + alternate Songs filter param for anonymous InnerTube catalogue searches.
+- **Textarea sizing and theme consistency (`src/app.css`, `src/views/SocialView.svelte`):**
+  - Disabled default native resize handles (`resize: none` and hidden `::-webkit-resizer`) on all textareas, set bounded min/max heights with overflow scrolling, and applied theme-aware colors (text, placeholder, background, border, focus ring, caret, scrollbar, disabled state) across all Dark and Light theme variants.
+- **Removed unnecessary thumbnail SHA-256 sidecars (`src-tauri/src/folder_icon.rs`, `src-tauri/src/lib.rs`):**
+  - Stopped generating `.imd_icon.sha256` sidecar files for folder icons and added safe cleanup of legacy thumbnail/icon `.sha256` sidecars (never deleting actual images or security-critical installer/executable checksum verification in `deps.rs` and `updater.rs`).
+
 ## [4.1.0] — Music & Video, Unified Activity Management, Guided Tutorials & LibreOffice Fix
 
 ### Added

@@ -41,14 +41,47 @@
   let retryableCount = $derived(items.filter((i) => i.can_retry).length);
 
   let availableProviders = $derived.by(() => {
-    const map = new Map<string, string>();
+    const map = new Map<string, string>([
+      ['spotify', 'Spotify'],
+      ['youtube_music', 'YouTube Music'],
+      ['youtube', 'YouTube'],
+      ['instagram', 'Instagram'],
+      ['threads', 'Threads'],
+      ['facebook', 'Facebook'],
+      ['universal', 'Universal'],
+      ['direct', 'Direct'],
+      ['m3u8', 'M3U8'],
+      ['conversion', 'Conversion'],
+    ]);
     for (const i of items) {
-      if (i.provider && !map.has(i.provider)) {
+      if (
+        i.provider &&
+        i.provider !== 'local' &&
+        i.provider !== 'hls' &&
+        i.source !== 'universal' &&
+        !map.has(i.provider)
+      ) {
         map.set(i.provider, i.provider_label || i.provider);
       }
     }
     return Array.from(map.entries());
   });
+
+  function matchesProvider(item: ActivityJob, filter: string): boolean {
+    if (filter === 'all') return true;
+    switch (filter) {
+      case 'universal':
+        return item.source === 'universal' || item.provider === 'universal';
+      case 'direct':
+        return item.source === 'direct' || item.provider === 'direct';
+      case 'm3u8':
+        return item.source === 'm3u8' || item.provider === 'hls' || item.provider === 'm3u8';
+      case 'conversion':
+        return item.source === 'conversion' || item.provider === 'local' || item.operation === 'convert';
+      default:
+        return item.provider === filter;
+    }
+  }
 
   let filtered = $derived.by(() => {
     const q = search.trim().toLowerCase();
@@ -57,7 +90,7 @@
       if (kindFilter === 'review' && i.status !== 'awaiting_review' && i.status !== 'awaiting_authorization') {
         return false;
       }
-      if (providerFilter !== 'all' && i.provider !== providerFilter) return false;
+      if (!matchesProvider(i, providerFilter)) return false;
       if (q) {
         const hay = `${i.title} ${i.subtitle} ${i.provider_label} ${i.error_message ?? ''} ${i.stage} ${i.source}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -225,6 +258,7 @@
     </div>
   {/if}
 
+  <div data-tour="failed-list-section">
   {#if filtered.length === 0}
     <div class="empty-state">
       <h3>Everything is clear</h3>
@@ -357,6 +391,7 @@
       </table>
     </div>
   {/if}
+  </div>
 </div>
 
 {#if confirmAction}
