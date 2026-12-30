@@ -15,7 +15,6 @@ static TRAILING_ID_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+[-_][A-Za-z0-9
 static TRAILING_DASH_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+[-–—]\s*$").unwrap());
 static NOISE_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
     vec![
-        Regex::new(r"\s*\[[A-Za-z0-9_-]{8,16}\]\s*").unwrap(),
         Regex::new(r"(?i)\s*\((?:official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer|hd|4k))\)\s*").unwrap(),
         Regex::new(r"(?i)\s*\[(?:official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer|hd|4k))\]\s*").unwrap(),
         Regex::new(r"(?i)\s*\((?:lyrics?|audio|mv|hd|hq|4k)\)\s*").unwrap(),
@@ -23,6 +22,29 @@ static NOISE_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
         Regex::new(r"(?i)\s*[-–—|]\s*(?:official\s*(?:music\s*)?(?:video|audio|visualizer)|lyrics?)\s*$").unwrap(),
         Regex::new(r"\s*#\S+").unwrap(),
     ]
+});
+static BRACKETED_ID_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\s*\[([A-Za-z0-9_-]{8,16})\]\s*").unwrap());
+static COLLECTION_POS_BRACKET_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)\s*[\(\[]\s*(?:index|track|pos(?:ition)?)\s*(?::\s*\d+(?:\s*/\s*\d+)?|#\s*\d+(?:\s*/\s*\d+)?|\d+\s*/\s*\d+|\d+\s+of\s+\d+)\s*[\)\]]\s*$",
+    )
+    .unwrap()
+});
+static COLLECTION_POS_SUFFIX_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)(?:\s*[-–—|/,]\s*|\s+)(?:index|track|pos(?:ition)?)\s*(?::\s*\d+(?:\s*/\s*\d+)?|#\s*\d+(?:\s*/\s*\d+)?|\d+\s*/\s*\d+|\d+\s+of\s+\d+)\s*$",
+    )
+    .unwrap()
+});
+static TRAILING_TRACK_HASH_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)(?:\s*[-–—|]\s*|\s+)#\d+(?:\s*/\s*\d+)?\s*$").unwrap());
+static DASH_SEP_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+[-–—]\s+").unwrap());
+static PURE_VARIANT_RIGHT_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)^(?:piano|live|acoustic|remix|remixed|instrumental|karaoke|clean|explicit|demo|edit|radio edit|extended|extended mix|original|original mix|unplugged|orchestral|version|slowed|sped up|nightcore|cover|vip|dub|rework|bootleg|part\s+\d+|pt\.?\s*\d+)$",
+    )
+    .unwrap()
 });
 static FEAT_CLAUSE_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)\s*[\(\[]?\s*(?:feat\.?|ft\.?|featuring)\s+[^\)\]]+[\)\]]?").unwrap()
@@ -95,14 +117,152 @@ pub fn split_artist_credits(raw: &str) -> Vec<String> {
     out
 }
 
+/// Return `true` when a bracketed token looks like an appended video ID (e.g. `dQw4w9WgXcQ`)
+/// rather than a legitimate single-case or Title-Case recording qualifier (`[Acoustic]`,
+/// `[Instrumental]`, `[Extended]`, `[Explicit]`, `[Original]`, `[Remastered]`, `[Unplugged]`).
+fn looks_like_bracketed_video_id(token: &str) -> bool {
+    let has_non_alpha = token.bytes().any(|b| b.is_ascii_digit() || b == b'_' || b == b'-');
+    if has_non_alpha {
+        return true;
+    }
+    let chars: Vec<char> = token.chars().collect();
+    let is_all_lower = chars.iter().all(|c| c.is_ascii_lowercase());
+    let is_all_upper = chars.iter().all(|c| c.is_ascii_uppercase());
+    let is_title_case = chars
+        .first()
+        .is_some_and(|c| c.is_ascii_uppercase())
+        && chars.iter().skip(1).all(|c| c.is_ascii_lowercase());
+    !(is_all_lower || is_all_upper || is_title_case)
+}
+
+fn strip_bracketed_video_ids(title: &str) -> String {
+    BRACKETED_ID_RE
+        .replace_all(title, |caps: &regex::Captures| {
+            let tok = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            if looks_like_bracketed_video_id(tok) {
+                " ".to_string()
+            } else {
+                caps.get(0).map(|m| m.as_str()).unwrap_or("").to_string()
+            }
+        })
+        .to_string()
+}
+
 pub fn strip_video_noise(title: &str) -> String {
-    let mut cleaned = title.to_string();
+    let mut cleaned = strip_bracketed_video_ids(title);
     for pat in NOISE_PATTERNS.iter() {
         cleaned = pat.replace_all(&cleaned, " ").to_string();
     }
     cleaned = TRAILING_ID_RE.replace(&cleaned, "").to_string();
     cleaned = TRAILING_DASH_RE.replace(&cleaned, "").to_string();
     normalize_whitespace(&cleaned)
+}
+
+/// Returns `true` when `title` ends with a recognized source-generated collection-position
+/// annotation such as `INDEX : 12/14`, `INDEX: 12/14`, `INDEX 12/14`, `INDEX #12`,
+/// `TRACK : 12/14`, `TRACK 12 OF 14`, or a trailing `#12` marker.
+pub fn has_collection_position_suffix(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    COLLECTION_POS_BRACKET_RE.is_match(trimmed)
+        || COLLECTION_POS_SUFFIX_RE.is_match(trimmed)
+        || TRAILING_TRACK_HASH_RE.is_match(trimmed)
+}
+
+/// Remove only anchored, trailing, source-generated collection-position suffixes without
+/// touching words like `Index` or `Track` in genuine song titles or mid-title text.
+pub fn strip_collection_position_suffixes(title: &str) -> String {
+    let mut current = normalize_whitespace(title);
+    for _ in 0..5 {
+        let mut next = current.clone();
+        for pat in [
+            &*COLLECTION_POS_BRACKET_RE,
+            &*COLLECTION_POS_SUFFIX_RE,
+            &*TRAILING_TRACK_HASH_RE,
+        ] {
+            let candidate = normalize_whitespace(&pat.replace(&next, ""));
+            if !candidate.is_empty() && candidate != next {
+                next = candidate;
+            }
+        }
+        next = normalize_whitespace(&TRAILING_DASH_RE.replace(&next, ""));
+        if next.is_empty() || next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+/// Normalize a source track title solely for matching, search queries, and strict song-identity
+/// comparisons. Never mutates display/persisted source metadata.
+///
+/// - Strips anchored trailing collection-position annotations (`INDEX : 12/14`, `TRACK 12 OF 14`, etc.).
+/// - Strips non-musical video upload noise (`(Official Audio)`, `[dQw4w9WgXcQ]`, etc.).
+/// - Preserves recording/version qualifiers (`[Piano]`, `(Acoustic)`, `(Remix)`, `(Live)`,
+///   `(Instrumental)`, `(Clean)`, `(Explicit)`, etc.) and genuine title words such as `Index`.
+pub fn normalize_source_track_title(raw_title: &str) -> String {
+    let orig = normalize_whitespace(raw_title);
+    if orig.is_empty() {
+        return String::new();
+    }
+    let mut current = orig.clone();
+    for _ in 0..5 {
+        let after_pos = strip_collection_position_suffixes(&current);
+        let after_noise = strip_video_noise(&after_pos);
+        let after_pos_again = strip_collection_position_suffixes(&after_noise);
+        let next = normalize_whitespace(&TRAILING_DASH_RE.replace(&after_pos_again, ""));
+        if next.is_empty() || next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+fn split_dash_once(s: &str) -> Option<(&str, &str)> {
+    let m = DASH_SEP_RE.find(s)?;
+    let left = s[..m.start()].trim();
+    let right = s[m.end()..].trim();
+    if left.is_empty() || right.is_empty() {
+        None
+    } else {
+        Some((left, right))
+    }
+}
+
+fn artist_prefix_matches(left: &str, artist_hints: &[String]) -> bool {
+    let nl = normalize_artist_for_compare(left);
+    if nl.is_empty() {
+        return false;
+    }
+    artist_hints.iter().any(|hint| {
+        let nh = normalize_artist_for_compare(hint);
+        !nh.is_empty() && (nh == nl || token_similarity(&nh, &nl) >= 0.72)
+    })
+}
+
+/// Remove one or more redundant leading `"Artist - "` prefixes ONLY when the prefix matches
+/// a known or strongly verified artist hint (e.g. `OVERWERK - OVERWERK - Feedback [Piano]`
+/// with hint `["OVERWERK"]` -> `Feedback [Piano]`).
+pub fn strip_redundant_artist_prefixes(title: &str, artist_hints: &[String]) -> String {
+    let mut current = normalize_source_track_title(title);
+    if artist_hints.is_empty() {
+        return current;
+    }
+    for _ in 0..4 {
+        let Some((left, right)) = split_dash_once(&current) else {
+            break;
+        };
+        if artist_prefix_matches(left, artist_hints) {
+            current = normalize_whitespace(right);
+        } else {
+            break;
+        }
+    }
+    current
 }
 
 pub fn clean_topic_author(raw: &str) -> String {
@@ -290,41 +450,49 @@ pub fn strip_feat_clause(title: &str) -> String {
     normalize_whitespace(&FEAT_CLAUSE_RE.replace_all(title, " "))
 }
 
-/// Build a focused query for YouTube Music Songs search (`artist title`), stripping video noise,
-/// duplicate `Artist - ` prefixes, and `(feat. ...)` clauses that hurt ATV catalogue recall.
+/// Build a focused query for YouTube Music Songs search (`artist title`), stripping collection
+/// metadata, video noise, duplicate `Artist - ` prefixes, and `(feat. ...)` clauses that hurt
+/// ATV catalogue recall.
 pub fn build_ytm_song_query(primary_artist: &str, raw_title: &str) -> String {
     let clean_artist = clean_topic_author(primary_artist);
-    let clean_title = strip_feat_clause(&strip_video_noise(raw_title));
+    let normalized = normalize_source_track_title(raw_title);
+    let no_feat = strip_feat_clause(&normalized);
 
-    // Strip leading "Artist - " if title already carries it (common on OLAK5uy_ OMV entries!)
-    if let Some((left, right)) = clean_title.split_once(" - ") {
-        let l = left.trim();
-        let r = right.trim();
-        if !r.is_empty() && (clean_artist.is_empty() || token_similarity(&clean_artist, l) >= 0.65)
-        {
-            let effective_artist = if clean_artist.is_empty() {
-                clean_topic_author(l)
-            } else {
-                clean_artist.clone()
-            };
-            return normalize_whitespace(&format!("{effective_artist} {r}"));
-        }
+    if !clean_artist.is_empty() {
+        let stripped = strip_redundant_artist_prefixes(&no_feat, &[clean_artist.clone()]);
+        return normalize_whitespace(&format!("{clean_artist} {stripped}"));
     }
-    normalize_whitespace(&format!("{clean_artist} {clean_title}"))
+
+    // Without a known artist hint, parse leading `"Artist - Song"` safely (including repeated prefixes).
+    let (parsed_artist, parsed_title) = split_artist_title(&no_feat, "");
+    normalize_whitespace(&format!("{parsed_artist} {parsed_title}"))
 }
 
-/// Extract clean `(artist, title)` when a YouTube video title uses `"Artist - Song [Official Video]"`.
+/// Extract clean `(artist, title)` after normalizing trailing collection metadata and video noise.
+/// Removes repeated redundant artist prefixes when they match the known artist hint (or the
+/// parsed artist prefix itself when the channel/uploader differs from the song artist).
 pub fn split_artist_title(raw_title: &str, fallback_artist: &str) -> (String, String) {
-    let stripped = strip_video_noise(raw_title);
+    let normalized = normalize_source_track_title(raw_title);
     let clean_fallback = clean_topic_author(fallback_artist);
-    if let Some((left, right)) = stripped.split_once(" - ") {
-        let l = normalize_whitespace(left);
-        let r = normalize_whitespace(right);
-        if !l.is_empty() && !r.is_empty() {
-            return (l, r);
+
+    if !clean_fallback.is_empty() {
+        let hints = vec![clean_fallback.clone()];
+        let stripped = strip_redundant_artist_prefixes(&normalized, &hints);
+        if stripped != normalized {
+            return (clean_fallback, stripped);
         }
     }
-    (clean_fallback, stripped)
+
+    if let Some((left, right)) = split_dash_once(&normalized) {
+        let l = normalize_whitespace(left);
+        let r = normalize_whitespace(right);
+        let skip_split = !clean_fallback.is_empty() && PURE_VARIANT_RIGHT_RE.is_match(&r);
+        if !l.is_empty() && !r.is_empty() && !skip_split {
+            let dedup_right = strip_redundant_artist_prefixes(&r, &[l.clone()]);
+            return (l, dedup_right);
+        }
+    }
+    (clean_fallback, normalized)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

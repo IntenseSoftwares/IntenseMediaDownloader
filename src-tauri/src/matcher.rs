@@ -3,11 +3,14 @@
 //! clean-room `same_song` / `qualifiers_agree` verification, and authorization classification.
 
 use crate::constants::{DEFAULT_MATCH_AUTO_THRESHOLD, DEFAULT_MATCH_REVIEW_THRESHOLD};
-use crate::models::{MatchCandidate, MatchDecision, MusicMediaClass, TrackMetadata};
+use crate::models::{
+    CatalogueValidationDiagnostics, MatchCandidate, MatchDecision, MusicMediaClass, TrackMetadata,
+};
 use crate::text::{
-    extract_negative_terms, extract_qualifiers, normalize_artist_for_compare,
-    normalize_for_compare, normalize_whitespace, split_artist_credits, strip_feat_clause,
-    strip_video_noise, token_similarity,
+    extract_negative_terms, extract_qualifiers, has_collection_position_suffix,
+    normalize_artist_for_compare, normalize_for_compare, normalize_source_track_title,
+    normalize_whitespace, split_artist_credits, strip_feat_clause,
+    strip_redundant_artist_prefixes, strip_video_noise, token_similarity,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -66,10 +69,16 @@ pub struct SameSongCheck {
     pub is_same: bool,
     pub reasons: Vec<String>,
     pub basis: String,
+    pub diagnostics: CatalogueValidationDiagnostics,
+}
+
+fn has_valid_songs_filter_provenance(provenance: &str) -> bool {
+    let trimmed = provenance.trim();
+    !trimmed.is_empty() && trimmed.starts_with("ytm_songs_")
 }
 
 fn extract_variant_tokens(title: &str) -> HashSet<String> {
-    let norm = normalize_for_compare(title);
+    let norm = normalize_for_compare(&normalize_source_track_title(title));
     let mut set: HashSet<String> = norm
         .split_whitespace()
         .map(|w| w.trim_matches('\''))
@@ -93,21 +102,7 @@ fn extract_variant_tokens(title: &str) -> HashSet<String> {
 }
 
 fn strip_leading_artist(title: &str, artist_hints: &[String]) -> String {
-    let stripped = strip_video_noise(title);
-    if let Some((left, right)) = stripped.split_once(" - ") {
-        let l = left.trim();
-        let r = right.trim();
-        if !r.is_empty()
-            && artist_hints.iter().any(|a| {
-                let na = normalize_artist_for_compare(a);
-                let nl = normalize_artist_for_compare(l);
-                !na.is_empty() && !nl.is_empty() && (na == nl || token_similarity(&na, &nl) >= 0.72)
-            })
-        {
-            return r.to_string();
-        }
-    }
-    stripped
+    strip_redundant_artist_prefixes(title, artist_hints)
 }
 
 /// Extract balanced `(...)` and `[...]` qualifier segments normalized for comparison.
@@ -178,23 +173,52 @@ fn is_harmless_qualifier(norm_q: &str) -> bool {
     )
 }
 
+fn bracket_qualifier_diff(target_title: &str, candidate_title: &str) -> (bool, String) {
+    let norm_a = normalize_source_track_title(target_title);
+    let norm_b = normalize_source_track_title(candidate_title);
+    let qa = extract_bracket_qualifiers(&norm_a);
+    let qb = extract_bracket_qualifiers(&norm_b);
+    let unmatched_a: Vec<String> = qa
+        .iter()
+        .filter(|q| !qb.contains(q) && !is_harmless_qualifier(q))
+        .cloned()
+        .collect();
+    let unmatched_b: Vec<String> = qb
+        .iter()
+        .filter(|q| !qa.contains(q) && !is_harmless_qualifier(q))
+        .cloned()
+        .collect();
+    if unmatched_a.is_empty() && unmatched_b.is_empty() {
+        let detail = if qa.is_empty() && qb.is_empty() {
+            "No qualifiers to compare".to_string()
+        } else {
+            format!("Qualifiers agree ({:?} vs {:?})", qa, qb)
+        };
+        return (true, detail);
+    }
+    let detail = match (unmatched_a.is_empty(), unmatched_b.is_empty()) {
+        (false, false) => format!(
+            "target has [{}], candidate has [{}]",
+            unmatched_a.join(", "),
+            unmatched_b.join(", ")
+        ),
+        (false, true) => format!("target has [{}], candidate missing it", unmatched_a.join(", ")),
+        _ => format!("candidate has [{}], target missing it", unmatched_b.join(", ")),
+    };
+    (false, detail)
+}
+
 /// Clean-room check ensuring bracketed qualifiers on only one side do not alter recording identity.
+/// Treats `[...]` and `(...)` equivalently with case/formatting normalization.
 /// Allows featured-artist tags, origin notes (`from ...`), remasters, year tags, and video noise.
-/// Rejects unmatched `(Clean)` vs `(Explicit)`, `(Radio Edit)`, `(7" Mix)`, `(Acoustic)`, etc.
+/// Rejects unmatched `(Clean)` vs `(Explicit)`, `(Radio Edit)`, `(7" Mix)`, `(Acoustic)`, `[Piano]`, etc.
 pub fn qualifiers_agree(target_title: &str, candidate_title: &str) -> bool {
-    let qa = extract_bracket_qualifiers(target_title);
-    let qb = extract_bracket_qualifiers(candidate_title);
-    let unmatched_a = qa.iter().filter(|q| !qb.contains(q));
-    let unmatched_b = qb.iter().filter(|q| !qa.contains(q));
-    unmatched_a
-        .chain(unmatched_b)
-        .all(|q| is_harmless_qualifier(q))
+    bracket_qualifier_diff(target_title, candidate_title).0
 }
 
 fn core_base_title(title: &str, artist_hints: &[String]) -> String {
     let without_artist = strip_leading_artist(title, artist_hints);
-    let no_noise = strip_video_noise(&without_artist);
-    let no_feat = strip_feat_clause(&no_noise);
+    let no_feat = strip_feat_clause(&without_artist);
     // Remove bracketed segments and trailing pipe qualifiers (`Song | Official Video`).
     let mut cleaned = String::with_capacity(no_feat.len());
     let mut depth = 0u32;
@@ -289,9 +313,9 @@ fn artists_match(a: &str, b: &str) -> bool {
 
 /// Independent clean-room `same_song` verification modeled after catalogue-matching invariants:
 /// 1. Candidate must NOT be an explicit video (`OMV`, `UGC`, `OFFICIAL_SOURCE_MUSIC`).
-/// 2. Base title matches after stripping artist prefix, video noise, and feat clauses.
-/// 3. Recording variants match across the FULL title (no remix/live/acoustic/clean mismatch).
-/// 4. Bracketed qualifiers agree (only harmless guest/origin/remaster/year tags may differ).
+/// 2. Base title matches after normalizing trailing collection metadata, artist prefixes, video noise, and feat clauses.
+/// 3. Recording variants match across the FULL normalized title (no remix/live/acoustic/clean mismatch).
+/// 4. Bracketed qualifiers agree (`[Piano]` == `(piano)`, only harmless guest/origin/remaster/year tags may differ).
 /// 5. Primary artist AND credited target artists match candidate artists (prevents guest-only collision).
 /// 6. Duration fits using asymmetric video-to-song tolerance when upgrading a video upload.
 pub fn same_song_check(
@@ -302,44 +326,90 @@ pub fn same_song_check(
     let mut reasons = Vec::new();
 
     if cand.is_explicit_video() {
-        reasons.push("Candidate is explicitly classified as a video, not a song".to_string());
+        let mvt_label = cand.music_video_type.as_deref().unwrap_or("explicit video");
+        reasons.push(format!(
+            "Candidate is explicitly classified as a video ({mvt_label}), not a song"
+        ));
     }
 
     let target_artist_hints: Vec<String> = collect_target_artists(track);
     let cand_artist_hints: Vec<String> = collect_candidate_artists(cand);
 
-    let target_base = core_base_title(&track.title, &target_artist_hints);
-    let cand_base = core_base_title(&cand.title, &cand_artist_hints);
+    let collection_suffix_stripped = has_collection_position_suffix(&track.title);
+    let normalized_source_title = normalize_source_track_title(&track.title);
+    let normalized_cand_title = normalize_source_track_title(&cand.title);
+
+    let target_clean_title = strip_leading_artist(&normalized_source_title, &target_artist_hints);
+    let cand_clean_title = strip_leading_artist(&normalized_cand_title, &cand_artist_hints);
+
+    let target_base = core_base_title(&target_clean_title, &target_artist_hints);
+    let cand_base = core_base_title(&cand_clean_title, &cand_artist_hints);
     if target_base.is_empty() || cand_base.is_empty() {
         reasons.push("Missing normalized title".to_string());
     } else if target_base != cand_base {
         reasons.push(format!(
-            "Title mismatch ('{target_base}' vs '{cand_base}')"
+            "Normalized title mismatch ('{target_base}' vs '{cand_base}')"
         ));
     }
 
-    let target_variants = extract_variant_tokens(&track.title);
-    let cand_variants = extract_variant_tokens(&cand.title);
-    if target_variants != cand_variants {
-        reasons.push("Recording variant mismatch".to_string());
-    }
+    let target_variants = extract_variant_tokens(&target_clean_title);
+    let cand_variants = extract_variant_tokens(&cand_clean_title);
+    let variant_ok = target_variants == cand_variants;
+    let variant_detail = if variant_ok {
+        if target_variants.is_empty() {
+            "No conflicting recording-variant tokens".to_string()
+        } else {
+            let mut v: Vec<String> = target_variants.iter().cloned().collect();
+            v.sort();
+            format!("Matching recording variants: [{}]", v.join(", "))
+        }
+    } else {
+        let mut extra_t: Vec<String> = target_variants
+            .difference(&cand_variants)
+            .cloned()
+            .collect();
+        let mut extra_c: Vec<String> = cand_variants
+            .difference(&target_variants)
+            .cloned()
+            .collect();
+        extra_t.sort();
+        extra_c.sort();
+        let detail = match (extra_t.is_empty(), extra_c.is_empty()) {
+            (false, false) => format!(
+                "expected [{}], candidate has [{}]",
+                extra_t.join(", "),
+                extra_c.join(", ")
+            ),
+            (false, true) => format!("candidate is missing [{}]", extra_t.join(", ")),
+            _ => format!("candidate adds [{}]", extra_c.join(", ")),
+        };
+        reasons.push(format!("Recording variant mismatch ({detail})"));
+        detail
+    };
 
-    let target_clean_title = strip_leading_artist(&track.title, &target_artist_hints);
-    if !qualifiers_agree(&target_clean_title, &cand.title) {
-        reasons.push("Bracketed qualifier mismatch".to_string());
+    let (qual_ok, qual_detail) = bracket_qualifier_diff(&target_clean_title, &cand_clean_title);
+    if !qual_ok {
+        reasons.push(format!("Bracketed qualifier mismatch ({qual_detail})"));
     }
 
     // Artist verification: primary artist must match (prevents guest-only match on another song),
     // and every credited artist on the target must appear on the candidate.
+    let mut artist_ok = true;
+    let artist_detail;
     if target_artist_hints.is_empty() {
-        reasons.push("Target artist missing".to_string());
+        artist_ok = false;
+        artist_detail = "Target artist missing".to_string();
+        reasons.push(artist_detail.clone());
     } else if cand_artist_hints.is_empty() {
-        reasons.push("Candidate artist missing".to_string());
+        artist_ok = false;
+        artist_detail = "Candidate artist missing".to_string();
+        reasons.push(artist_detail.clone());
     } else {
         let primary_ok = cand_artist_hints
             .iter()
             .any(|ca| artists_match(&target_artist_hints[0], ca));
         if !primary_ok {
+            artist_ok = false;
             reasons.push(format!(
                 "Primary artist mismatch ('{}' not credited on candidate)",
                 target_artist_hints[0]
@@ -349,33 +419,61 @@ pub fn same_song_check(
             .iter()
             .all(|ta| cand_artist_hints.iter().any(|ca| artists_match(ta, ca)));
         if !all_credited {
+            artist_ok = false;
             reasons.push("Not all credited artists match candidate".to_string());
         }
+        artist_detail = if artist_ok {
+            format!(
+                "Artists match ({} vs {})",
+                target_artist_hints.join(", "),
+                cand_artist_hints.join(", ")
+            )
+        } else {
+            format!(
+                "Artist mismatch (target: [{}] vs candidate: [{}])",
+                target_artist_hints.join(", "),
+                cand_artist_hints.join(", ")
+            )
+        };
     }
 
     // Duration compatibility
-    match (track.duration_seconds, cand.duration_seconds) {
+    let mut duration_ok = true;
+    let mut duration_diff: Option<f64> = None;
+    let duration_detail = match (track.duration_seconds, cand.duration_seconds) {
         (Some(v), Some(s)) if v > 0.0 && s > 0.0 => {
+            let diff = (v - s).abs();
+            duration_diff = Some((diff * 100.0).round() / 100.0);
             if allow_video_duration_drift {
                 // Asymmetric tolerance for video uploads (may include intros/outros or be shortened cuts).
                 let pad = 30.0_f64.max(v / 5.0);
                 if !(s + pad >= v && s <= v * 2.0) {
-                    reasons.push(format!(
-                        "Incompatible duration (target {v:.0}s vs candidate {s:.0}s)"
-                    ));
+                    duration_ok = false;
+                    let msg = format!(
+                        "Incompatible duration (target {v:.0}s vs candidate {s:.0}s, diff {diff:.1}s)"
+                    );
+                    reasons.push(msg.clone());
+                    msg
+                } else {
+                    format!("Duration compatible (target {v:.0}s vs candidate {s:.0}s, diff {diff:.1}s)")
                 }
-            } else if (v - s).abs() > 25.0 {
-                reasons.push(format!(
-                    "Duration mismatch too large ({:.1}s difference)",
-                    (v - s).abs()
-                ));
+            } else if diff > 25.0 {
+                duration_ok = false;
+                let msg = format!("Duration mismatch too large ({diff:.1}s difference)");
+                reasons.push(msg.clone());
+                msg
+            } else {
+                format!("Duration compatible (target {v:.0}s vs candidate {s:.0}s, diff {diff:.1}s)")
             }
         }
         (Some(_), None) if allow_video_duration_drift => {
-            reasons.push("Candidate duration missing (cannot confirm same recording)".to_string());
+            duration_ok = false;
+            let msg = "Candidate duration missing (cannot confirm same recording)".to_string();
+            reasons.push(msg.clone());
+            msg
         }
-        _ => {}
-    }
+        _ => "Duration not available on one or both sides".to_string(),
+    };
 
     let is_same = reasons.is_empty();
     let basis = if is_same {
@@ -394,10 +492,48 @@ pub fn same_song_check(
         reasons.join("; ")
     };
 
+    let candidate_artist_display = if !cand.artists.is_empty() {
+        cand.artists.join(", ")
+    } else if let Some(ref a) = cand.artist {
+        a.clone()
+    } else if !cand.uploader.is_empty() {
+        cand.uploader.clone()
+    } else {
+        cand.channel.clone()
+    };
+
+    let diagnostics = CatalogueValidationDiagnostics {
+        original_source_title: track.title.clone(),
+        normalized_source_title,
+        parsed_artist: track.effective_primary_artist(),
+        parsed_title: target_clean_title,
+        candidate_title: cand.title.clone(),
+        candidate_artist: candidate_artist_display,
+        target_duration_seconds: track.duration_seconds,
+        candidate_duration_seconds: cand.duration_seconds,
+        duration_diff_seconds: duration_diff,
+        normalized_target_base_title: target_base,
+        normalized_candidate_base_title: cand_base,
+        artist_validation_passed: artist_ok,
+        artist_validation_detail: artist_detail,
+        qualifier_validation_passed: qual_ok,
+        qualifier_validation_detail: qual_detail,
+        variant_validation_passed: variant_ok,
+        variant_validation_detail: variant_detail,
+        duration_validation_passed: duration_ok,
+        duration_validation_detail: duration_detail,
+        source_classification: cand.media_class.as_str().to_string(),
+        source_provenance: cand.source_provenance.clone(),
+        collection_suffix_stripped,
+        validation_passed: is_same,
+        rejection_reason: (!is_same).then(|| reasons.join("; ")),
+    };
+
     SameSongCheck {
         is_same,
         reasons,
         basis,
+        diagnostics,
     }
 }
 
@@ -452,12 +588,14 @@ impl CandidateMatcher {
         let cand_artist_hints = collect_candidate_artists(&cand);
         let target_artist = track.effective_primary_artist();
 
-        let cleaned_cand_title = strip_leading_artist(&cand.title, &cand_artist_hints);
-        let target_title = strip_leading_artist(&track.title, &target_artist_hints);
+        let normalized_source_title = normalize_source_track_title(&track.title);
+        let normalized_cand_title = normalize_source_track_title(&cand.title);
+        let cleaned_cand_title = strip_leading_artist(&normalized_cand_title, &cand_artist_hints);
+        let target_title = strip_leading_artist(&normalized_source_title, &target_artist_hints);
 
-        // 1. Title similarity (original, cleaned, and feat-stripped)
+        // 1. Title similarity (normalized, cleaned, and feat-stripped)
         let title_sim = token_similarity(&target_title, &cleaned_cand_title)
-            .max(token_similarity(&target_title, &strip_video_noise(&cand.title)) * 0.96)
+            .max(token_similarity(&target_title, &strip_video_noise(&normalized_cand_title)) * 0.96)
             .max(token_similarity(
                 &strip_feat_clause(&target_title),
                 &strip_feat_clause(&cleaned_cand_title),
@@ -578,12 +716,12 @@ impl CandidateMatcher {
         breakdown.insert("album".into(), round3(album_score));
 
         // 6. Musical qualifier / version parity & strict recording-variant check
-        let target_quals = extract_qualifiers(&track.title);
-        let cand_quals = extract_qualifiers(&cand.title);
-        let target_variants = extract_variant_tokens(&track.title);
-        let cand_variants = extract_variant_tokens(&cand.title);
+        let target_quals = extract_qualifiers(&target_title);
+        let cand_quals = extract_qualifiers(&cleaned_cand_title);
+        let target_variants = extract_variant_tokens(&target_title);
+        let cand_variants = extract_variant_tokens(&cleaned_cand_title);
         let variant_mismatch = target_variants != cand_variants;
-        let bracket_mismatch = !qualifiers_agree(&target_title, &cand.title);
+        let bracket_mismatch = !qualifiers_agree(&target_title, &cleaned_cand_title);
 
         if variant_mismatch {
             let mut extra_c: Vec<String> =
@@ -646,8 +784,8 @@ impl CandidateMatcher {
         }
 
         // 8. Negative marker penalty
-        let target_neg = extract_negative_terms(&track.title);
-        let cand_neg = extract_negative_terms(&cand.title);
+        let target_neg = extract_negative_terms(&target_title);
+        let cand_neg = extract_negative_terms(&cleaned_cand_title);
         let mut unexpected: Vec<String> = cand_neg.difference(&target_neg).cloned().collect();
         let mut penalty = if !unexpected.is_empty() {
             unexpected.sort();
@@ -764,13 +902,34 @@ impl CandidateMatcher {
     }
 
     /// Evaluate candidates strictly for YouTube Music catalogue replacement.
+    /// Separates metadata match score from independent strict validation eligibility.
     /// Priority order:
-    /// 1. Verified `OfficialArtTrack` (`MUSIC_VIDEO_TYPE_ATV`)
-    /// 2. Validated `YtmCatalogueSong` (dedicated Songs-filter result, missing MVT, passing `same_song_check`)
-    /// 3. Never silently auto-approves `OMV`, `UGC`, or `Unknown` videos!
+    /// 1. Verified `OfficialArtTrack` (`MUSIC_VIDEO_TYPE_ATV`) passing strict validation
+    /// 2. Validated `YtmCatalogueSong` (dedicated Songs-filter result with valid `ytm_songs_*`
+    ///    provenance, missing MVT, passing `same_song_check`)
+    /// 3. Never silently auto-approves `OMV`, `UGC`, `Unknown`, or missing-provenance rows!
+    /// Always records `catalogue_validation_passed`, `catalogue_validation_reasons`, and full
+    /// `validation_diagnostics` on every candidate so review UIs never display misleading notes.
     pub fn evaluate_ytm_catalogue_upgrade(
         &self,
         track: &TrackMetadata,
+        candidates: Vec<MatchCandidate>,
+    ) -> (Vec<MatchCandidate>, Option<MatchCandidate>, MatchDecision) {
+        self.evaluate_ytm_catalogue_upgrade_with_context(
+            track,
+            &track.title,
+            &track.effective_primary_artist(),
+            &normalize_source_track_title(&track.title),
+            candidates,
+        )
+    }
+
+    pub fn evaluate_ytm_catalogue_upgrade_with_context(
+        &self,
+        track: &TrackMetadata,
+        original_source_title: &str,
+        parsed_artist: &str,
+        parsed_title: &str,
         candidates: Vec<MatchCandidate>,
     ) -> (Vec<MatchCandidate>, Option<MatchCandidate>, MatchDecision) {
         if candidates.is_empty() {
@@ -780,35 +939,115 @@ impl CandidateMatcher {
             .into_iter()
             .map(|c| self.score_candidate_for_ytm_upgrade(track, c))
             .collect();
-        sort_scored_candidates(&mut scored);
 
-        // Tier 1: Verified official ATV Art Track passing independent checks.
-        if let Some(atv) = scored.iter().find(|c| {
-            c.is_verified_atv()
-                && c.rejection_reasons.is_empty()
-                && same_song_check(track, c, true).is_same
-                && c.score_breakdown.get("title").copied().unwrap_or(0.0) >= 0.80
-                && c.score_breakdown.get("artist").copied().unwrap_or(0.0) >= 0.72
-                && c.confidence >= (self.auto_threshold - 0.05).max(0.80)
-        }) {
-            let mut chosen = atv.clone();
-            chosen.matching_basis = Some(same_song_check(track, &chosen, true).basis);
-            return (scored, Some(chosen), MatchDecision::AutoApproved);
+        let orig_has_suffix = has_collection_position_suffix(original_source_title);
+        let orig_normalized = normalize_source_track_title(original_source_title);
+
+        for c in &mut scored {
+            let check = same_song_check(track, c, true);
+            let mut val_reasons = check.reasons.clone();
+            for r in &c.rejection_reasons {
+                if !val_reasons.iter().any(|existing| existing == r) {
+                    val_reasons.push(r.clone());
+                }
+            }
+
+            let is_atv = c.is_verified_atv();
+            let is_cat_song = c.media_class == MusicMediaClass::YtmCatalogueSong;
+            let has_songs_prov = has_valid_songs_filter_provenance(&c.source_provenance);
+            let title_sim = c.score_breakdown.get("title").copied().unwrap_or(0.0);
+            let artist_sim = c.score_breakdown.get("artist").copied().unwrap_or(0.0);
+
+            if is_atv {
+                if c.is_fallback_source {
+                    val_reasons.push("Marked as fallback source — requires explicit approval".to_string());
+                }
+            } else if is_cat_song {
+                if c.is_explicit_video() {
+                    // Already captured by same_song_check when explicit video MVT is present.
+                } else if c.is_fallback_source {
+                    val_reasons.push("Marked as fallback source — requires explicit approval".to_string());
+                } else if !has_songs_prov {
+                    val_reasons.push(
+                        "Missing valid YouTube Music Songs-filter provenance — cannot auto-approve as catalogue song".to_string(),
+                    );
+                }
+            } else if c.is_explicit_video() {
+                // Already explained by same_song_check; do not duplicate.
+            } else {
+                val_reasons.push(
+                    "Unverified source classification (unknown / unfiltered search result) — cannot auto-approve as catalogue song".to_string(),
+                );
+            }
+
+            if val_reasons.is_empty() {
+                let (min_title, min_artist, min_conf) = if is_atv {
+                    (0.80, 0.72, (self.auto_threshold - 0.05).max(0.80))
+                } else {
+                    (0.85, 0.80, (self.auto_threshold - 0.05).max(0.82))
+                };
+                if title_sim < min_title {
+                    val_reasons.push(format!(
+                        "Normalized title score below catalogue threshold ({title_sim:.2} < {min_title:.2})"
+                    ));
+                }
+                if artist_sim < min_artist {
+                    val_reasons.push(format!(
+                        "Artist score below catalogue threshold ({artist_sim:.2} < {min_artist:.2})"
+                    ));
+                }
+                if c.confidence < min_conf {
+                    val_reasons.push(format!(
+                        "Overall match score below catalogue approval threshold ({:.0}% < {:.0}%)",
+                        c.confidence * 100.0,
+                        min_conf * 100.0
+                    ));
+                }
+            }
+
+            let passed = val_reasons.is_empty();
+            let mut diag = check.diagnostics;
+            diag.original_source_title = original_source_title.to_string();
+            diag.normalized_source_title = orig_normalized.clone();
+            if !parsed_artist.trim().is_empty() {
+                diag.parsed_artist = parsed_artist.to_string();
+            }
+            if !parsed_title.trim().is_empty() {
+                diag.parsed_title = parsed_title.to_string();
+            }
+            diag.collection_suffix_stripped = diag.collection_suffix_stripped || orig_has_suffix;
+            diag.validation_passed = passed;
+            diag.rejection_reason = (!passed).then(|| val_reasons.join("; "));
+
+            c.catalogue_validation_passed = Some(passed);
+            c.catalogue_validation_reasons = val_reasons.clone();
+            c.validation_diagnostics = Some(diag);
+            c.matching_basis = Some(if passed {
+                check.basis
+            } else {
+                format!("Validation rejected: {}", val_reasons.join("; "))
+            });
         }
 
-        // Tier 2: Validated Songs-filter catalogue song with absent MVT passing strict `same_song_check`.
+        sort_catalogue_candidates(&mut scored);
+
+        // Tier 1: Verified official ATV Art Track passing strict catalogue validation.
+        if let Some(atv) = scored.iter().find(|c| {
+            c.catalogue_validation_passed == Some(true)
+                && c.is_verified_atv()
+                && !c.is_fallback_source
+        }).cloned() {
+            return (scored, Some(atv), MatchDecision::AutoApproved);
+        }
+
+        // Tier 2: Validated Songs-filter catalogue song with absent MVT passing strict validation.
         if let Some(song) = scored.iter().find(|c| {
-            c.media_class == MusicMediaClass::YtmCatalogueSong
+            c.catalogue_validation_passed == Some(true)
+                && c.media_class == MusicMediaClass::YtmCatalogueSong
                 && !c.is_explicit_video()
-                && c.rejection_reasons.is_empty()
-                && same_song_check(track, c, true).is_same
-                && c.score_breakdown.get("title").copied().unwrap_or(0.0) >= 0.85
-                && c.score_breakdown.get("artist").copied().unwrap_or(0.0) >= 0.80
-                && c.confidence >= (self.auto_threshold - 0.05).max(0.82)
-        }) {
-            let mut chosen = song.clone();
-            chosen.matching_basis = Some(same_song_check(track, &chosen, true).basis);
-            return (scored, Some(chosen), MatchDecision::AutoApproved);
+                && !c.is_fallback_source
+        }).cloned() {
+            return (scored, Some(song), MatchDecision::AutoApproved);
         }
 
         // Otherwise return Ambiguous / NoMatch so caller handles fallback explicitly (never silent!).
@@ -878,6 +1117,26 @@ fn sort_scored_candidates(scored: &mut [MatchCandidate]) {
         let a_ok = a.rejection_reasons.is_empty();
         let b_ok = b.rejection_reasons.is_empty();
         b_ok.cmp(&a_ok)
+            .then_with(|| b.confidence.total_cmp(&a.confidence))
+            .then_with(|| candidate_priority_tier(a).cmp(&candidate_priority_tier(b)))
+            .then_with(|| a.search_rank.unwrap_or(999).cmp(&b.search_rank.unwrap_or(999)))
+    });
+}
+
+fn sort_catalogue_candidates(scored: &mut [MatchCandidate]) {
+    scored.sort_by(|a, b| {
+        let a_passed = a.catalogue_validation_passed == Some(true);
+        let b_passed = b.catalogue_validation_passed == Some(true);
+        b_passed
+            .cmp(&a_passed)
+            .then_with(|| {
+                if a_passed && b_passed {
+                    candidate_priority_tier(a).cmp(&candidate_priority_tier(b))
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then_with(|| a.rejection_reasons.is_empty().cmp(&b.rejection_reasons.is_empty()).reverse())
             .then_with(|| b.confidence.total_cmp(&a.confidence))
             .then_with(|| candidate_priority_tier(a).cmp(&candidate_priority_tier(b)))
             .then_with(|| a.search_rank.unwrap_or(999).cmp(&b.search_rank.unwrap_or(999)))

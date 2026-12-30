@@ -48,9 +48,45 @@
     const c = selectedCandidate;
     if (!c) return false;
     if (c.is_authorized_source) return false;
+    if (c.catalogue_validation_passed === false) return true;
     if (allowAutoApprove && c.confidence >= autoThreshold) return false;
     return true;
   });
+
+  function sourceClassLabel(c: MatchCandidate): string {
+    if (c.media_class === 'official_art_track' || c.music_video_type === 'MUSIC_VIDEO_TYPE_ATV') {
+      return 'Official Art Track';
+    }
+    if (c.media_class === 'ytm_catalogue_song') {
+      return 'YTM Catalogue Song';
+    }
+    if (c.media_class === 'official_music_video') {
+      return 'Official Music Video (Fallback)';
+    }
+    if (c.media_class === 'user_generated_video') {
+      return 'User Upload (Fallback)';
+    }
+    if (c.is_fallback_source) {
+      return 'Fallback Video';
+    }
+    return 'Discovery Result';
+  }
+
+  function validationReasons(c: MatchCandidate): string[] {
+    if (c.catalogue_validation_reasons && c.catalogue_validation_reasons.length > 0) {
+      return c.catalogue_validation_reasons;
+    }
+    return c.rejection_reasons;
+  }
+
+  function scoreBadgeClass(c: MatchCandidate): string {
+    if (c.catalogue_validation_passed === false) {
+      return 'badge-warn';
+    }
+    if (c.confidence >= autoThreshold) return 'badge-ok';
+    if (c.confidence >= 0.55) return 'badge-warn';
+    return 'badge-err';
+  }
 
   async function handleApproveSelected() {
     if (!selectedCandidate) {
@@ -147,7 +183,7 @@
             <thead>
               <tr>
                 <th></th>
-                <th>Conf.</th>
+                <th title="Metadata similarity score (0–100%). Automatic catalogue approval requires passing strict song-identity validation separately.">Score</th>
                 <th>Title</th>
                 <th>Channel</th>
                 <th>Duration</th>
@@ -157,26 +193,42 @@
             </thead>
             <tbody>
               {#each job.candidates as c, idx}
+                {@const valReasons = validationReasons(c)}
+                {@const pct = Math.round(c.confidence * 100)}
                 <tr onclick={() => selectCandidate(idx)} style="cursor: pointer;">
                   <td><input type="radio" name="cand" checked={selectedIdx === idx} onchange={() => selectCandidate(idx)} /></td>
                   <td>
-                    <span class="badge {c.confidence >= autoThreshold ? 'badge-ok' : c.confidence >= 0.55 ? 'badge-warn' : 'badge-err'}">
-                      {Math.round(c.confidence * 100)}%
+                    <span
+                      class="badge {scoreBadgeClass(c)}"
+                      title={c.catalogue_validation_passed === false
+                        ? `Match score: ${pct}% — strict catalogue validation rejected this candidate`
+                        : c.catalogue_validation_passed === true
+                          ? `Match score: ${pct}% — strict catalogue validation passed`
+                          : `Metadata match score: ${pct}%`}
+                    >
+                      {pct}%
                     </span>
                   </td>
                   <td class="cell-truncate" title={c.title}>
                     <div>{c.title}</div>
-                    {#if c.media_class === 'official_art_track' || c.music_video_type === 'MUSIC_VIDEO_TYPE_ATV'}
-                      <span class="badge badge-ok" style="margin-top: 2px;">Official Art Track</span>
-                    {:else if c.media_class === 'ytm_catalogue_song'}
-                      <span class="badge badge-info" style="margin-top: 2px;">YTM Catalogue Song</span>
-                    {:else if c.media_class === 'official_music_video'}
-                      <span class="badge badge-warn" style="margin-top: 2px;">Music Video (Fallback)</span>
-                    {:else if c.media_class === 'user_generated_video'}
-                      <span class="badge badge-warn" style="margin-top: 2px;">User Upload (Fallback)</span>
-                    {:else if c.is_fallback_source}
-                      <span class="badge badge-warn" style="margin-top: 2px;">Fallback Video</span>
-                    {/if}
+                    <div class="row-wrap" style="gap: 4px; margin-top: 2px;">
+                      {#if c.media_class === 'official_art_track' || c.music_video_type === 'MUSIC_VIDEO_TYPE_ATV'}
+                        <span class="badge badge-ok">Official Art Track</span>
+                      {:else if c.media_class === 'ytm_catalogue_song'}
+                        <span class="badge badge-info">YTM Catalogue Song</span>
+                      {:else if c.media_class === 'official_music_video'}
+                        <span class="badge badge-warn">Music Video (Fallback)</span>
+                      {:else if c.media_class === 'user_generated_video'}
+                        <span class="badge badge-warn">User Upload (Fallback)</span>
+                      {:else if c.is_fallback_source}
+                        <span class="badge badge-warn">Fallback Video</span>
+                      {/if}
+                      {#if c.catalogue_validation_passed === true}
+                        <span class="badge badge-ok">Validation: Passed</span>
+                      {:else if c.catalogue_validation_passed === false}
+                        <span class="badge badge-err">Validation: Rejected</span>
+                      {/if}
+                    </div>
                   </td>
                   <td class="cell-truncate">{c.uploader || c.channel || '—'}</td>
                   <td>{formatDuration(c.duration_seconds)}</td>
@@ -186,8 +238,21 @@
                       <div style="font-size: 10.5px;">{c.source_provenance}</div>
                     {/if}
                   </td>
-                  <td class="cell-truncate muted" title={[...c.rejection_reasons, ...c.warnings, c.matching_basis || ''].filter(Boolean).join('; ')}>
-                    {[...c.rejection_reasons, ...c.warnings].join('; ') || c.matching_basis || 'Clean match'}
+                  <td style="min-width: 240px; max-width: 340px; white-space: normal; font-size: 11.5px; line-height: 1.4;">
+                    <div><strong>Match score:</strong> {pct}%</div>
+                    <div><strong>Source:</strong> {sourceClassLabel(c)}</div>
+                    {#if c.catalogue_validation_passed === true}
+                      <div><strong>Validation:</strong> Passed</div>
+                    {:else if c.catalogue_validation_passed === false}
+                      <div><strong>Validation:</strong> Rejected</div>
+                      <div class="muted">
+                        <strong>Reason:</strong> {valReasons.length > 0 ? valReasons.join('; ') : (c.matching_basis || 'Did not meet strict catalogue validation requirements.')}
+                      </div>
+                    {:else}
+                      <div class="muted">
+                        {[...c.rejection_reasons, ...c.warnings].join('; ') || c.matching_basis || 'Clean match'}
+                      </div>
+                    {/if}
                   </td>
                 </tr>
               {/each}
@@ -223,7 +288,7 @@
           {#if selectedCandidate.is_authorized_source}
             Authorized source ({selectedCandidate.authorization_basis}).
           {:else}
-            High-confidence match ({Math.round(selectedCandidate.confidence * 100)}% ≥ {Math.round(autoThreshold * 100)}%).
+            Match score {Math.round(selectedCandidate.confidence * 100)}% (strict validation: {selectedCandidate.catalogue_validation_passed === true ? 'Passed' : selectedCandidate.catalogue_validation_passed === false ? 'Rejected' : 'Not evaluated'}).
           {/if}
         </div>
       {/if}

@@ -2,7 +2,7 @@
 
 ## Downloads Stay Pending, Ready, or Needs Review
 
-- **Needs Review / Needs Authorization:** In Audio mode, tracks without a confident official YouTube Music Art Track (`MUSIC_VIDEO_TYPE_ATV`) match — or with a recording-variant mismatch such as *Live*, *Remix*, *Acoustic*, *Slowed*, or *Instrumental* — pause intentionally instead of downloading the wrong recording. Open **Downloads** or **Failed → Review**, pick a source, authorize if prompted, and click **Approve & Queue**.
+- **Needs Review / Needs Authorization:** In Audio mode, tracks without a validated official YouTube Music Art Track (`MUSIC_VIDEO_TYPE_ATV`) or Songs-filter catalogue song — or with a recording-variant/qualifier mismatch such as *Live*, *Remix*, *Acoustic*, *Piano*, *Slowed*, or *Instrumental* — pause intentionally instead of downloading the wrong recording. Open **Downloads** or **Failed → Review**; the **Score** column reflects metadata similarity, while **Notes** displays the separate strict **Validation** result (`Passed` / `Rejected`) and exact rejection reason. Pick a source, authorize if prompted, and click **Approve & Queue**.
 - **Ready:** Approved and waiting for an open slot in `JobScheduler` (`concurrency` globally, `playlist_concurrency` per session in **Settings → Downloads**).
 - **Paused after restart:** Orphaned `running` jobs reconcile to **Paused** on launch so valid `.part` files are preserved. Click **Resume** on the banner or inside **Downloads** / **Failed**.
 - **Failed:** Open **Failed**, expand **Diagnostics** for stage-level errors, and inspect **Settings → Advanced & Logs**.

@@ -571,6 +571,58 @@ pub struct VideoFormatOption {
     pub requires_merge: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CatalogueValidationDiagnostics {
+    #[serde(default)]
+    pub original_source_title: String,
+    #[serde(default)]
+    pub normalized_source_title: String,
+    #[serde(default)]
+    pub parsed_artist: String,
+    #[serde(default)]
+    pub parsed_title: String,
+    #[serde(default)]
+    pub candidate_title: String,
+    #[serde(default)]
+    pub candidate_artist: String,
+    #[serde(default)]
+    pub target_duration_seconds: Option<f64>,
+    #[serde(default)]
+    pub candidate_duration_seconds: Option<f64>,
+    #[serde(default)]
+    pub duration_diff_seconds: Option<f64>,
+    #[serde(default)]
+    pub normalized_target_base_title: String,
+    #[serde(default)]
+    pub normalized_candidate_base_title: String,
+    #[serde(default)]
+    pub artist_validation_passed: bool,
+    #[serde(default)]
+    pub artist_validation_detail: String,
+    #[serde(default)]
+    pub qualifier_validation_passed: bool,
+    #[serde(default)]
+    pub qualifier_validation_detail: String,
+    #[serde(default)]
+    pub variant_validation_passed: bool,
+    #[serde(default)]
+    pub variant_validation_detail: String,
+    #[serde(default)]
+    pub duration_validation_passed: bool,
+    #[serde(default)]
+    pub duration_validation_detail: String,
+    #[serde(default)]
+    pub source_classification: String,
+    #[serde(default)]
+    pub source_provenance: String,
+    #[serde(default)]
+    pub collection_suffix_stripped: bool,
+    #[serde(default)]
+    pub validation_passed: bool,
+    #[serde(default)]
+    pub rejection_reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatchCandidate {
     #[serde(default = "default_cand_id")]
@@ -624,6 +676,12 @@ pub struct MatchCandidate {
     pub is_fallback_source: bool,
     #[serde(default)]
     pub selection_note: Option<String>,
+    #[serde(default)]
+    pub catalogue_validation_passed: Option<bool>,
+    #[serde(default)]
+    pub catalogue_validation_reasons: Vec<String>,
+    #[serde(default)]
+    pub validation_diagnostics: Option<CatalogueValidationDiagnostics>,
 }
 
 impl MatchCandidate {
@@ -693,6 +751,9 @@ impl Default for MatchCandidate {
             matching_basis: None,
             is_fallback_source: false,
             selection_note: None,
+            catalogue_validation_passed: None,
+            catalogue_validation_reasons: Vec::new(),
+            validation_diagnostics: None,
         }
     }
 }

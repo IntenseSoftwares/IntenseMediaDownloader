@@ -42,8 +42,8 @@ use crate::settings::AppSettings;
 use crate::spotify::{import_collection_file, SpotifyResolver};
 use crate::tagger::embed_metadata_and_artwork;
 use crate::text::{
-    build_search_query, build_ytm_song_query, clean_topic_author, sanitize_filename_component,
-    split_artist_title,
+    build_search_query, build_ytm_song_query, clean_topic_author, normalize_source_track_title,
+    sanitize_filename_component, split_artist_title,
 };
 use crate::url_parser::{
     as_music_playlist_url, as_music_track_url, as_youtube_playlist_url, as_youtube_track_url,
@@ -2846,13 +2846,15 @@ impl PipelineService {
                 }
 
                 // Step 2: Entry is OMV/UGC/unknown -> query YouTube Music Songs filter (Aeri-inspired)
+                let original_source_title = job.track.title.clone();
+                let normalized_source_title = normalize_source_track_title(&original_source_title);
                 let fallback_artist_hint = if !job.track.primary_artist.trim().is_empty() {
                     job.track.primary_artist.as_str()
                 } else {
                     job.track.channel_name.as_deref().unwrap_or("")
                 };
                 let (parsed_artist, parsed_title) =
-                    split_artist_title(&job.track.title, fallback_artist_hint);
+                    split_artist_title(&normalized_source_title, fallback_artist_hint);
                 let query = build_ytm_song_query(&parsed_artist, &parsed_title);
                 let mut match_track = job.track.clone();
                 if !parsed_artist.is_empty() {
@@ -2874,8 +2876,14 @@ impl PipelineService {
                     .ok()
                     .and_then(|r| r.continuation_token.clone());
 
-                let (mut scored, mut selected_cat, mut decision) =
-                    matcher.evaluate_ytm_catalogue_upgrade(&match_track, song_candidates.clone());
+                let (mut scored, mut selected_cat, mut decision) = matcher
+                    .evaluate_ytm_catalogue_upgrade_with_context(
+                        &match_track,
+                        &original_source_title,
+                        &parsed_artist,
+                        &parsed_title,
+                        song_candidates.clone(),
+                    );
 
                 // Fetch 1 continuation page only when page 1 did not yield a verified catalogue match.
                 if decision != MatchDecision::AutoApproved {
@@ -2903,12 +2911,78 @@ impl PipelineService {
                             }
                             if song_candidates.len() > before {
                                 let (s2, sel2, dec2) = matcher
-                                    .evaluate_ytm_catalogue_upgrade(&match_track, song_candidates);
+                                    .evaluate_ytm_catalogue_upgrade_with_context(
+                                        &match_track,
+                                        &original_source_title,
+                                        &parsed_artist,
+                                        &parsed_title,
+                                        song_candidates,
+                                    );
                                 scored = s2;
                                 selected_cat = sel2;
                                 decision = dec2;
                             }
                         }
+                    }
+                }
+
+                // Emit structured diagnostics for every evaluated catalogue candidate.
+                for cand in &scored {
+                    let diag_line = if let Some(ref d) = cand.validation_diagnostics {
+                        format!(
+                            "orig='{}' norm='{}' parsed='{} - {}' cand='{} - {}' dur={:?}/{:?} (diff={:?}s) base='{}'/'{}' artist_ok={} qual_ok={} variant_ok={} dur_ok={} class={} prov={} passed={} reason={}",
+                            d.original_source_title,
+                            d.normalized_source_title,
+                            d.parsed_artist,
+                            d.parsed_title,
+                            d.candidate_artist,
+                            d.candidate_title,
+                            d.target_duration_seconds,
+                            d.candidate_duration_seconds,
+                            d.duration_diff_seconds,
+                            d.normalized_target_base_title,
+                            d.normalized_candidate_base_title,
+                            d.artist_validation_passed,
+                            d.qualifier_validation_passed,
+                            d.variant_validation_passed,
+                            d.duration_validation_passed,
+                            d.source_classification,
+                            d.source_provenance,
+                            d.validation_passed,
+                            d.rejection_reason.as_deref().unwrap_or("none")
+                        )
+                    } else {
+                        format!(
+                            "cand='{}' score={:.0}% class={} prov={} passed={:?}",
+                            cand.title,
+                            cand.confidence * 100.0,
+                            cand.media_class.as_str(),
+                            cand.source_provenance,
+                            cand.catalogue_validation_passed
+                        )
+                    };
+                    if cand.catalogue_validation_passed == Some(true) {
+                        self.logs.info(
+                            "matcher",
+                            format!(
+                                "Catalogue validation PASSED for '{}' (score {:.0}%)",
+                                cand.title,
+                                cand.confidence * 100.0
+                            ),
+                            diag_line,
+                            Some(job.job_id.clone()),
+                        );
+                    } else {
+                        self.logs.info(
+                            "matcher",
+                            format!(
+                                "Catalogue validation REJECTED for '{}' (score {:.0}%)",
+                                cand.title,
+                                cand.confidence * 100.0
+                            ),
+                            diag_line,
+                            Some(job.job_id.clone()),
+                        );
                     }
                 }
 
@@ -2942,6 +3016,10 @@ impl PipelineService {
                     selection_note: Some(
                         "Original YouTube video upload (not a verified Music catalogue song)".into(),
                     ),
+                    catalogue_validation_passed: Some(false),
+                    catalogue_validation_reasons: vec![
+                        "Original YouTube video upload is a fallback source, not a verified YouTube Music catalogue song".into(),
+                    ],
                     ..Default::default()
                 };
 
@@ -2973,7 +3051,11 @@ impl PipelineService {
                         cat_song.is_fallback_source = false;
                         cat_song.selection_note = Some(note.clone());
 
-                        // Apply clean official catalogue song metadata & square album cover!
+                        // Preserve original raw source title in original_metadata before applying clean catalogue title.
+                        job.track
+                            .original_metadata
+                            .entry("source_title".to_string())
+                            .or_insert_with(|| Value::String(original_source_title.clone()));
                         if !cat_song.title.is_empty() {
                             job.track.title = cat_song.title.clone();
                         }
@@ -3031,13 +3113,55 @@ impl PipelineService {
                     }
                 }
 
-                // Step 3: No valid catalogue song found — explicit fallback decision (NEVER silent default!)
+                // Step 3: No valid catalogue song passed — differentiate exact failure reason clearly!
                 // Keep provisional video candidates strictly separated from committed album/release artwork!
+                let (log_headline, msg) = if scored.is_empty() {
+                    (
+                        format!("Held '{}' for review — no YouTube Music candidates discovered", job.track.title),
+                        "No YouTube Music Songs candidates were discovered for this track. Normal YouTube video upload is available only as an explicit fallback.".to_string(),
+                    )
+                } else if let Some(rejected_cat) = scored.iter().find(|c| {
+                    c.is_catalogue_song() && c.catalogue_validation_passed == Some(false)
+                }) {
+                    let kind_label = if rejected_cat.is_verified_atv() {
+                        "Official Art Track"
+                    } else {
+                        "YTM Catalogue Song"
+                    };
+                    let reasons_txt = if !rejected_cat.catalogue_validation_reasons.is_empty() {
+                        rejected_cat.catalogue_validation_reasons.join("; ")
+                    } else {
+                        rejected_cat.rejection_reasons.join("; ")
+                    };
+                    (
+                        format!(
+                            "Held '{}' for review — {kind_label} failed validation",
+                            job.track.title
+                        ),
+                        format!(
+                            "Found {kind_label} '{}' (score {:.0}%), but strict identity validation rejected it: {reasons_txt}. Normal YouTube video upload is available only as an explicit fallback.",
+                            rejected_cat.title,
+                            rejected_cat.confidence * 100.0
+                        ),
+                    )
+                } else {
+                    (
+                        format!(
+                            "Held '{}' for review — {} candidate(s) invalid/ineligible",
+                            job.track.title,
+                            scored.len()
+                        ),
+                        format!(
+                            "YouTube Music search returned {} candidate(s), but none were verified official Art Tracks or eligible Songs-filter catalogue songs. Normal YouTube video upload is available only as an explicit fallback.",
+                            scored.len()
+                        ),
+                    )
+                };
+
                 scored.push(fallback_cand.clone());
                 job.candidates = scored;
                 job.is_fallback_source = true;
                 job.media_class = Some(orig_media_class);
-                let msg = "No official YouTube Music Art Track or validated catalogue song found. Normal YouTube video upload is available only as an explicit fallback.".to_string();
                 if settings.allow_youtube_video_fallback {
                     self.logs.warn(
                         "matcher",
@@ -3062,10 +3186,7 @@ impl PipelineService {
 
                 self.logs.warn(
                     "matcher",
-                    format!(
-                        "Held '{}' for review — no catalogue song found",
-                        job.track.title
-                    ),
+                    log_headline,
                     &msg,
                     Some(job.job_id.clone()),
                 );
@@ -3074,7 +3195,7 @@ impl PipelineService {
                 job.selected_candidate = Some(fallback_cand);
                 job.match_decision = MatchDecision::Ambiguous;
                 job.stages.matching = StageStatus::NeedsReview;
-                job.current_stage = "needs review (no catalogue song)".into();
+                job.current_stage = "needs review (catalogue validation failed)".into();
                 job.source_kind = Some("fallback_pending_review".into());
                 job.matching_basis = Some(msg.clone());
                 job.selection_note = Some(msg.clone());

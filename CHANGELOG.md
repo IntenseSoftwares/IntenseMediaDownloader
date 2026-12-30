@@ -4,6 +4,31 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [4.3.1] — Fix False Rejection of YouTube Music Catalogue Matches
+
+### Fixed
+- **Source-title normalization (`src-tauri/src/text.rs`, `src-tauri/src/matcher.rs`, `src-tauri/src/pipeline.rs`):**
+  - Added `normalize_source_track_title()`, `strip_collection_position_suffixes()`, `has_collection_position_suffix()`, and `strip_redundant_artist_prefixes()` used consistently before artist/title splitting, YouTube Music query construction, title similarity scoring, base-title comparison, and strict `same_song_check()` validation.
+  - Strips anchored, trailing source-generated collection-position annotations (`INDEX : 12/14`, `INDEX: 12/14`, `INDEX 12/14`, `INDEX #12`, `TRACK : 12/14`, `TRACK 12 OF 14`, trailing `#4`) without modifying genuine titles containing words like `Index` or stripping meaningful mid-title text or qualifiers (`Remix`, `Piano`, `Acoustic`, `Live`, `Instrumental`, `Clean`, `Explicit`).
+  - Safely strips repeated redundant leading artist prefixes (e.g. `OVERWERK - OVERWERK - Feedback [Piano] - INDEX : 12/14` → `Feedback [Piano]`) only when matching a known/verified artist hint, preserving original raw metadata separately (`original_metadata.source_title`).
+  - Fixed `BRACKETED_ID_RE` inside `strip_video_noise()` so 8–16 letter pure-alphabetic recording qualifiers such as `[Acoustic]`, `[Instrumental]`, `[Extended]`, `[Explicit]`, `[Remastered]`, `[Original]`, and `[Unplugged]` are no longer mistakenly stripped as YouTube video IDs.
+  - Fixed `split_artist_title()` so `"Feedback [Piano] - INDEX : 12/14"` no longer splits `Feedback [Piano]` as the artist and `INDEX : 12/14` as the title, and handles dash-separated pure variant suffixes safely.
+- **Bracket/parenthesis equivalence & strict validation invariants (`src-tauri/src/matcher.rs`):**
+  - Normalized both sides before comparing bracketed qualifiers (`Feedback [Piano]` ≡ `Feedback (Piano)` ≡ `Feedback (piano)`) while continuing to reject unmatched recording qualifiers (`[Piano]` vs none, `(Remix)` vs `(Original)`, `(Acoustic)` vs none, `(Live)` vs studio, wrong artist, large duration mismatch).
+  - Enforced explicit `ytm_songs_*` provenance validation for missing-MVT `YtmCatalogueSong` entries (blocking empty or unfiltered provenance from automatic approval) and kept `OMV`, `UGC`, and `Unknown` candidates ineligible for automatic catalogue approval.
+- **Separated match score from strict validation status (`src-tauri/src/models.rs`, `src-tauri/src/matcher.rs`, `src-tauri/src/pipeline.rs`, `src/lib/types.ts`, `src/components/CandidateReviewModal.svelte`):**
+  - Added backward-compatible `catalogue_validation_passed`, `catalogue_validation_reasons`, and structured `validation_diagnostics` (`CatalogueValidationDiagnostics`) fields to `MatchCandidate` with `#[serde(default)]`.
+  - Updated `evaluate_ytm_catalogue_upgrade()` (and `evaluate_ytm_catalogue_upgrade_with_context()`) to evaluate and store strict validation results and exact rejection reasons on every candidate instead of discarding `same_song_check()` failures behind `Official Art Track (MUSIC_VIDEO_TYPE_ATV)`.
+  - Differentiated pipeline review diagnostics across no candidates discovered, eligible catalogue candidate rejected by identity validation (naming the exact reason), ineligible-only candidates, approved catalogue match, and explicit fallback video.
+  - Renamed the Candidate Review column from `Conf.` to `Score` with an explanatory tooltip, avoided green badges for rejected candidates even at 100% score, required explicit confirmation when manually approving a validation-rejected candidate, and displayed structured `Match score`, `Source`, `Validation`, and `Reason` notes without hiding rejection text.
+
+### Added
+- **Regression tests (`src-tauri/tests/ytm_catalogue_upgrade.rs`):**
+  - Added exact `OVERWERK - Feedback [Piano] - INDEX : 12/14` vs `Feedback (piano)` (`OVERWERK - Topic`, `OfficialArtTrack`, `4:56` vs `4:55`) auto-approval regression tests, negative invariant tests (wrong artist, Live/Remix/Acoustic/Piano mismatch, large duration drift, OMV/UGC/Unknown/missing-provenance rejection), and channel-generated naming/legitimate `Index` title tests.
+
+### Changed
+- **Version bumped to `4.3.1`:** Synchronized across repository version files via `scripts/release/cli.mjs` plus `CITATION.cff`, `CHANGELOG.md`, `README.md`, and Wiki docs.
+
 ## [4.3.0] — Aeri-Inspired YouTube Music Catalogue Matching & Notification Upgrade
 
 ### Added

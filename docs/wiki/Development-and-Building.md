@@ -20,8 +20,8 @@
 ├── src-tauri/                # Rust / Tauri v2 backend
 │   ├── src/                  # Modules (see Architecture)
 │   ├── tests/                # Integration & regression suites
-│   ├── Cargo.toml            # Crate metadata (v4.2.0)
-│   └── tauri.conf.json       # Tauri bundle & updater config (v4.2.0)
+│   ├── Cargo.toml            # Crate metadata (v4.3.1)
+│   └── tauri.conf.json       # Tauri bundle & updater config (v4.3.1)
 ├── scripts/release/          # Version sync/verify & GitHub Release publishing CLI
 ├── docs/wiki/                # Version-controlled mirror of the GitHub Wiki
 └── .github/workflows/        # Automated Windows build, signing & release workflow
@@ -52,8 +52,8 @@ cargo test --manifest-path src-tauri/Cargo.toml --test ytm_artwork_regression
 Use the bundled release script so every version reference stays aligned without altering dependency versions or `MIN_DENO_VERSION`:
 
 ```powershell
-node scripts/release/cli.mjs sync-version --version 4.2.0
-node scripts/release/cli.mjs verify-version --version 4.2.0
+node scripts/release/cli.mjs sync-version --version 4.3.1
+node scripts/release/cli.mjs verify-version --version 4.3.1
 ```
 
 Files kept in sync include `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src-tauri/src/constants.rs`, `src/App.svelte`, `src/components/UpdaterPanel.svelte`, and `src/views/SettingsView.svelte`.

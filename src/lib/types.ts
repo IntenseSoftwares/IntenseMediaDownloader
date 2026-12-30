@@ -260,6 +260,33 @@ export interface VideoFormatOption {
   requires_merge: boolean;
 }
 
+export interface CatalogueValidationDiagnostics {
+  original_source_title: string;
+  normalized_source_title: string;
+  parsed_artist: string;
+  parsed_title: string;
+  candidate_title: string;
+  candidate_artist: string;
+  target_duration_seconds: number | null;
+  candidate_duration_seconds: number | null;
+  duration_diff_seconds: number | null;
+  normalized_target_base_title: string;
+  normalized_candidate_base_title: string;
+  artist_validation_passed: boolean;
+  artist_validation_detail: string;
+  qualifier_validation_passed: boolean;
+  qualifier_validation_detail: string;
+  variant_validation_passed: boolean;
+  variant_validation_detail: string;
+  duration_validation_passed: boolean;
+  duration_validation_detail: string;
+  source_classification: string;
+  source_provenance: string;
+  collection_suffix_stripped: boolean;
+  validation_passed: boolean;
+  rejection_reason: string | null;
+}
+
 export interface MatchCandidate {
   candidate_id: string;
   url: string;
@@ -292,6 +319,9 @@ export interface MatchCandidate {
   matching_basis?: string | null;
   is_fallback_source?: boolean;
   selection_note?: string | null;
+  catalogue_validation_passed?: boolean | null;
+  catalogue_validation_reasons?: string[];
+  validation_diagnostics?: CatalogueValidationDiagnostics | null;
 }
 
 export interface QualityComparison {
@@ -353,6 +383,9 @@ export interface TrackJob {
   artwork_provenance?: string | null;
   is_fallback_source?: boolean;
   selection_note?: string | null;
+  catalogue_validation_passed?: boolean | null;
+  catalogue_validation_reasons?: string[];
+  validation_diagnostics?: CatalogueValidationDiagnostics | null;
 }
 
 export interface SessionManifest {
