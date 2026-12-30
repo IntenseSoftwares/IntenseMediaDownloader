@@ -8,7 +8,7 @@
 
 **Free, open-source Windows desktop application with no ads and no telemetry** by **Parijat Das, Intense Softwares** for downloading and converting media from Spotify, YouTube Music, YouTube, Instagram, Threads, Facebook, Telegram chat exports, direct HTTP/HTTPS links, and HLS (`.m3u8`) streams. Built with Tauri 2, Rust, and Svelte 5.
 
-**Current release:** `v4.3.1` — Fixes false rejection of YouTube Music catalogue matches caused by trailing collection-position annotations (e.g., `INDEX : 12/14`), repeated artist prefixes, and bracketed qualifier handling; separates metadata match score from strict identity validation with explicit rejection reasons in Candidate Review and logs.
+**Current release:** `v4.3.2` — Replaces the weighted YouTube-to-YouTube-Music matching gate with an independent Aeri-style song-discovery resolver (`search_songs_in_english` → first five Songs results → `same_song` selection), adds the Android VR `OLAK*` album song-queue substitution safeguard, preserves source video titles against Content-ID mislabeling, and verifies the full pipeline against real sanitized API fixtures.
 
 ## Documentation & Wiki
 
@@ -35,7 +35,7 @@ Do not download "Source code (zip)" unless building from source. Checksums (`SHA
 
 - **Free, open source, no ads, no telemetry:** Zero accounts, subscriptions, tracking, or cloud uploads; all data stays locally in `%APPDATA%\Intense Media Downloader`.
 - **Music & Video:**
-  - **Audio mode:** Zero-credential Spotify tracks, albums, playlists, and local list imports (`.json`, `.csv`, `.m3u`, `.m3u8`). YouTube/YouTube Music links query the Songs filter to prioritize official Art Tracks (`MUSIC_VIDEO_TYPE_ATV`) and validated catalogue songs with source-title normalization, strict identity verification, square 1:1 artwork eligibility checks, embedded metadata (`MP3`, `M4A`, `AAC`, `OPUS`, `FLAC`, `WAV`), and Windows folder icons.
+  - **Audio mode:** Zero-credential Spotify tracks, albums, playlists, and local list imports (`.json`, `.csv`, `.m3u`, `.m3u8`). YouTube/YouTube Music links run an independent Aeri-style English Songs-filter resolver (first five results, strict `same_song` predicates, no weighted-threshold override) plus safeguarded Android VR album song substitution for `OLAK*` albums, square 1:1 artwork eligibility checks, embedded metadata (`MP3`, `M4A`, `AAC`, `OPUS`, `FLAC`, `WAV`), and Windows folder icons.
   - **Video mode:** YouTube videos, playlists, and channel tabs with real `yt-dlp` format selection and FFmpeg merging (`MP4`, `MKV`, `WebM`).
 - **Social Media (public content, no login required):** Anonymous extraction for public **Instagram**, **Threads**, and **Facebook** Reels, videos, photos, and carousels; pre-flight media validation; preview-vs-original status distinction; optional DPAPI-encrypted cookies for private content; per-item conversions; and ZIP/PDF/contact-sheet/GIF/video combining.
 - **Universal Bulk Import:** Imports Telegram Desktop `.zip`, HTML, and `result.json` exports, CSV/TXT/Markdown files, or pasted text; extracts, classifies, deduplicates, and routes links across Music & Video, Social Media, HLS, and Universal Downloader.

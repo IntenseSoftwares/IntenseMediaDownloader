@@ -187,6 +187,13 @@ pub struct ParsedInput {
     pub warnings: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ArtistCredit {
+    pub name: String,
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackMetadata {
     #[serde(default = "default_track_key")]
@@ -197,6 +204,8 @@ pub struct TrackMetadata {
     pub primary_artist: String,
     #[serde(default)]
     pub artists: Vec<String>,
+    #[serde(default)]
+    pub artist_credits: Vec<ArtistCredit>,
     pub album: Option<String>,
     pub album_artist: Option<String>,
     pub duration_seconds: Option<f64>,
@@ -242,6 +251,7 @@ impl Default for TrackMetadata {
             title: String::new(),
             primary_artist: String::new(),
             artists: Vec::new(),
+            artist_credits: Vec::new(),
             album: None,
             album_artist: None,
             duration_seconds: None,
@@ -669,6 +679,12 @@ pub struct MatchCandidate {
     #[serde(default)]
     pub artists: Vec<String>,
     #[serde(default)]
+    pub artist_credits: Vec<ArtistCredit>,
+    #[serde(default)]
+    pub album_id: Option<String>,
+    #[serde(default)]
+    pub is_explicit: bool,
+    #[serde(default)]
     pub search_rank: Option<usize>,
     #[serde(default)]
     pub matching_basis: Option<String>,
@@ -747,6 +763,9 @@ impl Default for MatchCandidate {
             media_class: MusicMediaClass::Unknown,
             source_provenance: String::new(),
             artists: Vec::new(),
+            artist_credits: Vec::new(),
+            album_id: None,
+            is_explicit: false,
             search_rank: None,
             matching_basis: None,
             is_fallback_source: false,

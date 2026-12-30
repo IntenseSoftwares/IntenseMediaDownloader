@@ -27,9 +27,11 @@ Rust / Tauri v2 Backend (src-tauri/src/)
   ├── db.rs                       SQLite WAL repository, migrations v1–v8, transactional transitions
   ├── url_parser.rs               Spotify / YouTube / Music / Channel tab classification & rewriting
   ├── spotify.rs                  Zero-credential oEmbed + embed JSON + OG + CSV/JSON/M3U parsing
-  ├── ytm_scraper.rs              Dynamic InnerTube WEB_REMIX client (24h cached version/visitorData,
-  │                               Songs filter, continuation, shelf validation, media classification)
-  ├── matcher.rs                  Clean-room same_song/qualifiers_agree matching & ATV/catalogue priority
+  ├── ytm_scraper.rs              Dynamic InnerTube WEB_REMIX client (24h cached version/visitorData/GL,
+  │                               English Songs filter, list-item artist/album IDs, Android VR album_queue)
+  ├── ytm_aeri_resolver.rs        Independent Aeri-style song discovery (first-5 Songs same_song selection,
+  │                               query builder, Android VR OLAK* album song-swap safeguards)
+  ├── matcher.rs                  Weighted discovery scoring for Spotify/generic search & supplemental Score display
   ├── enrichers.rs                MusicBrainz WS/2 (1 req/s), Cover Art Archive, iTunes Search
   ├── artwork.rs                  Strict Audio artwork eligibility, square validation, atomic cache
   ├── folder_icon.rs              Multi-size ICO (16–256), desktop.ini preservation, legacy .sha256 cleanup
@@ -71,7 +73,7 @@ Status mapping distinguishes active pipeline stages (`pending`, `resolving`, `aw
 
 ## Transactional Audio Artwork Pipeline
 
-1. Discover metadata & match candidate (`ytm_scraper.rs`, `matcher.rs`).
+1. Discover metadata & match candidate (`ytm_scraper.rs`, `ytm_aeri_resolver.rs`, `matcher.rs`).
 2. Hold unconfirmed or variant-mismatched candidates in `needs_review` without committing artwork.
 3. Reject ordinary video thumbnails (`i.ytimg.com`, `img.youtube.com`, `fcrop64`, non-square `=wW-hH` URLs).
 4. Stage eligible square artwork to temp file inside work directory, validate dimensions (`width / height <= 1.12`), build `.ico`, and commit via `commit_folder_icon_if_absent()`.

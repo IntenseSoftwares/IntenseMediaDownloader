@@ -16,7 +16,7 @@ use crate::artwork::{
     is_ordinary_video_thumbnail_url, is_square_aspect, upgrade_ytm_square_artwork_url,
 };
 use crate::constants::BROWSER_USER_AGENT;
-use crate::models::{DiscoveredPlaylist, MatchCandidate, MusicMediaClass};
+use crate::models::{ArtistCredit, DiscoveredPlaylist, MatchCandidate, MusicMediaClass};
 use crate::paths::get_cache_dir;
 use crate::text::{normalize_whitespace, parse_duration_text, parse_year};
 use crate::url_parser::{
@@ -34,6 +34,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
 const YTM_ORIGIN: &str = "https://music.youtube.com";
+const YTM_ANDROID_VR_ORIGIN: &str = "https://youtubei.googleapis.com";
+const YTM_ANDROID_VR_VERSION: &str = "1.73.21";
 /// Verified YouTube Music InnerTube search filter params for **Songs**.
 pub const YTM_SONGS_FILTER_PARAMS: &str = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D";
 /// Controlled secondary Songs filter fallback.
@@ -109,6 +111,8 @@ fn local_utc_offset_minutes() -> i32 {
 pub struct YtmClientCache {
     pub client_version: String,
     pub visitor_data: String,
+    #[serde(default)]
+    pub gl: String,
     pub fetched_at_unix: u64,
 }
 
@@ -119,6 +123,15 @@ impl YtmClientCache {
             YTM_FALLBACK_CLIENT_VER
         } else {
             v
+        }
+    }
+
+    pub fn effective_gl(&self) -> &str {
+        let g = self.gl.trim();
+        if g.is_empty() {
+            "US"
+        } else {
+            g
         }
     }
 }
@@ -185,7 +198,7 @@ impl YtmApiError {
         match self {
             Self::BadRequest(_) | Self::RateLimited => true,
             Self::Forbidden(msg) => !msg.to_ascii_lowercase().contains("permission"),
-            Self::UnexpectedStatus(code, _) => matches!(*code, 502 | 503 | 504),
+            Self::UnexpectedStatus(code, _) => *code >= 500,
             _ => false,
         }
     }
@@ -258,10 +271,14 @@ fn parse_homepage_context(
         .filter(|s| !s.is_empty())
         .or_else(|| extract_quoted_field(html, "VISITOR_DATA").map(str::to_string))
         .unwrap_or_default();
+    let gl = extract_quoted_field(html, "INNERTUBE_CONTEXT_GL")
+        .unwrap_or("US")
+        .to_string();
 
     Ok(YtmClientCache {
         client_version: version,
         visitor_data,
+        gl,
         fetched_at_unix: unix_now_secs(),
     })
 }
@@ -396,11 +413,14 @@ pub struct MusicTrackRow {
     pub id: String,
     pub title: String,
     pub artist: String,
+    pub artist_credits: Vec<ArtistCredit>,
     pub album: Option<String>,
+    pub album_id: Option<String>,
     pub artwork_url: Option<String>,
     pub duration_seconds: Option<f64>,
     pub video_type: String,
     pub media_class: MusicMediaClass,
+    pub is_explicit: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -409,12 +429,15 @@ pub struct MusicTrackInfo {
     pub title: String,
     pub artist: Option<String>,
     pub artists: Vec<String>,
+    pub artist_credits: Vec<ArtistCredit>,
     pub album: Option<String>,
+    pub album_id: Option<String>,
     pub release_year: Option<i32>,
     pub duration_seconds: Option<f64>,
     pub artwork_url: Option<String>,
     pub music_video_type: String,
     pub media_class: MusicMediaClass,
+    pub is_explicit: bool,
 }
 
 impl MusicTrackInfo {
@@ -543,6 +566,7 @@ pub fn extract_best_release_artwork(info: &Value) -> Option<String> {
 pub struct YouTubeMusicScraper {
     client: reqwest::Client,
     origin: String,
+    vr_origin: String,
     cache_path: PathBuf,
     state: Arc<Mutex<ClientCacheState>>,
 }
@@ -557,6 +581,7 @@ impl YouTubeMusicScraper {
         Self {
             client,
             origin: YTM_ORIGIN.to_string(),
+            vr_origin: YTM_ANDROID_VR_ORIGIN.to_string(),
             cache_path: get_cache_dir().join("ytm_client.json"),
             state: SHARED_CLIENT_STATE.clone(),
         }
@@ -564,6 +589,21 @@ impl YouTubeMusicScraper {
 
     /// Construct a scraper bound to a custom origin and isolated cache file (used by tests).
     pub fn with_origin_and_cache(timeout_secs: u64, origin: String, cache_path: PathBuf) -> Self {
+        Self::with_origins_and_cache(
+            timeout_secs,
+            origin.clone(),
+            YTM_ANDROID_VR_ORIGIN.to_string(),
+            cache_path,
+        )
+    }
+
+    /// Construct a scraper bound to custom YouTube Music and Android VR origins (used by tests).
+    pub fn with_origins_and_cache(
+        timeout_secs: u64,
+        origin: String,
+        vr_origin: String,
+        cache_path: PathBuf,
+    ) -> Self {
         let client = reqwest::Client::builder()
             .user_agent(BROWSER_USER_AGENT)
             .timeout(Duration::from_secs(timeout_secs.max(4)))
@@ -572,6 +612,7 @@ impl YouTubeMusicScraper {
         Self {
             client,
             origin: origin.trim_end_matches('/').to_string(),
+            vr_origin: vr_origin.trim_end_matches('/').to_string(),
             cache_path,
             state: Arc::new(Mutex::new(ClientCacheState::default())),
         }
@@ -673,6 +714,7 @@ impl YouTubeMusicScraper {
         Ok(st.cached.clone().unwrap_or_else(|| YtmClientCache {
             client_version: YTM_FALLBACK_CLIENT_VER.to_string(),
             visitor_data: String::new(),
+            gl: "US".to_string(),
             fetched_at_unix: 0,
         }))
     }
@@ -694,10 +736,16 @@ impl YouTubeMusicScraper {
             .as_ref()
             .map(|c| c.effective_version().to_string())
             .unwrap_or_else(|| YTM_FALLBACK_CLIENT_VER.to_string());
+        let gl = st
+            .cached
+            .as_ref()
+            .map(|c| c.effective_gl().to_string())
+            .unwrap_or_else(|| "US".to_string());
         let now = unix_now_secs();
         let entry = YtmClientCache {
             client_version: version,
             visitor_data: visitor,
+            gl,
             fetched_at_unix: (now + YTM_KEPT_VISITOR_RETRY_SECS)
                 .saturating_sub(YTM_CLIENT_CACHE_TTL_SECS)
                 .min(now),
@@ -711,18 +759,38 @@ impl YouTubeMusicScraper {
         endpoint: &str,
         body: &Value,
         force_refresh: bool,
+        force_english_hl: bool,
     ) -> Result<Value, YtmApiError> {
         let ctx_info = self.get_client_context(force_refresh).await?;
         let client_ver = ctx_info.effective_version().to_string();
         let visitor = ctx_info.visitor_data.trim().to_string();
+        let body_hl = body
+            .get("context")
+            .and_then(|c| c.get("client"))
+            .and_then(|c| c.get("hl"))
+            .and_then(|v| v.as_str());
+        let body_gl = body
+            .get("context")
+            .and_then(|c| c.get("client"))
+            .and_then(|c| c.get("gl"))
+            .and_then(|v| v.as_str());
+        let hl = if force_english_hl {
+            "en"
+        } else {
+            body_hl.unwrap_or("en")
+        };
+        // Preserve region context reported by music.youtube.com when searching in English,
+        // matching Aeri's `call_in_english()` behavior.
+        let gl = body_gl.unwrap_or_else(|| ctx_info.effective_gl());
 
         let mut client_obj = json!({
             "clientName": "WEB_REMIX",
             "clientVersion": client_ver,
             "platform": "DESKTOP",
             "originalUrl": self.origin,
-            "hl": "en",
-            "gl": "US",
+            "hl": hl,
+            "gl": gl,
+            "timeZone": "UTC",
             "utcOffsetMinutes": local_utc_offset_minutes(),
         });
         if !visitor.is_empty() {
@@ -751,10 +819,10 @@ impl YouTubeMusicScraper {
             .header("User-Agent", BROWSER_USER_AGENT)
             .header("Origin", &self.origin)
             .header("X-Origin", &self.origin)
-            .header("Referer", format!("{}/", self.origin))
+            .header("Referer", &self.origin)
             .header("X-YouTube-Client-Name", "67")
             .header("X-YouTube-Client-Version", &client_ver)
-            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Accept-Language", "en")
             .header("Cookie", YTM_CONSENT_COOKIE);
         if !visitor.is_empty() {
             req = req.header("X-Goog-Visitor-Id", &visitor);
@@ -796,19 +864,32 @@ impl YouTubeMusicScraper {
         Ok(parsed)
     }
 
-    async fn post_innertube(&self, endpoint: &str, body: Value) -> Result<Value, String> {
-        let mut last_err = match self.post_innertube_once(endpoint, &body, false).await {
+    async fn post_innertube_with_options(
+        &self,
+        endpoint: &str,
+        body: Value,
+        force_english_hl: bool,
+    ) -> Result<Value, String> {
+        let mut last_err = match self
+            .post_innertube_once(endpoint, &body, false, force_english_hl)
+            .await
+        {
             Ok(v) => return Ok(v),
             Err(e) if e.is_retryable() => e,
             Err(e) => return Err(e.to_string()),
         };
 
-        // Cautious retry loop (at most 2 retries, refreshing client context once when stale or final retry).
-        for (idx, base_ms) in [450u64, 1400u64].into_iter().enumerate() {
-            let jitter = unix_now_millis() % 200;
+        // Anonymous retry schedule aligned with public WEB_REMIX behavior:
+        // up to 3 retries, refreshing homepage clientVersion/visitorData only on HTTP 400
+        // (stale context) or the final attempt.
+        for (idx, base_ms) in [500u64, 1500u64, 3000u64].into_iter().enumerate() {
+            let jitter = unix_now_millis() % 300;
             tokio::time::sleep(Duration::from_millis(base_ms + jitter)).await;
-            let force_fresh = last_err.wants_fresh_context() || idx == 1;
-            match self.post_innertube_once(endpoint, &body, force_fresh).await {
+            let force_fresh = last_err.wants_fresh_context() || idx == 2;
+            match self
+                .post_innertube_once(endpoint, &body, force_fresh, force_english_hl)
+                .await
+            {
                 Ok(v) => return Ok(v),
                 Err(e) if e.is_retryable() => last_err = e,
                 Err(e) => return Err(e.to_string()),
@@ -817,11 +898,104 @@ impl YouTubeMusicScraper {
         Err(last_err.to_string())
     }
 
+    async fn post_innertube(&self, endpoint: &str, body: Value) -> Result<Value, String> {
+        self.post_innertube_with_options(endpoint, body, false).await
+    }
+
+    /// Anonymous English InnerTube request (equivalent to `call_in_english(..., auth = false)`).
+    async fn post_innertube_in_english(
+        &self,
+        endpoint: &str,
+        body: Value,
+    ) -> Result<Value, String> {
+        self.post_innertube_with_options(endpoint, body, true).await
+    }
+
     /// Fetch the current cached or live client context snapshot (for diagnostics/tests).
     pub async fn client_context_snapshot(&self) -> Result<YtmClientCache, String> {
         self.get_client_context(false)
             .await
             .map_err(|e| e.to_string())
+    }
+
+    /// Aeri-equivalent `search_songs_in_english(api, query, false)`:
+    /// queries YouTube Music's dedicated Songs filter (`EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D`)
+    /// anonymously in English (`hl = "en"`, preserving homepage country `gl`), preserving the
+    /// exact result ordering returned by YouTube Music.
+    pub async fn search_songs_in_english(
+        &self,
+        query: &str,
+    ) -> Result<Vec<MatchCandidate>, String> {
+        let clean = normalize_whitespace(query);
+        if clean.is_empty() {
+            return Ok(Vec::new());
+        }
+        let payload = self
+            .post_innertube_in_english(
+                "search",
+                json!({
+                    "query": clean,
+                    "params": YTM_SONGS_FILTER_PARAMS,
+                }),
+            )
+            .await?;
+        let (candidates, _) = parse_ytm_songs_page(&payload, "ytm_songs_filter", 0, 20);
+        Ok(candidates)
+    }
+
+    /// Fetch an official album's song queue anonymously using the public Android VR InnerTube
+    /// client (`playlistId` must start with `OLAK`). Used strictly to substitute music videos
+    /// with their matching album songs when track counts align exactly.
+    pub async fn fetch_android_vr_album_queue(
+        &self,
+        playlist_id: &str,
+    ) -> Result<Value, String> {
+        let pid = playlist_id.trim();
+        if !pid.starts_with("OLAK") {
+            return Err(format!("Unsupported non-album playlist ID: {pid}"));
+        }
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "ANDROID_VR",
+                    "clientVersion": YTM_ANDROID_VR_VERSION,
+                    "deviceMake": "Pico",
+                    "deviceModel": "A8110",
+                    "osName": "Android",
+                    "osVersion": "10",
+                    "androidSdkVersion": 29,
+                    "hl": "en",
+                    "gl": "US",
+                }
+            },
+            "playlistId": pid,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        });
+        let url = format!("{}/youtubei/v1/next?prettyPrint=false", self.vr_origin);
+        let resp = self
+            .client
+            .post(&url)
+            .header(
+                "User-Agent",
+                format!(
+                    "com.google.android.apps.youtube.vr.pico/{YTM_ANDROID_VR_VERSION} (Linux; U; Android 10; A8110 Build/QKQ1) gzip"
+                ),
+            )
+            .header("X-YouTube-Client-Name", "28")
+            .header("X-YouTube-Client-Version", YTM_ANDROID_VR_VERSION)
+            .timeout(Duration::from_secs(8))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Android VR album_queue request failed: {e}"))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(format!("Android VR album_queue returned HTTP {status}."));
+        }
+        resp.json::<Value>()
+            .await
+            .map_err(|e| format!("Invalid Android VR album_queue JSON: {e}"))
     }
 
     /// Primary catalogue resolver: search YouTube Music **Songs** using the verified Songs filter
@@ -1211,7 +1385,7 @@ pub fn parse_ytm_next_track_info(data: &Value, video_id: &str) -> Option<MusicTr
         })
         .unwrap_or_default();
 
-    let linked_artists: Vec<String> = byline_runs
+    let linked_artist_credits: Vec<ArtistCredit> = byline_runs
         .map(|arr| {
             arr.iter()
                 .filter(|run| {
@@ -1220,19 +1394,31 @@ pub fn parse_ytm_next_track_info(data: &Value, video_id: &str) -> Option<MusicTr
                         Some("MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL")
                     )
                 })
-                .filter_map(|run| run.get("text").and_then(|v| v.as_str()))
-                .map(normalize_whitespace)
-                .filter(|s| !s.is_empty())
+                .filter_map(|run| {
+                    let name = normalize_whitespace(run.get("text").and_then(|v| v.as_str())?);
+                    (!name.is_empty()).then_some(ArtistCredit {
+                        name,
+                        id: browse_id_from_run(run),
+                    })
+                })
                 .collect()
         })
         .unwrap_or_default();
-    let linked_album = byline_runs.and_then(|arr| {
-        arr.iter()
-            .find(|run| page_type_from_run(run) == Some("MUSIC_PAGE_TYPE_ALBUM"))
-            .and_then(|run| run.get("text").and_then(|v| v.as_str()))
-            .map(normalize_whitespace)
-            .filter(|s| !s.is_empty())
-    });
+    let linked_artists: Vec<String> = linked_artist_credits
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    let (linked_album, linked_album_id) = byline_runs
+        .and_then(|arr| {
+            arr.iter()
+                .find(|run| page_type_from_run(run) == Some("MUSIC_PAGE_TYPE_ALBUM"))
+                .and_then(|run| {
+                    let name = normalize_whitespace(run.get("text").and_then(|v| v.as_str())?);
+                    (!name.is_empty()).then_some((Some(name), browse_id_from_run(run)))
+                })
+        })
+        .unwrap_or((None, None));
+    let is_explicit = has_explicit_badge(renderer.get("badges"));
 
     let mvt = renderer
         .get("navigationEndpoint")
@@ -1254,12 +1440,20 @@ pub fn parse_ytm_next_track_info(data: &Value, video_id: &str) -> Option<MusicTr
         .and_then(parse_duration_text);
 
     let (artist_raw, album_raw, _dur, year, _item_type) = parse_meta_segments(&byline);
-    let artists = if !linked_artists.is_empty() {
-        linked_artists
+    let artist_credits = if !linked_artist_credits.is_empty() {
+        linked_artist_credits
     } else if !artist_raw.is_empty() {
-        vec![artist_raw.clone()]
+        vec![ArtistCredit {
+            name: artist_raw.clone(),
+            id: None,
+        }]
     } else {
         Vec::new()
+    };
+    let artists: Vec<String> = if !linked_artists.is_empty() {
+        linked_artists
+    } else {
+        artist_credits.iter().map(|c| c.name.clone()).collect()
     };
     let primary_artist = artists
         .first()
@@ -1298,12 +1492,15 @@ pub fn parse_ytm_next_track_info(data: &Value, video_id: &str) -> Option<MusicTr
         title: normalize_whitespace(&title),
         artist: primary_artist,
         artists,
+        artist_credits,
         album,
+        album_id: linked_album_id,
         release_year: year,
         duration_seconds,
         artwork_url,
         music_video_type: mvt,
         media_class,
+        is_explicit,
     })
 }
 
@@ -1425,20 +1622,32 @@ pub fn extract_music_track_rows(data: &Value) -> Vec<MusicTrackRow> {
                 if let Some(renderer) = map.get("musicResponsiveListItemRenderer") {
                     if let Some(vid) = music_track_id_from_renderer(renderer) {
                         if seen.insert(vid.clone()) {
+                            let parsed = parse_list_item_metadata(renderer);
                             let meta_col = column_text(renderer, 1);
-                            let (artist, album, dur, _year, _item_type) =
-                                parse_meta_segments(&meta_col);
                             let mvt = music_video_type_from_renderer(renderer);
                             let media_class = classify_music_media(&mvt, false, false);
+                            let artist_display = if !parsed.artist_credits.is_empty() {
+                                parsed
+                                    .artist_credits
+                                    .iter()
+                                    .map(|c| c.name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            } else {
+                                parsed.fallback_artist.unwrap_or(meta_col)
+                            };
                             rows.push(MusicTrackRow {
                                 id: vid,
                                 title: column_text(renderer, 0),
-                                artist: if artist.is_empty() { meta_col } else { artist },
-                                album,
+                                artist: artist_display,
+                                artist_credits: parsed.artist_credits,
+                                album: parsed.album,
+                                album_id: parsed.album_id,
                                 artwork_url: pick_largest_thumb(renderer.get("thumbnail")),
-                                duration_seconds: dur,
+                                duration_seconds: parsed.duration_seconds,
                                 video_type: mvt,
                                 media_class,
+                                is_explicit: parsed.is_explicit,
                             });
                         }
                     }
@@ -1578,6 +1787,255 @@ fn page_type_from_run(run: &Value) -> Option<&str> {
         .and_then(|c| c.get("browseEndpointContextMusicConfig"))
         .and_then(|c| c.get("pageType"))
         .and_then(|v| v.as_str())
+}
+
+fn browse_id_from_run(run: &Value) -> Option<String> {
+    run.get("navigationEndpoint")
+        .and_then(|n| n.get("browseEndpoint"))
+        .and_then(|b| b.get("browseId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn looks_like_duration(s: &str) -> bool {
+    let t = s.trim();
+    t.contains(':')
+        && t.split(':')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn ends_with_plays(s: &str) -> bool {
+    s.trim()
+        .strip_suffix("plays")
+        .is_some_and(|head| head.ends_with(char::is_whitespace))
+}
+
+fn has_explicit_badge(badges: Option<&Value>) -> bool {
+    badges
+        .and_then(|b| b.as_array())
+        .is_some_and(|arr| {
+            arr.iter().any(|b| {
+                b.get("musicInlineBadgeRenderer")
+                    .and_then(|r| r.get("icon"))
+                    .and_then(|i| i.get("iconType"))
+                    .and_then(|t| t.as_str())
+                    == Some("MUSIC_EXPLICIT_BADGE")
+            })
+        })
+}
+
+fn is_separator_run(runs: &[Value], idx: usize) -> bool {
+    let has_nav = |j: usize| {
+        runs.get(j)
+            .is_some_and(|r| r.get("navigationEndpoint").is_some_and(|n| !n.is_null()))
+    };
+    if has_nav(idx) {
+        return false;
+    }
+    let text = runs[idx].get("text").and_then(|v| v.as_str()).unwrap_or("");
+    let italian_e = text.trim() == "e"
+        && text.starts_with(char::is_whitespace)
+        && text.ends_with(char::is_whitespace);
+    !text.chars().any(char::is_alphanumeric)
+        || (idx > 0
+            && ((has_nav(idx - 1) && has_nav(idx + 1)) || (italian_e && idx + 1 < runs.len())))
+}
+
+fn has_podcast_show_link(runs: &[Value]) -> bool {
+    runs.iter()
+        .any(|run| page_type_from_run(run) == Some("MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"))
+}
+
+struct ParsedListItemMeta {
+    artist_credits: Vec<ArtistCredit>,
+    fallback_artist: Option<String>,
+    album: Option<String>,
+    album_id: Option<String>,
+    duration_seconds: Option<f64>,
+    release_year: Option<i32>,
+    is_explicit: bool,
+    is_podcast_episode: bool,
+}
+
+/// Extract structured artist credits (linked IDs + unlinked names), album/ID, duration
+/// (including fixed columns), release year, explicit badge, and podcast-episode detection
+/// from a `musicResponsiveListItemRenderer`.
+fn parse_list_item_metadata(item: &Value) -> ParsedListItemMeta {
+    let flex = item
+        .get("flexColumns")
+        .and_then(|v| v.as_array())
+        .map(|v| v.as_slice())
+        .unwrap_or(&[]);
+    let mut artist_credits: Vec<ArtistCredit> = Vec::new();
+    let mut album: Option<String> = None;
+    let mut album_id: Option<String> = None;
+    let mut duration_seconds: Option<f64> = None;
+    let mut is_podcast_episode = false;
+    let mut meta_parts: Vec<String> = Vec::new();
+
+    for (col_idx, fc) in flex.iter().enumerate().skip(1) {
+        let Some(runs) = fc
+            .get("musicResponsiveListItemFlexColumnRenderer")
+            .and_then(|r| r.get("text"))
+            .and_then(|t| t.get("runs"))
+            .and_then(|a| a.as_array())
+        else {
+            continue;
+        };
+        if col_idx == 1 && has_podcast_show_link(runs) {
+            is_podcast_episode = true;
+        }
+        let mut in_artist_zone = col_idx == 1;
+        for (ri, run) in runs.iter().enumerate() {
+            let raw_text = run.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let trimmed = normalize_whitespace(raw_text);
+            if trimmed.is_empty() {
+                continue;
+            }
+            let pt = page_type_from_run(run);
+            let bid = browse_id_from_run(run);
+
+            if col_idx == 1 && in_artist_zone {
+                if trimmed == "•" {
+                    if !artist_credits.is_empty() {
+                        in_artist_zone = false;
+                    }
+                    continue;
+                }
+                if ri == 0 && TYPE_TOKENS.contains(&trimmed.to_ascii_lowercase().as_str()) {
+                    continue;
+                }
+                if is_separator_run(runs, ri) || JOINER_RE.is_match(&trimmed) {
+                    continue;
+                }
+                let is_artist_kind = pt.is_none_or(|k| {
+                    k == "MUSIC_PAGE_TYPE_ARTIST" || k == "MUSIC_PAGE_TYPE_USER_CHANNEL"
+                });
+                if is_artist_kind
+                    && !looks_like_duration(&trimmed)
+                    && !ends_with_plays(&trimmed)
+                    && !VIEWS_RE.is_match(&trimmed)
+                    && !YEAR_ONLY_RE.is_match(&trimmed)
+                {
+                    if let Some(existing) = artist_credits
+                        .iter_mut()
+                        .find(|a| a.name.eq_ignore_ascii_case(&trimmed))
+                    {
+                        if existing.id.is_none() && bid.is_some() {
+                            existing.id = bid;
+                        }
+                    } else {
+                        artist_credits.push(ArtistCredit {
+                            name: trimmed,
+                            id: bid,
+                        });
+                    }
+                    continue;
+                }
+                if pt.is_some() {
+                    // Encountered a linked album/playlist/podcast before a bullet separator.
+                    in_artist_zone = false;
+                }
+            }
+
+            match pt {
+                Some("MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL") => {
+                    if let Some(existing) = artist_credits
+                        .iter_mut()
+                        .find(|a| a.name.eq_ignore_ascii_case(&trimmed) && a.id.is_none())
+                    {
+                        existing.id = bid;
+                    } else if !artist_credits
+                        .iter()
+                        .any(|a| a.name.eq_ignore_ascii_case(&trimmed) && a.id == bid)
+                    {
+                        artist_credits.push(ArtistCredit {
+                            name: trimmed,
+                            id: bid,
+                        });
+                    }
+                }
+                Some("MUSIC_PAGE_TYPE_ALBUM") if album.is_none() => {
+                    album = Some(trimmed);
+                    album_id = bid;
+                }
+                _ if duration_seconds.is_none() && looks_like_duration(&trimmed) => {
+                    duration_seconds = parse_duration_text(&trimmed);
+                }
+                _ => {}
+            }
+        }
+
+        let joined = normalize_whitespace(
+            &runs
+                .iter()
+                .filter_map(|r| r.get("text").and_then(|v| v.as_str()))
+                .collect::<String>(),
+        );
+        if !joined.is_empty() {
+            meta_parts.push(joined);
+        }
+    }
+
+    // Playlist/album rows place track duration in `fixedColumns[0]`.
+    if let Some(fixed_text) = item
+        .get("fixedColumns")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|fc| fc.get("musicResponsiveListItemFixedColumnRenderer"))
+        .and_then(|r| r.get("text"))
+        .and_then(|t| t.get("runs"))
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.first())
+        .and_then(|r| r.get("text"))
+        .and_then(|v| v.as_str())
+    {
+        if looks_like_duration(fixed_text) {
+            if let Some(d) = parse_duration_text(fixed_text) {
+                duration_seconds = Some(d);
+            }
+        }
+    }
+
+    let (seg_artist, seg_album, seg_duration, release_year, _item_type) =
+        parse_meta_segments(&meta_parts.join(" • "));
+    let fallback_artist = (!seg_artist.is_empty()
+        && !looks_like_duration(&seg_artist)
+        && !ends_with_plays(&seg_artist)
+        && !VIEWS_RE.is_match(&seg_artist)
+        && !TYPE_TOKENS.contains(&seg_artist.to_ascii_lowercase().as_str()))
+    .then_some(seg_artist);
+
+    if artist_credits.is_empty() && !is_podcast_episode {
+        if let Some(ref fa) = fallback_artist {
+            // Avoid treating an unlinked album name as an artist if it equals parsed album.
+            if album.as_deref() != Some(fa.as_str()) {
+                artist_credits.push(ArtistCredit {
+                    name: fa.clone(),
+                    id: None,
+                });
+            }
+        }
+    }
+    if album.is_none() {
+        album = seg_album.filter(|a| !ends_with_plays(a) && !VIEWS_RE.is_match(a));
+    }
+    if duration_seconds.is_none() {
+        duration_seconds = seg_duration;
+    }
+
+    ParsedListItemMeta {
+        artist_credits,
+        fallback_artist,
+        album,
+        album_id,
+        duration_seconds,
+        release_year,
+        is_explicit: has_explicit_badge(item.get("badges")),
+        is_podcast_episode,
+    }
 }
 
 fn shelf_continuation_token(shelf: &Value) -> Option<String> {
@@ -1958,123 +2416,26 @@ fn parse_responsive_item_with_context(
     let (rvid, _) = extract_watch_info(title_runs);
     let video_id = vid.or(rvid).filter(|id| is_valid_video_id(id))?;
     let mvt = music_video_type_from_renderer(item);
-
-    // Structured artist / album / duration parsing from flex + fixed columns.
-    let mut parsed_artists: Vec<String> = Vec::new();
-    let mut parsed_album: Option<String> = None;
-    let mut parsed_duration: Option<f64> = None;
-    let mut meta_parts = Vec::new();
-
-    for (col_idx, fc) in flex.iter().enumerate().skip(1) {
-        if let Some(runs) = fc
-            .get("musicResponsiveListItemFlexColumnRenderer")
-            .and_then(|r| r.get("text"))
-            .and_then(|t| t.get("runs"))
-            .and_then(|a| a.as_array())
-        {
-            let mut in_artist_zone = col_idx == 1;
-            for (ri, run) in runs.iter().enumerate() {
-                let raw_text = run.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                let trimmed = normalize_whitespace(raw_text);
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let pt = page_type_from_run(run);
-                if in_artist_zone {
-                    if trimmed == "•" {
-                        in_artist_zone = false;
-                        continue;
-                    }
-                    if ri == 0 && TYPE_TOKENS.contains(&trimmed.to_ascii_lowercase().as_str()) {
-                        continue;
-                    }
-                    if JOINER_RE.is_match(&trimmed) {
-                        continue;
-                    }
-                    if pt.is_none_or(|k| {
-                        k == "MUSIC_PAGE_TYPE_ARTIST" || k == "MUSIC_PAGE_TYPE_USER_CHANNEL"
-                    }) && !VIEWS_RE.is_match(&trimmed)
-                        && !(trimmed.contains(':') && parse_duration_text(&trimmed).is_some())
-                        && !YEAR_ONLY_RE.is_match(&trimmed)
-                    {
-                        if !parsed_artists
-                            .iter()
-                            .any(|existing| existing.eq_ignore_ascii_case(&trimmed))
-                        {
-                            parsed_artists.push(trimmed.clone());
-                        }
-                        continue;
-                    }
-                }
-                match pt {
-                    Some("MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL") => {
-                        if !parsed_artists
-                            .iter()
-                            .any(|existing| existing.eq_ignore_ascii_case(&trimmed))
-                        {
-                            parsed_artists.push(trimmed);
-                        }
-                    }
-                    Some("MUSIC_PAGE_TYPE_ALBUM") if parsed_album.is_none() => {
-                        parsed_album = Some(trimmed);
-                    }
-                    _ if parsed_duration.is_none() && trimmed.contains(':') => {
-                        if let Some(d) = parse_duration_text(&trimmed) {
-                            parsed_duration = Some(d);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
-            let txt = normalize_whitespace(
-                &runs
-                    .iter()
-                    .filter_map(|r| r.get("text").and_then(|v| v.as_str()))
-                    .collect::<String>(),
-            );
-            if !txt.is_empty() {
-                meta_parts.push(txt);
-            }
-        }
-    }
-    if let Some(fixed) = item.get("fixedColumns").and_then(|v| v.as_array()) {
-        for fc in fixed {
-            if let Some(runs) = fc
-                .get("musicResponsiveListItemFixedColumnRenderer")
-                .and_then(|r| r.get("text"))
-                .and_then(|t| t.get("runs"))
-                .and_then(|a| a.as_array())
-            {
-                let txt = normalize_whitespace(
-                    &runs
-                        .iter()
-                        .filter_map(|r| r.get("text").and_then(|v| v.as_str()))
-                        .collect::<String>(),
-                );
-                if parsed_duration.is_none() && txt.contains(':') {
-                    parsed_duration = parse_duration_text(&txt);
-                }
-                if !txt.is_empty() {
-                    meta_parts.push(txt);
-                }
-            }
-        }
+    let parsed = parse_list_item_metadata(item);
+    // Do not treat podcast episodes as songs in Songs-filter discovery.
+    if in_songs_filter && parsed.is_podcast_episode {
+        return None;
     }
 
-    let (seg_artist, seg_album, seg_duration, year, _item_type) =
-        parse_meta_segments(&meta_parts.join(" • "));
-    if parsed_artists.is_empty() && !seg_artist.is_empty() {
-        parsed_artists.push(seg_artist.clone());
-    }
+    let artist_credits = parsed.artist_credits;
+    let parsed_artists: Vec<String> = artist_credits.iter().map(|c| c.name.clone()).collect();
     let artist_display = if !parsed_artists.is_empty() {
         parsed_artists.join(", ")
     } else {
-        seg_artist
+        parsed.fallback_artist.unwrap_or_default()
     };
-    let album = parsed_album.or(seg_album);
-    let duration = parsed_duration.or(seg_duration);
-    let has_required_song_meta = !title.is_empty() && !parsed_artists.is_empty();
+    let album = parsed.album;
+    let album_id = parsed.album_id;
+    let duration = parsed.duration_seconds;
+    let year = parsed.release_year;
+    let is_explicit = parsed.is_explicit;
+    let has_required_song_meta =
+        !title.is_empty() && !artist_credits.is_empty() && !parsed.is_podcast_episode;
     let media_class = classify_music_media(&mvt, in_songs_filter, has_required_song_meta);
     let (uploader, is_fallback, provider) = metadata_for_media_class(media_class, &artist_display);
 
@@ -2085,9 +2446,11 @@ fn parse_responsive_item_with_context(
             title,
             artist: (!artist_display.is_empty()).then_some(artist_display),
             artists: parsed_artists,
+            artist_credits,
             uploader: uploader.clone(),
             channel: uploader,
             album,
+            album_id,
             duration_seconds: duration,
             release_year: year,
             provider: provider.to_string(),
@@ -2096,6 +2459,7 @@ fn parse_responsive_item_with_context(
             media_class,
             source_provenance: provenance.to_string(),
             is_fallback_source: is_fallback,
+            is_explicit,
             ..Default::default()
         },
     ))

@@ -170,11 +170,17 @@ export interface ParsedInput {
   warnings: string[];
 }
 
+export interface ArtistCredit {
+  name: string;
+  id?: string | null;
+}
+
 export interface TrackMetadata {
   track_key: string;
   title: string;
   primary_artist: string;
   artists: string[];
+  artist_credits?: ArtistCredit[];
   album: string | null;
   album_artist: string | null;
   duration_seconds: number | null;
@@ -315,6 +321,9 @@ export interface MatchCandidate {
   media_class?: MusicMediaClass;
   source_provenance?: string;
   artists?: string[];
+  artist_credits?: ArtistCredit[];
+  album_id?: string | null;
+  is_explicit?: boolean;
   search_rank?: number | null;
   matching_basis?: string | null;
   is_fallback_source?: boolean;

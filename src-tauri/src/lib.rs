@@ -33,6 +33,7 @@ pub mod universal_service;
 pub mod updater;
 pub mod url_parser;
 pub mod ytdlp;
+pub mod ytm_aeri_resolver;
 pub mod ytm_scraper;
 
 use crate::artwork::ArtworkManager;

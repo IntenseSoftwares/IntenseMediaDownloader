@@ -18,9 +18,10 @@ Tauri 2 Core & AppState (src-tauri/src/lib.rs)
    ├── clipboard.rs       Native OS clipboard read/write (Win32 CF_UNICODETEXT) with backend-enforced consent gate
    ├── url_parser.rs      Spotify / YouTube / Music / Channel / Tab classification & host rewriting
    ├── spotify.rs         Zero-credential oEmbed + embed JSON + OG + local JSON/CSV/M3U recovery
-   ├── ytm_scraper.rs     Public InnerTube WEB_REMIX (Songs/ATV search, next track info, browse playlist) + HTML fallback
+   ├── ytm_scraper.rs     Public InnerTube WEB_REMIX (dynamic context/GL, English Songs search, next, browse) + Android VR album_queue + HTML fallback
+   ├── ytm_aeri_resolver.rs Independent Aeri-style song discovery (first-5 Songs same_song selection, query builder, Android VR album song swap safeguards)
    ├── enrichers.rs       Rate-limited MusicBrainz WS/2 (1 req/s), Cover Art Archive, iTunes Search API
-   ├── matcher.rs         Multi-signal scoring prioritizing official MUSIC_VIDEO_TYPE_ATV Art Tracks
+   ├── matcher.rs         Multi-signal scoring for Spotify/generic discovery & supplemental display scores
    ├── ytdlp.rs           MediaExtractor trait + standalone yt-dlp.exe engine (OS argv, kill_on_drop)
    ├── ffmpeg.rs          FFmpeg/FFprobe stream probe, 6-format conversion, honest quality report, first-frame decode
    ├── artwork.rs         Strict Audio-mode artwork eligibility, square 1:1 validation, atomic disk cache (no thumbnail .sha256 sidecars)
@@ -83,7 +84,7 @@ A job waiting for user review or authorization is never stored as an ordinary `p
 ## Key Design Guarantees
 
 - **Zero Python runtime:** Standalone `yt-dlp.exe`, `deno.exe`, `ffmpeg.exe`, and `ffprobe.exe` run via OS argument arrays (`CREATE_NO_WINDOW`, `kill_on_drop(true)`).
-- **Official YouTube Music catalogue first:** Audio mode inspects `musicVideoType` via InnerTube `next` and upgrades OMV/UGC entries to `MUSIC_VIDEO_TYPE_ATV` Art Tracks via Songs search. Ordinary videos are never silently substituted as default.
+- **Official YouTube Music catalogue first (v4.3.2):** Audio mode inspects `musicVideoType` via InnerTube `next`, preserves original titles for non-ATV videos (avoiding Content-ID title overrides), applies the safeguarded Android VR `album_queue` song swap for aligned `OLAK*` album playlists, and resolves OMV/UGC/unknown YouTube entries via `ytm_aeri_resolver.rs` (`search_songs_in_english` → first five results → `same_song` selection). Ordinary videos are never silently substituted unless fallback is explicitly enabled.
 - **Non-destructive cleanup:** Removing queue, history, or failure entries only deletes SQLite records — never media files on disk.
 - **Unified Activity Projection (v4.1.0):** `activity.rs` maps every `TrackJob`, `SocialDownloadJob`, `UniversalJob`, and `DirectDownloadJob` into a single normalized `ActivityJob` model with namespaced composite IDs (`music_video:*`, `social:*`, `universal:*`, `direct:*`, `m3u8:*`, `conversion:*`). Actions (pause, resume, cancel, retry, remove, delete file) delegate directly to the owning specialized engine.
 - **Universal Bulk Import (v4.1.0):** `bulk_import.rs` extracts all valid HTTP/HTTPS URLs and Spotify URIs locally without executing scripts, classifying routes into `music_video`, `social`, `m3u8`, `universal`, and `universal_inspect`.

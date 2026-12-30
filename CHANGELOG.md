@@ -4,6 +4,35 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [4.3.2] — Aeri-Style YouTube Music Song Discovery
+
+### Added
+- **Dedicated Independent Aeri-Equivalent Resolver (`src-tauri/src/ytm_aeri_resolver.rs`):**
+  - Implements an independent clean-room Rust song-discovery and matching workflow matching Aeri's `searched_song()` → `search_songs_in_english()` → first-five-results → `same_song()` algorithm (zero GPL-3.0-only code copied).
+  - Strips video-specific markers (`(Official Video)`, `[4K]`, `| Lyric Video`, trailing `Official Audio`, etc.) and IMD's anchored trailing collection-position annotations (`INDEX : 12/14`, `TRACK 12 OF 14`, trailing `#12`) while preserving meaningful recording qualifiers (`[Piano]`, `(Acoustic)`, `(Remix)`, `(Live)`, `(2022 Remaster)`, etc.) and removing repeated leading artist prefixes only when they match an identified credited artist.
+  - Builds queries in Aeri order: cleaned song title followed by the first credited artist (e.g. `Feedback [Piano] OVERWERK`).
+  - Evaluates the first five Songs-filter results in YouTube Music's original order and selects the first candidate passing all `same_song` predicates without letting weighted scoring thresholds reject or reorder a valid match.
+  - Matches exact Aeri recording-variant tokens across the full title, bracketed qualifier agreement (`[Piano]` ≡ `(piano)` while rejecting unmatched non-harmless qualifiers), artist identity (preferring linked YouTube Music artist page IDs, supporting compound credit separators, requiring every source artist to be credited, and blocking featured-only primary-artist collisions), and asymmetric duration tolerance (`s + max(30, v / 5) >= v && s <= v * 2`).
+  - Adds concise structured diagnostics per query (normalized title, artist credits, query, language, parsed count, first five candidates, predicate outcome, selected rank, or exact failure reason) without dumping API payloads or session data.
+- **Android VR Album Song-List Substitution (`src-tauri/src/ytm_scraper.rs`, `src-tauri/src/ytm_aeri_resolver.rs`, `src-tauri/src/pipeline.rs`):**
+  - Added anonymous `ANDROID_VR` (`1.73.21`) `next` queue fetching (`fetch_android_vr_album_queue`) for official `OLAK*` album playlists containing explicit music video rows.
+  - Enforces strict all-or-nothing safeguards: requires queue title starting with `Album`, valid parsing of every item, exact track-count alignment, matching titles (ignoring trailing guest tags), never overwrites valid songs, and records `original_video_id` provenance without inventing ATV labels prior to `next` verification.
+- **Sanitized Real API Fixtures & End-to-End Regression Suite (`src-tauri/tests/ytm_aeri_resolver_tests.rs`, `src-tauri/tests/fixtures/`):**
+  - Added sanitized live-captured `overwerk_songs_search.json` and `overwerk_next_atv.json` fixtures (zero cookies, credentials, or tracking tokens).
+  - Covers the complete `OVERWERK - OVERWERK - Feedback [Piano] - INDEX : 12/14` → `bn3AfvjX8Cg` (`Feedback (piano)`, `OfficialArtTrack`, `Ready` in SQLite) pipeline, first-five ordering guarantees, positive/negative matching cases, linked artist ID parsing, podcast-row filtering, Android VR album queue safeguards, and a live network test.
+
+### Changed
+- **Upgraded InnerTube `WEB_REMIX` Client & List Parser (`src-tauri/src/ytm_scraper.rs`, `src-tauri/src/models.rs`, `src/lib/types.ts`):**
+  - Added backward-compatible `ArtistCredit` (`name` + optional linked YouTube Music `browseId`) to `TrackMetadata` and `MatchCandidate`, plus `album_id` and `is_explicit` on `MatchCandidate`.
+  - Preserved homepage `INNERTUBE_CONTEXT_GL` during anonymous English requests (`search_songs_in_english`, `hl: "en"`), aligned retry timing (`500`/`1500`/`3000` ms + jitter, refreshing context on HTTP 400 or final retry), and upgraded list-item parsing to capture linked artist/album IDs, explicit badges, fixed-column durations, localized separators, and podcast-episode exclusion.
+- **Pipeline Routing (`src-tauri/src/pipeline.rs`):**
+  - Replaced the weighted `CandidateMatcher` gate on YouTube-to-YouTube-Music Audio mode upgrades with `resolve_song_with_aeri()` + `apply_resolved_song_to_job()` (keeping `CandidateMatcher` for Spotify, generic search, and supplemental display scores).
+- **Version bumped to `4.3.2`:** Synchronized via `scripts/release/cli.mjs` across repository metadata, `CITATION.cff`, `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, and Wiki docs.
+
+### Fixed
+- **Content-ID Title Overwriting on Non-ATV Videos (`src-tauri/src/pipeline.rs`):** Single-video preview, playlist resolution, and bulk-import short-circuiting now prefer YouTube Music `next`/row titles only when the item is already a verified Art Track (`MUSIC_VIDEO_TYPE_ATV`), preserving the true source video title (e.g., `OVERWERK - Feedback [Piano] - INDEX : 12/14` instead of mislabeled Content-ID metadata) before Aeri song discovery.
+- **False Rejection of Valid Catalogue Matches:** Matches accepted by Aeri's `same_song` predicate within the first five Songs-filter results are selected immediately and marked `Ready`, eliminating interference from unrelated weighted-scoring thresholds.
+
 ## [4.3.1] — Fix False Rejection of YouTube Music Catalogue Matches
 
 ### Fixed
