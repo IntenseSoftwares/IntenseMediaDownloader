@@ -12,7 +12,12 @@ use intense_media_downloader_lib::social::combine::{
     package_files_to_zip,
 };
 use intense_media_downloader_lib::social::html_parser::{
-    classify_response_error, parse_instagram_embed_html, parse_public_social_html, EmbedParseResult,
+    classify_response_error, detect_genuine_challenge, parse_instagram_embed_html,
+    parse_public_social_html, parse_public_social_html_typed, EmbedParseResult,
+};
+use intense_media_downloader_lib::social::providers::{
+    classify_gallerydl_error, classify_ytdlp_error, parse_retry_after_secs,
+    parse_ytdlp_social_json, SocialHostLimiter,
 };
 use intense_media_downloader_lib::social::service::{render_social_folder, SocialService};
 use intense_media_downloader_lib::social::url::{
@@ -505,4 +510,221 @@ async fn live_instagram_and_threads_resolution_and_download() {
     assert!(pt.media_downloadable, "expected Threads DHV7vTivqWD video to resolve");
     assert_eq!(pt.resolution_state, SocialResolutionState::DownloadReady);
     assert_eq!(pt.assets[0].media_type, "video");
+
+    // 5. Screenshot regression URL: https://www.instagram.com/reels/DhT4mBCRdhe/
+    //    Must NOT be falsely classified as ChallengeOrAntiBot (CAPTCHA).
+    //    If audience-restricted anonymously, must honestly report LoginRequired / PreviewOnly
+    //    (never DownloadReady without real media).
+    let ss = social
+        .resolve_text("https://www.instagram.com/reels/DhT4mBCRdhe/", &cfg, true, false)
+        .await;
+    let ps = &ss.previews[0];
+    println!(
+        "SCREENSHOT DhT4mBCRdhe: state={:?}, status={:?}, method={}, err_kind={:?}, author={:?}, user={:?}, caption={:?}, thumb={}, downloadable={}, msg={:?}",
+        ps.resolution_state,
+        ps.status,
+        ps.resolution_method,
+        ps.error_kind,
+        ps.author_name,
+        ps.username,
+        ps.caption,
+        ps.thumbnail_url.is_some(),
+        ps.media_downloadable,
+        ps.error_message
+    );
+    assert_ne!(
+        ps.error_kind,
+        SocialErrorKind::ChallengeOrAntiBot,
+        "DhT4mBCRdhe must not trigger false-positive CAPTCHA classification"
+    );
+    if !ps.media_downloadable {
+        assert_ne!(ps.resolution_state, SocialResolutionState::DownloadReady);
+    }
+}
+
+#[test]
+fn screenshot_url_casing_and_all_instagram_state_fixtures() {
+    // Exact screenshot URL preserves casing `DhT4mBCRdhe`
+    let det = parse_social_url("https://www.instagram.com/reels/DhT4mBCRdhe/").unwrap();
+    assert_eq!(det.platform, SocialPlatform::Instagram);
+    assert_eq!(det.content_type, SocialContentType::Reel);
+    assert_eq!(det.post_id, "DhT4mBCRdhe");
+    assert_eq!(det.normalized_url, "https://www.instagram.com/reel/DhT4mBCRdhe/");
+
+    // Sanitized fixture matching DhT4mBCRdhe's real HTTP 200 HTML shape (benign JS refs to captcha/recaptcha/checkpoint)
+    let benign_html = r##"<!doctype html><html><head>
+        <title>Instagram</title>
+        <meta property="og:title" content='Madison on Instagram: "#singing"' />
+        <meta property="og:type" content="article" />
+        <meta property="og:description" content='104K likes, 2,189 comments - evehaven4ever on December 23, 2026: "#singing".' />
+        <meta property="og:url" content="https://www.instagram.com/evehaven4ever/reel/DhT4mBCRdhe/" />
+        <meta property="og:image" content="https://cdn.example.com/poster.jpg" />
+        <script>{"allowlist":["arkose_captcha","google_recaptcha","whatsapp_arkose_captcha"],"routes":["\/checkpoint\/block\/"]}</script>
+        <style>:root{--challenge-width:460px;}</style>
+    </head><body></body></html>"##;
+    assert!(!detect_genuine_challenge(200, "https://www.instagram.com/p/DhT4mBCRdhe/", benign_html));
+    let kind = classify_response_error(200, "https://www.instagram.com/p/DhT4mBCRdhe/", benign_html, SocialPlatform::Instagram);
+    assert_ne!(kind, SocialErrorKind::ChallengeOrAntiBot);
+    assert!(!kind.requires_auth());
+
+    let parsed = parse_public_social_html_typed(
+        benign_html,
+        SocialPlatform::Instagram,
+        "DhT4mBCRdhe",
+        "https://www.instagram.com/p/DhT4mBCRdhe/",
+        Some(SocialContentType::Reel),
+    );
+    assert_eq!(parsed.author_name.as_deref(), Some("Madison"));
+    assert_eq!(parsed.username.as_deref(), Some("evehaven4ever"));
+    assert_eq!(parsed.caption.as_deref(), Some("#singing"));
+    assert!(parsed.assets.is_empty(), "Reel poster og:image must never become downloadable asset");
+    assert!(parsed.saw_video_without_stream);
+
+    // Public single-video post
+    let single_vid = r#"<html><head><meta property="og:type" content="video.other"/><meta property="og:video" content="https://cdn.example.com/single.mp4"/></head></html>"#;
+    let pv = parse_public_social_html(single_vid, SocialPlatform::Instagram, "VID1", "https://www.instagram.com/p/VID1/");
+    assert_eq!(pv.assets.len(), 1);
+    assert_eq!(pv.assets[0].media_type, "video");
+
+    // Public single-image post
+    let single_img = r#"<html><head><meta property="og:title" content="Alice (@alice) on Instagram"/><meta property="og:image" content="https://cdn.example.com/photo.jpg"/></head></html>"#;
+    let pi = parse_public_social_html(single_img, SocialPlatform::Instagram, "IMG1", "https://www.instagram.com/p/IMG1/");
+    assert_eq!(pi.assets.len(), 1);
+    assert_eq!(pi.assets[0].media_type, "image");
+
+    // Multi-image carousel via yt-dlp JSON
+    let multi_img_yt = serde_json::json!({
+        "_type": "playlist",
+        "id": "CAR_IMG",
+        "playlist_count": 3,
+        "uploader": "car_user",
+        "entries": [
+            { "id": "i1", "playlist_index": 1, "thumbnails": [{ "url": "https://cdn.example.com/1.jpg" }] },
+            { "id": "i2", "playlist_index": 2, "thumbnails": [{ "url": "https://cdn.example.com/2.jpg" }] },
+            { "id": "i3", "playlist_index": 3, "thumbnails": [{ "url": "https://cdn.example.com/3.webp" }] }
+        ]
+    });
+    let yt_car = parse_ytdlp_social_json(&multi_img_yt, "CAR_IMG");
+    assert_eq!(yt_car.assets.len(), 3);
+    assert_eq!(yt_car.reported_media_count, Some(3));
+    assert!(yt_car.assets.iter().all(|a| a.media_type == "image"));
+
+    // Deleted, private, login wall, CAPTCHA, HTTP 429, expired session
+    assert_eq!(classify_response_error(404, "https://www.instagram.com/p/DEL/", "", SocialPlatform::Instagram), SocialErrorKind::DeletedOrNotFound);
+    assert_eq!(classify_response_error(200, "https://www.instagram.com/p/PRV/", "This account is private", SocialPlatform::Instagram), SocialErrorKind::PrivateContent);
+    assert_eq!(classify_response_error(200, "https://www.instagram.com/accounts/login/?next=/p/LOG/", "Login • Instagram", SocialPlatform::Instagram), SocialErrorKind::LoginRequired);
+    assert_eq!(classify_response_error(200, "https://www.instagram.com/challenge/", "Verify you are human", SocialPlatform::Instagram), SocialErrorKind::ChallengeOrAntiBot);
+    assert!(!SocialErrorKind::ChallengeOrAntiBot.requires_auth());
+    assert!(SocialErrorKind::ChallengeOrAntiBot.is_challenge());
+    assert_eq!(classify_response_error(429, "https://www.instagram.com/p/LIM/", "", SocialPlatform::Instagram), SocialErrorKind::RateLimited);
+    assert_eq!(parse_retry_after_secs("30"), Some(30));
+
+    let (aud_kind, _) = classify_ytdlp_error(
+        "ERROR: [Instagram] DhT4mBCRdhe: This content isn't available to everyone: It can't be seen by certain audiences.",
+        SocialPlatform::Instagram,
+    );
+    assert_eq!(aud_kind, SocialErrorKind::AuthorizedFollowerRequired);
+    let (exp_kind, _) = classify_ytdlp_error(
+        "ERROR: [Instagram] X: login required. Use --cookies-from-browser or --cookies.",
+        SocialPlatform::Instagram,
+    );
+    assert_eq!(exp_kind, SocialErrorKind::LoginRequired);
+    let (gdl_auth, _) = classify_gallerydl_error("", 16, SocialPlatform::Instagram);
+    assert_eq!(gdl_auth, SocialErrorKind::LoginRequired);
+
+    // Threads & Facebook regression fixtures stay intact
+    let fb_html = r#"<html><head><meta property="og:title" content="FB Page | Facebook"/><meta property="og:video" content="https://cdn.example.com/fb.mp4"/></head></html>"#;
+    let fb = parse_public_social_html(fb_html, SocialPlatform::Facebook, "999", "https://www.facebook.com/reel/999");
+    assert_eq!(fb.assets.len(), 1);
+    assert_eq!(fb.assets[0].media_type, "video");
+    let th_html = r#"<html><body><script data-sjs>{"data":{"code":"TH1","user":{"username":"th_user"},"video_versions":[{"type":101,"url":"https://cdn.example.com/th.mp4"}]}}</script></body></html>"#;
+    let th = parse_public_social_html(th_html, SocialPlatform::Threads, "TH1", "https://www.threads.com/@th_user/post/TH1");
+    assert_eq!(th.assets.len(), 1);
+    assert_eq!(th.assets[0].media_url.as_deref(), Some("https://cdn.example.com/th.mp4"));
+}
+
+#[tokio::test]
+async fn authorized_session_retry_enforces_explicit_opt_in_and_limiter_cooldown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(Some(tmp.path().join("auth.db"))).unwrap();
+    let deps = DependencyManager::new(db.clone());
+    let cookies = CookieManager::new(db.clone(), Some(tmp.path().join("cookies")));
+    let logs = ActivityBus::new();
+    let pipeline = PipelineService::new(db.clone(), deps.clone(), cookies.clone(), logs.clone());
+    let social = SocialService::new(db.clone(), deps, cookies.clone(), logs, pipeline.scheduler.clone());
+
+    let mut cfg = AppSettings::default();
+    cfg.social_auth_enabled = false;
+    // Must refuse when optional authenticated fallback is disabled!
+    let err = social
+        .resolve_url_with_authorized_session("https://www.instagram.com/reel/DhT4mBCRdhe/", &cfg)
+        .await
+        .unwrap_err();
+    assert!(err.contains("disabled"), "expected disabled auth error, got: {err}");
+
+    // Must refuse when enabled without a social cookie profile!
+    cfg.social_auth_enabled = true;
+    let err2 = social
+        .resolve_url_with_authorized_session("https://www.instagram.com/reel/DhT4mBCRdhe/", &cfg)
+        .await
+        .unwrap_err();
+    assert!(err2.contains("cookie profile"), "expected missing cookie profile error, got: {err2}");
+
+    // Verify per-host cooldown isolates unrelated providers (Threads/Facebook unaffected by Instagram 429)
+    let limiter = SocialHostLimiter::new();
+    limiter.set_cooldown("www.instagram.com", Duration::from_secs(10)).await;
+    assert!(limiter.remaining_cooldown("www.instagram.com").await.is_some());
+    assert!(limiter.remaining_cooldown("www.threads.com").await.is_none());
+    assert!(limiter.remaining_cooldown("www.facebook.com").await.is_none());
+
+    // Verify real loopback HTTP 429 honours Retry-After and stops at exactly 1 request (no retry storm)
+    // and genuine challenge page stops at 1 request without triggering auth retry.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let hits_429 = Arc::new(AtomicUsize::new(0));
+    let hits_429_bg = hits_429.clone();
+    let l429 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let a429 = l429.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in l429.incoming().take(3).flatten() {
+            hits_429_bg.fetch_add(1, Ordering::SeqCst);
+            let mut s = stream;
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            let body = b"rate limited";
+            let hdr = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 20\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(hdr.as_bytes());
+            let _ = s.write_all(body);
+        }
+    });
+    let mut local_cfg = AppSettings::default();
+    local_cfg.universal_allow_local_network = true;
+    local_cfg.social_max_retries = 3;
+    let r_lim = social
+        .providers
+        .fetch_html_for_test(&format!("http://{a429}/p/1"), &local_cfg)
+        .await;
+    assert_eq!(r_lim.unwrap_err().0, SocialErrorKind::RateLimited);
+    assert_eq!(hits_429.load(Ordering::SeqCst), 1, "HTTP 429 must stop immediately without retrying");
+    let r_lim2 = social
+        .providers
+        .fetch_html_for_test(&format!("http://{a429}/p/2"), &local_cfg)
+        .await;
+    assert_eq!(r_lim2.unwrap_err().0, SocialErrorKind::RateLimited);
+    assert_eq!(hits_429.load(Ordering::SeqCst), 1, "Cooldown must prevent second request to rate-limited host");
+
+    // Confirm authorized cookie import strips Spotify, encrypts at rest, and never logs secret values
+    let raw_ck = tmp.path().join("ig.cookies.txt");
+    std::fs::write(
+        &raw_ck,
+        "# Netscape\n.instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\tsuper_secret_ig_token\n.spotify.com\tTRUE\t/\tTRUE\t2147483647\tsp_dc\tnever_keep\n",
+    )
+    .unwrap();
+    let prof = cookies.import_netscape_file(&raw_ck, "IG Session").unwrap();
+    assert!(cookies.profile_has_social_cookies(Some(&prof.profile_id)));
+    assert!(!prof.domains.iter().any(|d| d.contains("spotify")));
+    assert!(!prof.notes.contains("super_secret_ig_token"));
 }

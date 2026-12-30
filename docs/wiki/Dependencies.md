@@ -6,7 +6,7 @@ Intense Media Downloader manages four **core external media tools** automaticall
 
 | Tool | Purpose | Update Channels / Notes |
 | :--- | :--- | :--- |
-| **yt-dlp** | Audio/video metadata & stream extraction, YouTube & social fallbacks | `Stable` or `Nightly` channel from official GitHub releases. |
+| **yt-dlp** | Audio/video metadata & stream extraction, YouTube & social fallbacks (Instagram carousels run isolated without `--no-playlist`; `--no-playlist` preserved for other providers) | `Stable` or `Nightly` channel from official GitHub releases. |
 | **Deno** | JavaScript runtime used by `yt-dlp` for modern extractor challenges | Explicitly excludes `denort` when picking release archives. |
 | **FFmpeg** | Stream merging, audio/video conversion, HLS `.m3u8` downloads, first-frame decode (Video mode only) | Discovers managed, custom, `PATH`, or WinGet builds; optional verified fallback URL. |
 | **FFprobe** | Stream probing, duration/bitrate/codec verification, honest upscaling warnings | Bundled alongside FFmpeg builds. |
@@ -28,7 +28,7 @@ Configure custom paths in **Settings → Advanced & Logs** or install via WinGet
 | **Pandoc** (`pandoc.exe`) | `MD`, `HTML`, `EPUB`, `LaTeX`, `DOCX`, `ODT`, `RTF`, `TXT` | GPL-2.0+ | https://pandoc.org/ |
 | **LibreOffice** (`soffice.exe` / `soffice.com`) | Office documents & high-fidelity PDF export (inspected silently via `bootstrap.ini` / `version.ini` on Windows) | MPL-2.0 | https://www.libreoffice.org/ |
 | **7-Zip** (`7z.exe`) | `7Z` creation, `7Z`/`RAR` extraction, optional password protection | LGPL-2.1+ (unRAR restriction) | https://www.7-zip.org/ |
-| **gallery-dl** (`gallery-dl.exe`) | Optional CLI fallback for public Instagram/Facebook carousel metadata inspection | GPL-2.0-only | https://github.com/mikf/gallery-dl |
+| **gallery-dl** (`gallery-dl.exe`) | Optional CLI fallback for public/user-authorized Instagram & Facebook carousel extraction (JSONL parsing, version detection, exit-code & redacted stderr reporting) | GPL-2.0-only | https://github.com/mikf/gallery-dl |
 
 ## Troubleshooting Tool Updates
 

@@ -1509,6 +1509,18 @@ async fn social_resolve_text(
 }
 
 #[tauri::command]
+async fn social_retry_with_authorized_session(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<crate::social::SocialPostPreview, String> {
+    let cfg = state.settings.get();
+    state
+        .social
+        .resolve_url_with_authorized_session(&url, &cfg)
+        .await
+}
+
+#[tauri::command]
 async fn social_enqueue_batch(
     state: State<'_, AppState>,
     request: crate::social::SocialBatchRequest,
@@ -2662,6 +2674,7 @@ pub fn run() {
             universal_clear_history,
             social_detect_urls,
             social_resolve_text,
+            social_retry_with_authorized_session,
             social_enqueue_batch,
             social_list_jobs,
             social_list_batches,

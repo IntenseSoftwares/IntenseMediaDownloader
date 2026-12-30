@@ -22,6 +22,14 @@ Intense Media Downloader uses native Windows clipboard commands rather than WebV
 - Wait before retrying if you hit HTTP 429, or lower concurrency in **Settings → Downloads**.
 - Optional non-Spotify Netscape cookies can be imported in **Settings → YouTube & Cookies** for compatible providers. Raw cookie values are never logged or displayed.
 
+## Social Media: Instagram Verification, Login Walls & Rate Limits
+
+- **False CAPTCHA warnings eliminated (v4.4.1):** Ordinary Instagram pages referencing `captcha` or `recaptcha` in JavaScript bundles, allowlists, route maps, or CSS variables are no longer misclassified as anti-bot challenges.
+- **Genuine CAPTCHA / checkpoint (`Awaiting browser verification`):** Anonymous extraction stops immediately without looping or bypassing. Click **Open in Browser**, complete verification personally, export your cookies, import them via **Settings → Social Media → Import Session File**, enable **optional authenticated fallback**, click **Save Settings**, and click **Retry with Authorized Session**. Note that not every challenged post is guaranteed to succeed even with cookies if Instagram continues restricting access.
+- **Audience-restricted / login-gated (`Awaiting authorization`):** Shown when Instagram reports private, login-required, or audience-restricted content (e.g. *"This content isn't available to everyone"*). Cover thumbnails are clearly labeled **Preview only** with no Download button.
+- **HTTP 429 (`Rate limited`):** Handled separately from login requirements. Honours `Retry-After` with a per-host cooldown and stops immediately; Threads and Facebook keep working independently.
+- **Carousel completeness:** For Instagram posts and Reels, `yt-dlp` runs isolated without `--no-playlist` so multi-item carousels enumerate completely, while `--playlist-items <index>` selects individual items during download. Optional user-installed `gallery-dl` (never bundled) parses JSONL output, reports exit codes/redacted stderr, and passes cookies only when explicitly enabled.
+
 ## Missing or Outdated Tools / App Updater
 
 - External tool updates (`yt-dlp`, `Deno`, `FFmpeg`, `FFprobe`) are separate from the application updater in **Settings → Updates & Dependencies**.

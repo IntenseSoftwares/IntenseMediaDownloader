@@ -21,7 +21,9 @@ use crate::social::combine::{
     combine_images_to_animated_gif, combine_images_to_contact_sheet, combine_images_to_pdf,
     combine_videos_ffmpeg, package_files_to_zip,
 };
-use crate::social::providers::{platform_origin, platform_referer, SocialProviderContext};
+use crate::social::providers::{
+    platform_origin, platform_referer, push_ytdlp_isolation_args, SocialProviderContext,
+};
 use crate::social::url::{extract_social_urls_from_text, parse_social_url};
 use crate::social::{
     SocialBatchRecord, SocialBatchRequest, SocialDownloadJob, SocialEnqueueResult, SocialErrorKind,
@@ -207,6 +209,23 @@ impl SocialService {
             previews,
             unsupported_urls,
         }
+    }
+
+    /// Explicit user-requested retry for a single post using the configured authorized session profile.
+    /// Never invoked automatically on challenges; never modifies auth settings.
+    pub async fn resolve_url_with_authorized_session(
+        &self,
+        url: &str,
+        settings: &AppSettings,
+    ) -> Result<SocialPostPreview, String> {
+        let det = parse_social_url(url)
+            .ok_or_else(|| "Not a supported Instagram, Threads, or Facebook URL.".to_string())?;
+        let preview = self
+            .providers
+            .resolve_detected_with_authorized_session(&det, settings)
+            .await?;
+        self.cache_ephemeral_from_preview(&preview).await;
+        Ok(preview)
     }
 
     async fn cache_ephemeral_from_preview(&self, preview: &SocialPostPreview) {
@@ -1056,12 +1075,21 @@ impl SocialService {
             None
         };
 
+        let caps = self.providers.get_ytdlp_caps(ytdlp).await;
         let mut cmd = Command::new(ytdlp);
         cmd.kill_on_drop(true);
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
+        push_ytdlp_isolation_args(&mut cmd, &caps);
+        // For Instagram posts/carousels, avoid `--no-playlist` and select the exact carousel item.
+        if job.platform == SocialPlatform::Instagram {
+            if caps.playlist_items && job.asset_index > 0 {
+                cmd.args(["--playlist-items", &job.asset_index.to_string()]);
+            }
+        } else {
+            cmd.arg("--no-playlist");
+        }
         cmd.args([
-            "--no-playlist",
             "--no-color",
             "--newline",
             "--encoding",
@@ -1171,7 +1199,7 @@ impl SocialService {
         let _ = reader_task.await;
         let _ = err_task.await;
         if !status.success() {
-            let tail = err_tail.lock().await.join(" | ");
+            let tail = crate::logging::redact_secrets(&err_tail.lock().await.join(" | "));
             return Err(if tail.is_empty() {
                 "yt-dlp failed downloading this social media item (post may require login, be unavailable, or URL expired).".into()
             } else {

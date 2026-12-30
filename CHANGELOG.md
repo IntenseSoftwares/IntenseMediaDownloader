@@ -4,6 +4,40 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [4.4.1] — Instagram Extraction Repair: Carousel Support, Precise Challenge Detection & Session Recovery
+
+### Fixed
+- **Eliminated false-positive CAPTCHA classification (`src-tauri/src/social/html_parser.rs`):**
+  - Replaced bare `body_low.contains("captcha")` matching in `classify_response_error()` with `detect_genuine_challenge()`, which requires strong corroborating evidence: redirect URL path containing `/checkpoint`, `/challenge`, or `/captcha`; interactive challenge DOM widgets/forms (`.g-recaptcha`, `.h-captcha`, `.cf-turnstile`, `form[action*='/checkpoint']`, etc.); challenge `<title>` or visible body text (excluding `<script>`, `<style>`, `<noscript>`, `<template>`, and `<svg>`); or explicit structured JSON checkpoint payloads (`checkpoint_required`, `challenge_required`, `checkpoint_url`).
+  - Verified against the reported screenshot URL `https://www.instagram.com/reels/DhT4mBCRdhe/`: Instagram's HTTP 200 HTML embeds benign allowlist/telemetry strings (`arkose_captcha`, `google_recaptcha`, `AuthPlatformReCaptcha`, `CAAReCaptchaDialog`, `--challenge-width`, `\/checkpoint\/`) that previously aborted extraction before `yt-dlp` ran. After removing the false positive, `yt-dlp` reports the actual restriction honestly: *"This content isn't available to everyone: It can't be seen by certain audiences."*
+  - Added `@username` fallback extraction from `og:url` / `og:description` and trimmed trailing `".` / `”.` cleanly in `clean_social_caption()`.
+- **Instagram-specific `yt-dlp` invocation & carousel enumeration (`src-tauri/src/social/providers.rs`, `src-tauri/src/social/service.rs`):**
+  - Probed and cached installed `yt-dlp` CLI flags (`--ignore-config`, `--no-plugin-dirs`, `--no-update`, `--no-remote-components`, `--dump-single-json`, `--skip-download`, `--ignore-no-formats-error`, `--js-runtimes`, `--socket-timeout`, `--playlist-items`) via `probe_ytdlp_capabilities()`.
+  - Omitted `--no-playlist` specifically for Instagram posts and Reels so multi-item carousels enumerate every accessible entry while preserving `--no-playlist` for Facebook, YouTube, and Spotify.
+  - Updated `parse_ytdlp_social_json()` to return `YtdlpSocialResult` preserving `playlist_index` order, `playlist_count` partial-carousel reporting, metadata fallbacks from `entries[0]`, and skipping video entries lacking playable streams instead of turning thumbnails into downloads.
+  - Updated `download_with_ytdlp()` to reuse validated isolation flags and pass `--playlist-items <asset_index>` for Instagram instead of `--no-playlist`.
+  - Added `classify_ytdlp_error()` so audience-restricted, login-required, private, deleted, geo-restricted, rate-limited, and challenge errors propagate accurately with secret redaction.
+- **Conservative HTTP 429 rate limiting (`src-tauri/src/social/providers.rs`):**
+  - Added per-host cooldown tracking to `SocialHostLimiter` (isolated per host so Threads/Facebook are unaffected by Instagram 429s).
+  - Updated `fetch_html_with_mode()` to honour both numeric and RFC 2822 HTTP-date `Retry-After` headers, stop immediately on HTTP 429 without retry storms, and keep bounded exponential backoff strictly for transient network/5xx errors.
+  - Stopped anonymous extraction immediately (skipping page fetches, `yt-dlp`, `gallery-dl`, and oEmbed) upon a genuine challenge or rate limit, and prevented caching challenge/rate-limit states.
+- **Hardened optional `gallery-dl` integration (`src-tauri/src/social/providers.rs`):**
+  - Detected and cached `gallery-dl` version and supported flags (`--ignore-config`, `--no-colors`, `--http-timeout`, `--retries`).
+  - Checked exit code bitmasks (e.g., bit `16` = auth required), captured and redacted `stderr`, parsed JSONL including `ytdl:` video references (when `yt-dlp` is available), deduplicated by URL and asset ID, reported partial-carousel warnings, and classified errors via `classify_gallerydl_error()`.
+- **Social session import isolation (`src/views/SettingsView.svelte`):**
+  - Fixed **Settings → Social Media → Import Session File** so it updates `active_social_cookie_profile_id` independently instead of overwriting YouTube's `active_cookie_profile_id`.
+
+### Added
+- **Explicit browser verification & authorized-session retry (`src-tauri/src/social/mod.rs`, `src-tauri/src/social/providers.rs`, `src-tauri/src/social/service.rs`, `src-tauri/src/lib.rs`):**
+  - Added `SocialResolutionState::AwaitingVerification` and `SocialResolutionState::RateLimited`, plus `SocialErrorKind::is_challenge()` (keeping `ChallengeOrAntiBot` distinct from `requires_auth()`).
+  - Added `resolve_detected_with_authorized_session()` / `resolve_url_with_authorized_session()` and the `social_retry_with_authorized_session` Tauri command — invoked solely by the user's explicit **Retry with Authorized Session** action, refusing to run unless optional authenticated fallback is enabled with a valid social cookie profile, performing a single non-looping attempt, and preserving challenge states if still restricted.
+- **Social Media UI state clarity (`src/views/SocialView.svelte`, `src/lib/types.ts`, `src/lib/api.ts`):**
+  - Distinguished **Public download-ready**, **Original media resolved**, **Preview only**, **Awaiting browser verification**, **Awaiting authorization**, **Rate limited**, and **Media unavailable** states cleanly.
+  - Added compact browser-verification recovery controls (**Open in Browser**, **Import Session**, **Retry with Authorized Session** when configured, and **Cancel**) with preview-only thumbnails and no Download button on unavailable/poster-only items.
+- **Regression tests & documentation (`src-tauri/tests/social_integration.rs`, `src-tauri/src/social/html_parser.rs`, `src-tauri/src/social/providers.rs`):**
+  - Added negative/positive CAPTCHA classification tests, sanitized `DhT4mBCRdhe` fixture, multi-image carousel/single-video/single-image/deleted/private/login-wall/429/expired-session tests, authorized-session opt-in & per-host cooldown tests, and Threads/Facebook regressions.
+  - Updated `README.md`, `TROUBLESHOOTING.md`, `docs/wiki/Social-Media.md`, `docs/wiki/Dependencies.md`, `docs/wiki/Troubleshooting.md`, and `docs/wiki/Home.md`.
+
 ## [4.4.0] — Native YouTube Music Collection Resolution, Zero Direct-Audio Fallback & Dedicated Converter Tab
 
 ### Added

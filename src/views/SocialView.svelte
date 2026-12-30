@@ -56,9 +56,51 @@
   let validOutputsCache = $state<Record<string, ConversionCapability[]>>({});
 
   let resolving = $state(false);
+  let retryingSessionUrl = $state<string | null>(null);
   let queueing = $state(false);
   let errorMsg = $state('');
   let feedback = $state('');
+  let socialCookieProfileValid = $state(false);
+
+  const SOCIAL_DOMAINS = [
+    'instagram.com',
+    'cdninstagram.com',
+    'threads.net',
+    'threads.com',
+    'facebook.com',
+    'fb.com',
+    'fb.watch',
+    'fbcdn.net',
+    'meta.com',
+  ];
+
+  $effect(() => {
+    const profileId = settings.active_social_cookie_profile_id;
+    if (!profileId) {
+      socialCookieProfileValid = false;
+      return;
+    }
+    api
+      .listCookieProfiles()
+      .then((profiles) => {
+        const match = profiles.find((p) => p.profile_id === profileId);
+        socialCookieProfileValid = Boolean(
+          match &&
+            match.status === 'valid' &&
+            match.domains.some((d) => {
+              const low = d.toLowerCase();
+              return SOCIAL_DOMAINS.some((sd) => low === sd || low.endsWith(`.${sd}`));
+            }),
+        );
+      })
+      .catch(() => {
+        socialCookieProfileValid = false;
+      });
+  });
+
+  let authorizedSessionReady = $derived(
+    Boolean(settings.social_auth_enabled && socialCookieProfileValid),
+  );
 
   // Batch controls
   let batchMode = $state<'individual' | 'original' | 'convert'>('individual');
@@ -154,7 +196,7 @@
     const list: { post: SocialPostPreview; asset: SocialMediaAsset; key: string }[] = [];
     for (const p of previews) {
       for (const a of p.assets) {
-        if (a.downloadable) {
+        if (a.downloadable && !a.is_poster_only) {
           list.push({ post: p, asset: a, key: assetKey(p, a) });
         }
       }
@@ -249,15 +291,19 @@
         const ready = res.previews.filter((p) => p.resolution_state === 'download_ready' || (p.media_downloadable && !p.resolution_state)).length;
         const resolved = res.previews.filter((p) => p.resolution_state === 'media_resolved').length;
         const previewOnly = res.previews.filter((p) => p.resolution_state === 'preview_only').length;
+        const verifyReq = res.previews.filter((p) => p.resolution_state === 'awaiting_verification' || p.error_kind === 'challenge_or_anti_bot').length;
         const authReq = res.previews.filter((p) => p.resolution_state === 'login_required' || p.status === 'awaiting_authorization').length;
+        const rateLim = res.previews.filter((p) => p.resolution_state === 'rate_limited' || p.error_kind === 'rate_limited').length;
         const failed = res.previews.filter((p) =>
           p.resolution_state === 'media_unavailable' || p.resolution_state === 'unsupported' || (!p.resolution_state && !p.media_downloadable && p.status === 'failed'),
         ).length;
         const parts: string[] = [];
-        if (ready > 0) parts.push(`${ready} download-ready`);
+        if (ready > 0) parts.push(`${ready} public download-ready`);
         if (resolved > 0) parts.push(`${resolved} media resolved`);
         if (previewOnly > 0) parts.push(`${previewOnly} preview only`);
-        if (authReq > 0) parts.push(`${authReq} login required`);
+        if (verifyReq > 0) parts.push(`${verifyReq} awaiting browser verification`);
+        if (authReq > 0) parts.push(`${authReq} awaiting authorization`);
+        if (rateLim > 0) parts.push(`${rateLim} rate limited`);
         if (failed > 0) parts.push(`${failed} unavailable`);
         feedback = parts.length > 0 ? parts.join(' · ') : `Checked ${res.previews.length} post(s).`;
       }
@@ -266,6 +312,42 @@
     } finally {
       resolving = false;
     }
+  }
+
+  async function retryWithAuthorizedSession(url: string) {
+    retryingSessionUrl = url;
+    errorMsg = '';
+    feedback = '';
+    try {
+      const updated = await api.socialRetryWithAuthorizedSession(url);
+      const pk = postKey(updated);
+      const idx = previews.findIndex((p) => postKey(p) === pk || p.permalink === url || p.original_url === url);
+      if (idx >= 0) {
+        previews = previews.map((p, i) => (i === idx ? updated : p));
+      } else {
+        previews = [updated, ...previews];
+      }
+      const nextStates: Record<string, AssetSelectionState> = { ...assetStates };
+      for (const a of updated.assets) {
+        const k = assetKey(updated, a);
+        if (!nextStates[k]) nextStates[k] = defaultAssetState(a);
+        await ensureCapabilities(a.original_format);
+      }
+      assetStates = nextStates;
+      const st = effectiveState(updated);
+      feedback = updated.media_downloadable
+        ? `Authorized session resolved ${updated.assets.length} item(s).`
+        : `${resolutionStateLabel(st)}: ${updated.error_message || 'Session did not grant access.'}`;
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      retryingSessionUrl = null;
+    }
+  }
+
+  function dismissPreview(post: SocialPostPreview) {
+    const pk = postKey(post);
+    previews = previews.filter((p) => postKey(p) !== pk);
   }
 
   function setAllSelection(mode: 'all' | 'none' | 'images' | 'videos') {
@@ -437,6 +519,8 @@
   function effectiveState(post: SocialPostPreview): SocialResolutionState {
     if (post.resolution_state) return post.resolution_state;
     if (post.media_downloadable) return post.media_validated ? 'download_ready' : 'media_resolved';
+    if (post.error_kind === 'challenge_or_anti_bot') return 'awaiting_verification';
+    if (post.error_kind === 'rate_limited') return 'rate_limited';
     if (post.status === 'awaiting_authorization') return 'login_required';
     if (post.oembed_available || post.caption || post.thumbnail_url) return 'preview_only';
     return 'media_unavailable';
@@ -447,8 +531,10 @@
       case 'post_identified': return 'Post identified';
       case 'preview_only': return 'Preview only';
       case 'media_resolved': return 'Original media resolved';
-      case 'download_ready': return 'Download-ready';
-      case 'login_required': return 'Login required';
+      case 'download_ready': return 'Public download-ready';
+      case 'awaiting_verification': return 'Awaiting browser verification';
+      case 'login_required': return 'Awaiting authorization';
+      case 'rate_limited': return 'Rate limited';
       case 'unsupported': return 'Unsupported';
       case 'media_unavailable': return 'Media unavailable';
     }
@@ -459,7 +545,9 @@
       case 'download_ready': return 'badge-ok';
       case 'media_resolved': return 'badge-info';
       case 'preview_only':
-      case 'login_required': return 'badge-warn';
+      case 'awaiting_verification':
+      case 'login_required':
+      case 'rate_limited': return 'badge-warn';
       case 'unsupported':
       case 'media_unavailable': return 'badge-err';
       default: return 'badge-accent';
@@ -810,26 +898,108 @@
         </div>
       {/if}
 
-      <!-- ONLY shown for genuine auth walls / private content -->
-      {#if post.status === 'awaiting_authorization'}
+      <!-- Browser verification required (genuine CAPTCHA / checkpoint challenge) -->
+      {#if rState === 'awaiting_verification' || post.error_kind === 'challenge_or_anti_bot'}
         <div class="notice notice-warn" style="display: flex; flex-direction: column; gap: 8px;">
           <div class="row" style="gap: 6px; font-weight: 600;">
-            <Icon name="lock" size={14} /> This content requires a platform login.
+            <Icon name="shield" size={14} /> {platformLabel(post.platform)} requires browser verification
           </div>
           <div style="font-size: 12.5px;">
-            {post.error_message || `Open ${platformLabel(post.platform)}, sign in using your own account, return to Intense Media Downloader, and click Retry.`}
+            {post.error_message || `${platformLabel(post.platform)} has temporarily restricted automated access to this post. Open it in your browser and complete any verification requested by ${platformLabel(post.platform)}. You can then retry using your own authorized session.`}
           </div>
+          {#if socialCookieProfileValid && !settings.social_auth_enabled}
+            <div class="muted" style="font-size: 11.5px;">
+              A social cookie profile is selected, but optional authenticated fallback is off in Settings → Social Media. Enable it and click Save Settings to use Retry with Authorized Session.
+            </div>
+          {/if}
           <div class="row" style="gap: 8px; flex-wrap: wrap;">
-            <button class="btn btn-sm" onclick={() => api.openExternalUrl(loginUrl(post.platform))}>
-              <Icon name="external" size={13} /> Open {platformLabel(post.platform)}
+            <button class="btn btn-sm" onclick={() => api.openExternalUrl(post.permalink)}>
+              <Icon name="external" size={13} /> Open in Browser
             </button>
             <button class="btn btn-sm" onclick={() => onOpenSettings('social')}>
-              <Icon name="settings" size={13} /> Manage Optional Session
+              <Icon name="lock" size={13} /> Import Session
             </button>
-            <button class="btn btn-primary btn-sm" onclick={() => resolveAll(true, post.permalink)}>
-              <Icon name="refresh" size={13} /> Retry
+            {#if authorizedSessionReady}
+              <button
+                class="btn btn-primary btn-sm"
+                disabled={retryingSessionUrl === post.permalink}
+                onclick={() => retryWithAuthorizedSession(post.permalink)}
+              >
+                <Icon name="refresh" size={13} />
+                {retryingSessionUrl === post.permalink ? 'Retrying…' : 'Retry with Authorized Session'}
+              </button>
+            {/if}
+            <button class="btn btn-ghost btn-sm" onclick={() => dismissPreview(post)}>
+              Cancel
             </button>
           </div>
+        </div>
+        {#if post.thumbnail_url && post.assets.length === 0}
+          <div style="display: flex; align-items: center; gap: 12px; padding: 8px; border: 1px dashed var(--border); border-radius: var(--radius-md); background: var(--bg-subtle);">
+            <img
+              src={post.thumbnail_url}
+              alt="Preview thumbnail only"
+              style="width: 96px; height: 96px; object-fit: cover; border-radius: var(--radius-sm); flex-shrink: 0;"
+              loading="lazy"
+            />
+            <div class="muted" style="font-size: 12px; line-height: 1.45;">
+              <strong style="color: var(--text);">Preview only · Thumbnail</strong><br />
+              This image is a public preview thumbnail, not the original downloadable media file.
+            </div>
+          </div>
+        {/if}
+      <!-- Genuine auth walls / audience-restricted / private content -->
+      {:else if post.status === 'awaiting_authorization' || rState === 'login_required'}
+        <div class="notice notice-warn" style="display: flex; flex-direction: column; gap: 8px;">
+          <div class="row" style="gap: 6px; font-weight: 600;">
+            <Icon name="lock" size={14} /> Awaiting authorization for {platformLabel(post.platform)}
+          </div>
+          <div style="font-size: 12.5px;">
+            {post.error_message || `Open ${platformLabel(post.platform)}, sign in using your own account, import your session in Settings → Social Media, and retry.`}
+          </div>
+          <div class="row" style="gap: 8px; flex-wrap: wrap;">
+            <button class="btn btn-sm" onclick={() => api.openExternalUrl(post.permalink)}>
+              <Icon name="external" size={13} /> Open in Browser
+            </button>
+            <button class="btn btn-sm" onclick={() => api.openExternalUrl(loginUrl(post.platform))}>
+              <Icon name="external" size={13} /> {platformLabel(post.platform)} Login
+            </button>
+            <button class="btn btn-sm" onclick={() => onOpenSettings('social')}>
+              <Icon name="settings" size={13} /> Social Auth Settings
+            </button>
+            {#if authorizedSessionReady}
+              <button
+                class="btn btn-primary btn-sm"
+                disabled={retryingSessionUrl === post.permalink}
+                onclick={() => retryWithAuthorizedSession(post.permalink)}
+              >
+                <Icon name="refresh" size={13} />
+                {retryingSessionUrl === post.permalink ? 'Retrying…' : 'Retry with Authorized Session'}
+              </button>
+            {:else}
+              <button class="btn btn-primary btn-sm" onclick={() => resolveAll(true, post.permalink)}>
+                <Icon name="refresh" size={13} /> Retry
+              </button>
+            {/if}
+          </div>
+        </div>
+        {#if post.thumbnail_url && post.assets.length === 0}
+          <div style="display: flex; align-items: center; gap: 12px; padding: 8px; border: 1px dashed var(--border); border-radius: var(--radius-md); background: var(--bg-subtle);">
+            <img
+              src={post.thumbnail_url}
+              alt="Preview thumbnail only"
+              style="width: 96px; height: 96px; object-fit: cover; border-radius: var(--radius-sm); flex-shrink: 0;"
+              loading="lazy"
+            />
+            <div class="muted" style="font-size: 12px; line-height: 1.45;">
+              <strong style="color: var(--text);">Preview only · Thumbnail</strong><br />
+              This image is a public preview thumbnail, not the original downloadable media file.
+            </div>
+          </div>
+        {/if}
+      {:else if rState === 'rate_limited' || post.error_kind === 'rate_limited'}
+        <div class="notice notice-warn" style="font-size: 12.5px;">
+          <strong>Rate limited:</strong> {post.error_message || `${platformLabel(post.platform)} temporarily rate-limited requests (HTTP 429). Wait before retrying — login is not required.`}
         </div>
       {:else if post.error_message && !post.media_downloadable}
         <div class="notice {rState === 'preview_only' ? 'notice-warn' : 'notice-err'}" style="font-size: 12.5px;">
@@ -873,8 +1043,8 @@
                 <div style="position: absolute; top: 6px; left: 6px; display: flex; gap: 4px; align-items: center;">
                   <input
                     type="checkbox"
-                    checked={st.selected}
-                    disabled={!asset.downloadable}
+                    checked={st.selected && asset.downloadable && !asset.is_poster_only}
+                    disabled={!asset.downloadable || asset.is_poster_only}
                     onchange={(e) => updateAssetState(key, { selected: (e.currentTarget as HTMLInputElement).checked }, asset)}
                   />
                   <span class="badge" style="background: rgba(0,0,0,0.65); color: #fff;">#{asset.index}</span>
@@ -939,15 +1109,17 @@
                   >
                     <Icon name="settings" size={12} />
                   </button>
-                  <button
-                    class="btn btn-primary btn-sm"
-                    style="padding: 4px 8px;"
-                    title="Download this item only"
-                    disabled={!asset.downloadable || queueing}
-                    onclick={() => enqueueSelection({ post, asset, key })}
-                  >
-                    <Icon name="download" size={12} />
-                  </button>
+                  {#if asset.downloadable && !asset.is_poster_only}
+                    <button
+                      class="btn btn-primary btn-sm"
+                      style="padding: 4px 8px;"
+                      title="Download this item only"
+                      disabled={queueing}
+                      onclick={() => enqueueSelection({ post, asset, key })}
+                    >
+                      <Icon name="download" size={12} />
+                    </button>
+                  {/if}
                 </div>
 
                 {#if st.expandedOptions && st.targetFormat !== 'original'}

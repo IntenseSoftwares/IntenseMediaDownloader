@@ -300,6 +300,24 @@
     }
   }
 
+  async function importSocialCookie() {
+    const selected = await open({
+      filters: [{ name: 'Cookie Export', extensions: ['txt', 'json'] }],
+    });
+    if (typeof selected !== 'string') return;
+    try {
+      const prof = await api.importCookieFile(selected, '');
+      cookies = await api.listCookieProfiles();
+      draft.active_social_cookie_profile_id = prof.profile_id;
+      setNote(
+        `Imported social session "${prof.label}" (${prof.notes}). Enable optional authenticated fallback if desired and click Save Settings. Raw values are never shown or logged.`,
+        'ok',
+      );
+    } catch (e) {
+      setNote(`Social session import failed: ${e}`, 'err');
+    }
+  }
+
   async function removeCookie(id: string) {
     await api.removeCookieProfile(id);
     if (draft.active_cookie_profile_id === id) draft.active_cookie_profile_id = null;
@@ -870,7 +888,7 @@
             </p>
           </div>
           <div class="row" style="gap: 6px;">
-            <button class="btn btn-sm" onclick={importCookie}>Import Session File</button>
+            <button class="btn btn-sm" onclick={importSocialCookie}>Import Session File</button>
             <button class="btn btn-sm" onclick={async () => { const n = await api.socialClearPreviewCache(); setNote(`Cleared ${n} cached preview(s).`, 'ok'); }}>Clear Preview Cache</button>
             <button class="btn btn-danger btn-sm" onclick={async () => {
               const n = await api.socialClearSessions();
@@ -884,7 +902,7 @@
         <div class="setting-row">
           <div class="setting-meta">
             <div class="name">Enable optional authenticated fallback</div>
-            <div class="desc">Used ONLY after anonymous public resolution genuinely hits a login wall or private content error.</div>
+            <div class="desc">Used ONLY after anonymous resolution genuinely hits a login wall or private content error, or when you explicitly click Retry with Authorized Session after browser verification.</div>
           </div>
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.social_auth_enabled} /></div>
         </div>
@@ -1447,7 +1465,7 @@
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '4.4.0'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '4.4.1'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>

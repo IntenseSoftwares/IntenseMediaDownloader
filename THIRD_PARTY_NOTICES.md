@@ -55,7 +55,7 @@ The following projects were studied as technical and architectural references wh
 
 | Project | License | Repository | How It Was Used |
 |---|---|---|---|
-| **Arroxy** | AGPL-3.0-or-later | https://github.com/Arroxy/Arroxy | Architectural reference only (ordered downloader fallbacks, `--ignore-no-formats-error` behavior for Instagram image entries in `yt-dlp`, Facebook `data.node_v2` story isolation, and error classification concepts). **No code copied.** |
+| **Arroxy** | AGPL-3.0-or-later | https://github.com/Arroxy/Arroxy | Architectural reference only (ordered downloader fallbacks, isolated `yt-dlp` flags `--ignore-config` / `--no-plugin-dirs` / `--no-update` / `--no-remote-components`, omitting `--no-playlist` for Instagram carousel enumeration, `--ignore-no-formats-error` behavior for Instagram image entries, `gallery-dl` JSONL & exit-bitmask classification, and Facebook `data.node_v2` story isolation). **No code copied.** |
 | **OmniGet** | GPL-3.0 | https://github.com/tonhowtf/omniget | Behavioral reference only (separation of preview vs. original media, browser `Sec-Fetch-*` navigation headers, Instagram `/p/{code}/embed/captioned/` `contextJSON` inspection, Threads `<script data-sjs>` payload structure). **No code copied.** |
 | **instagrapi** | MIT | https://github.com/subzeroid/instagrapi | Technical reference only (Instagram shortcode-to-media-ID encoding, GraphQL/sidecar data model fields, `video_versions` / `image_versions2` shapes, and error taxonomy). **No code copied; no Python dependency added.** |
 | **Youwee** | MIT | https://github.com/vanloctech/youwee | Architectural reference only (external `gallery-dl` CLI detection/JSON-output invocation patterns and cookie/error handling UX). **No code copied.** |

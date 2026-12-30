@@ -27,6 +27,9 @@ static ISO_DURATION_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$").unwrap());
 
 static HANDLE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\(@([A-Za-z0-9_.]+)\)").unwrap());
+static IG_DESC_USER_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)(?:likes?|comments?)\s*-\s*([A-Za-z0-9_.]+)\s+on\s+"#).unwrap()
+});
 
 #[derive(Debug, Default)]
 pub struct ParsedPublicPage {
@@ -199,8 +202,20 @@ pub fn parse_public_social_html_typed(
         }
     }
     if let Some(ref d) = raw_desc {
+        if page.username.is_none() && platform == SocialPlatform::Instagram {
+            if let Some(caps) = IG_DESC_USER_RE.captures(d) {
+                page.username = Some(caps[1].to_string());
+            }
+        }
         if !is_generic_platform_description(d) {
             page.caption = Some(clean_social_caption(d, platform));
+        }
+    }
+    if page.username.is_none() {
+        if let Some(ref canon) = page.canonical_url {
+            if let Some(parsed_canon) = crate::social::url::parse_social_url(canon) {
+                page.username = parsed_canon.username;
+            }
         }
     }
 
@@ -1237,6 +1252,219 @@ fn extract_from_ig_json_tree(
     }
 }
 
+/// Returns true when the URL path explicitly routes to a checkpoint/challenge/captcha endpoint.
+/// Query parameters and HTML body strings are intentionally ignored to avoid false positives.
+fn url_has_challenge_path(raw_url: &str) -> bool {
+    let path = url::Url::parse(raw_url)
+        .map(|u| u.path().to_lowercase())
+        .unwrap_or_else(|_| {
+            raw_url
+                .split(['?', '#'])
+                .next()
+                .unwrap_or(raw_url)
+                .to_lowercase()
+        });
+    ["/checkpoint", "/challenge", "/captcha"]
+        .iter()
+        .any(|seg| {
+            path == *seg
+                || path.starts_with(&format!("{seg}/"))
+                || path.contains(&format!("{seg}/"))
+                || path.ends_with(seg)
+        })
+}
+
+/// Extracts visible text from an HTML body excluding `<script>`, `<style>`, `<noscript>`, `<template>`, and `<svg>`.
+fn extract_visible_body_text(doc: &Html) -> String {
+    let mut out = String::new();
+    let Ok(body_sel) = Selector::parse("body") else {
+        return out;
+    };
+    let Some(body) = doc.select(&body_sel).next() else {
+        return out;
+    };
+    for node in body.descendants() {
+        if let Some(text) = node.value().as_text() {
+            let inside_non_visible = node.ancestors().any(|anc| {
+                anc.value().as_element().is_some_and(|el| {
+                    matches!(
+                        el.name(),
+                        "script" | "style" | "noscript" | "template" | "svg"
+                    )
+                })
+            });
+            if !inside_non_visible {
+                let t = text.trim();
+                if !t.is_empty() {
+                    if !out.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push_str(t);
+                    if out.len() >= 16_384 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out.to_lowercase()
+}
+
+/// Detects genuine human-verification / CAPTCHA / checkpoint challenges using strong,
+/// corroborating evidence (redirect path, interactive challenge DOM widgets, visible challenge
+/// text, or explicit structured JSON checkpoint payloads). Incidental occurrences of `captcha`,
+/// `recaptcha`, or `checkpoint` inside `<script>` bundles, CSS variables, or route tables are
+/// never treated as challenges.
+pub fn detect_genuine_challenge(status_code: u16, final_url: &str, body: &str) -> bool {
+    if url_has_challenge_path(final_url) {
+        return true;
+    }
+
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    // Explicit structured JSON checkpoint response (not an HTML page bundle).
+    if trimmed.starts_with('{') {
+        let low = trimmed.to_lowercase();
+        if let Ok(json) = serde_json::from_str::<Value>(trimmed) {
+            let msg = json
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let err_type = json
+                .get("error_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let has_checkpoint_url = json
+                .get("checkpoint_url")
+                .and_then(|v| v.as_str())
+                .is_some_and(|u| !u.trim().is_empty());
+            if has_checkpoint_url
+                || msg == "challenge_required"
+                || msg == "checkpoint_required"
+                || err_type.contains("checkpoint")
+                || err_type.contains("challenge")
+                || json.get("challenge").is_some_and(|v| v.is_object())
+            {
+                return true;
+            }
+        } else if (status_code == 400 || status_code == 401 || status_code == 403)
+            && (low.contains("\"checkpoint_required\"")
+                || low.contains("\"challenge_required\"")
+                || low.contains("\"checkpoint_url\""))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    let doc = Html::parse_document(body);
+
+    // Check <title> for explicit challenge/verification pages.
+    if let Ok(title_sel) = Selector::parse("title") {
+        if let Some(title_el) = doc.select(&title_sel).next() {
+            let title_low = title_el.text().collect::<String>().trim().to_lowercase();
+            if [
+                "security check",
+                "verify you are human",
+                "verify you're human",
+                "verify you\u{2019}re human",
+                "confirm you're human",
+                "confirm you\u{2019}re human",
+                "confirm it's you",
+                "confirm it\u{2019}s you",
+                "attention required",
+                "just a moment...",
+                "challenge required",
+            ]
+            .iter()
+            .any(|p| title_low.contains(p))
+            {
+                return true;
+            }
+        }
+    }
+
+    // Check actual interactive challenge forms / CAPTCHA widgets in the DOM (never inside <script>).
+    const CHALLENGE_SELECTORS: &[&str] = &[
+        "form[action*='/checkpoint']",
+        "form[action*='/challenge']",
+        "form[action*='/captcha']",
+        ".g-recaptcha",
+        ".h-captcha",
+        ".cf-turnstile",
+        "div[data-sitekey]",
+        "iframe[src*='recaptcha']",
+        "iframe[src*='hcaptcha']",
+        "iframe[src*='challenges.cloudflare.com']",
+        "iframe[src*='arkoselabs']",
+        "input[name='captcha']",
+        "input[name='challenge']",
+        "input[name='captcha_response']",
+    ];
+    for sel_str in CHALLENGE_SELECTORS {
+        if let Ok(sel) = Selector::parse(sel_str) {
+            if doc.select(&sel).next().is_some() {
+                return true;
+            }
+        }
+    }
+
+    // Check visible rendered text (excluding <script>, <style>, <noscript>, <template>, <svg>).
+    let visible = extract_visible_body_text(&doc);
+    if visible.is_empty() {
+        return false;
+    }
+    const STRONG_VISIBLE_PHRASES: &[&str] = &[
+        "verify you are human",
+        "verify you're human",
+        "verify you\u{2019}re human",
+        "confirm you are human",
+        "confirm you're human",
+        "confirm you\u{2019}re human",
+        "confirm it's you",
+        "confirm it\u{2019}s you",
+        "help us confirm you own this account",
+        "help us confirm you're human",
+        "help us confirm it's you",
+        "enter the characters you see",
+        "enter the text from the image",
+        "type the characters you see",
+        "complete the security check",
+        "security check required",
+        "we detected unusual activity",
+        "suspicious activity detected",
+        "check the box to verify",
+    ];
+    if STRONG_VISIBLE_PHRASES.iter().any(|p| visible.contains(p)) {
+        return true;
+    }
+
+    // Corroborate `captcha` in visible text with explicit human-verification intent words.
+    if visible.contains("captcha")
+        && [
+            "verify",
+            "confirm",
+            "complete",
+            "security check",
+            "enter",
+            "robot",
+            "human",
+            "solve",
+        ]
+        .iter()
+        .any(|w| visible.contains(w))
+    {
+        return true;
+    }
+
+    false
+}
+
 /// Classifies an HTTP status + redirect URL + body snippet into a specific `SocialErrorKind`.
 /// Never blames login for HTTP 429, network errors, deleted pages, or ordinary parser misses.
 pub fn classify_response_error(
@@ -1258,22 +1486,33 @@ pub fn classify_response_error(
     let url_low = final_url.to_lowercase();
     let body_low = body.to_lowercase();
 
-    // Anti-bot / checkpoint challenges (never bypass!)
-    if url_low.contains("/checkpoint")
-        || url_low.contains("/challenge")
-        || body_low.contains("verify you are human")
-        || body_low.contains("enter the characters you see")
-        || body_low.contains("captcha")
-    {
+    // Genuine anti-bot / CAPTCHA / checkpoint challenges (never bypass!)
+    if detect_genuine_challenge(status_code, final_url, body) {
         return SocialErrorKind::ChallengeOrAntiBot;
     }
 
-    // Explicit rate limiting reported inside HTTP 200/400/401/403 payloads
-    if body_low.contains("please wait a few minutes before you try again")
-        || body_low.contains("rate limit exceeded")
-        || body_low.contains("too many requests")
+    // Explicit rate limiting reported inside HTTP 200/400/401/403 JSON payloads or visible text
+    let trimmed = body.trim();
+    if trimmed.starts_with('{')
+        && (body_low.contains("please wait a few minutes before you try again")
+            || body_low.contains("rate limit exceeded")
+            || body_low.contains("too many requests"))
     {
         return SocialErrorKind::RateLimited;
+    }
+    if !trimmed.starts_with('{')
+        && (body_low.contains("please wait a few minutes before you try again")
+            || body_low.contains("rate limit exceeded")
+            || body_low.contains("too many requests"))
+    {
+        let doc = Html::parse_document(body);
+        let vis = extract_visible_body_text(&doc);
+        if vis.contains("please wait a few minutes before you try again")
+            || vis.contains("rate limit exceeded")
+            || vis.contains("too many requests")
+        {
+            return SocialErrorKind::RateLimited;
+        }
     }
 
     // Geographic restriction
@@ -2013,7 +2252,14 @@ fn clean_social_caption(d: &str, _platform: SocialPlatform) -> String {
     let s = d.trim();
     if let Some(pos) = s.find(": \"") {
         let after = &s[pos + 3..];
-        return after.trim_end_matches('"').trim_end_matches(".”").to_string();
+        let trimmed = after.trim_end();
+        let trimmed = trimmed
+            .strip_suffix("\".")
+            .or_else(|| trimmed.strip_suffix("”."))
+            .or_else(|| trimmed.strip_suffix('”'))
+            .or_else(|| trimmed.strip_suffix('"'))
+            .unwrap_or(trimmed);
+        return trimmed.trim().to_string();
     }
     s.to_string()
 }
@@ -2335,6 +2581,105 @@ mod tests {
                 "https://www.facebook.com/checkpoint/123",
                 "verify you are human",
                 SocialPlatform::Facebook
+            ),
+            SocialErrorKind::ChallengeOrAntiBot
+        );
+    }
+
+    #[test]
+    fn incidental_captcha_script_and_config_references_are_not_challenges() {
+        // Mirrors real Instagram HTTP 200 HTML containing benign allowlists, telemetry names,
+        // route tables, and CSS variables with `captcha` / `recaptcha` / `checkpoint` / `challenge`.
+        let normal_ig_html = r##"<!doctype html><html><head>
+        <title>Instagram</title>
+        <meta property="og:title" content='Madison on Instagram: "#singing"' />
+        <meta property="og:description" content='104K likes, 2,189 comments - evehaven4ever on December 23, 2026: "#singing".' />
+        <meta property="og:url" content="https://www.instagram.com/evehaven4ever/reel/DhT4mBCRdhe/" />
+        <meta property="og:image" content="https://cdn.example.com/poster.jpg" />
+        <meta property="og:video" content="https://cdn.example.com/clip.mp4" />
+        <style>:root { --challenge-width: 460px; --polaris-challenge-width: 460px; }</style>
+        <script src="https://static.cdn.example.com/arkose_captcha_loader.js"></script>
+        <script type="application/json">
+        {"PolarisSiteData":{},"thirdParty":["arkose_captcha","google_recaptcha","whatsapp_arkose_captcha"],"modules":["553648129.polaris.AuthPlatformReCaptcha","CAAReCaptchaDialog.react"],"routes":["\/checkpoint\/block\/","\/checkpoint\/"],"fragBlacklist":["checkpoint_data"]}
+        </script>
+        </head><body><div id="mount"></div></body></html>"##;
+
+        assert!(!detect_genuine_challenge(
+            200,
+            "https://www.instagram.com/p/DhT4mBCRdhe/",
+            normal_ig_html
+        ));
+        assert_ne!(
+            classify_response_error(
+                200,
+                "https://www.instagram.com/p/DhT4mBCRdhe/",
+                normal_ig_html,
+                SocialPlatform::Instagram
+            ),
+            SocialErrorKind::ChallengeOrAntiBot
+        );
+
+        let parsed = parse_public_social_html_typed(
+            normal_ig_html,
+            SocialPlatform::Instagram,
+            "DhT4mBCRdhe",
+            "https://www.instagram.com/p/DhT4mBCRdhe/",
+            Some(SocialContentType::Reel),
+        );
+        assert_eq!(parsed.username.as_deref(), Some("evehaven4ever"));
+        assert_eq!(parsed.caption.as_deref(), Some("#singing"));
+        assert_eq!(parsed.assets.len(), 1);
+        assert_eq!(
+            parsed.assets[0].media_url.as_deref(),
+            Some("https://cdn.example.com/clip.mp4")
+        );
+    }
+
+    #[test]
+    fn detects_genuine_challenge_interstitials_and_checkpoint_json() {
+        // 1. Visible human verification page
+        let visible_challenge = r#"<html><head><title>Security Check</title></head><body><h1>Verify you are human</h1><p>Please complete the security check to continue.</p></body></html>"#;
+        assert_eq!(
+            classify_response_error(
+                200,
+                "https://www.instagram.com/p/ABC/",
+                visible_challenge,
+                SocialPlatform::Instagram
+            ),
+            SocialErrorKind::ChallengeOrAntiBot
+        );
+
+        // 2. Interactive reCAPTCHA widget + form
+        let form_challenge = r#"<html><body><form action="/checkpoint/verify/" method="post"><div class="g-recaptcha" data-sitekey="abc123"></div></form></body></html>"#;
+        assert_eq!(
+            classify_response_error(
+                403,
+                "https://www.instagram.com/p/ABC/",
+                form_challenge,
+                SocialPlatform::Instagram
+            ),
+            SocialErrorKind::ChallengeOrAntiBot
+        );
+
+        // 3. Explicit Instagram JSON challenge_required response
+        let json_challenge = r#"{"message":"challenge_required","challenge":{"url":"https://www.instagram.com/challenge/"},"status":"fail"}"#;
+        assert_eq!(
+            classify_response_error(
+                400,
+                "https://www.instagram.com/p/ABC/",
+                json_challenge,
+                SocialPlatform::Instagram
+            ),
+            SocialErrorKind::ChallengeOrAntiBot
+        );
+
+        // 4. Redirect to /challenge/ path
+        assert_eq!(
+            classify_response_error(
+                200,
+                "https://www.instagram.com/challenge/?next=/p/ABC/",
+                "<html><body></body></html>",
+                SocialPlatform::Instagram
             ),
             SocialErrorKind::ChallengeOrAntiBot
         );

@@ -1057,7 +1057,9 @@ export type SocialResolutionState =
   | 'preview_only'
   | 'media_resolved'
   | 'download_ready'
+  | 'awaiting_verification'
   | 'login_required'
+  | 'rate_limited'
   | 'unsupported'
   | 'media_unavailable';
 

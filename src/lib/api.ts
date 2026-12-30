@@ -37,6 +37,7 @@ import type {
   SocialDetectedUrl,
   SocialDownloadJob,
   SocialEnqueueResult,
+  SocialPostPreview,
   SocialResolveBatchResult,
   TagVerificationResult,
   TrackJob,
@@ -234,6 +235,8 @@ export const api = {
       forceRefresh,
       allowAuthenticatedRetry,
     }),
+  socialRetryWithAuthorizedSession: (url: string) =>
+    invoke<SocialPostPreview>('social_retry_with_authorized_session', { url }),
   socialEnqueueBatch: (request: SocialBatchRequest) =>
     invoke<SocialEnqueueResult>('social_enqueue_batch', { request }),
   socialListJobs: (limit = 300) => invoke<SocialDownloadJob[]>('social_list_jobs', { limit }),

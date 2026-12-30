@@ -103,6 +103,10 @@ impl SocialErrorKind {
             Self::LoginRequired | Self::PrivateContent | Self::AuthorizedFollowerRequired
         )
     }
+
+    pub fn is_challenge(&self) -> bool {
+        matches!(self, Self::ChallengeOrAntiBot)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -113,7 +117,9 @@ pub enum SocialResolutionState {
     PreviewOnly,
     MediaResolved,
     DownloadReady,
+    AwaitingVerification,
     LoginRequired,
+    RateLimited,
     Unsupported,
     MediaUnavailable,
 }
@@ -125,7 +131,9 @@ impl SocialResolutionState {
             Self::PreviewOnly => "preview_only",
             Self::MediaResolved => "media_resolved",
             Self::DownloadReady => "download_ready",
+            Self::AwaitingVerification => "awaiting_verification",
             Self::LoginRequired => "login_required",
+            Self::RateLimited => "rate_limited",
             Self::Unsupported => "unsupported",
             Self::MediaUnavailable => "media_unavailable",
         }
