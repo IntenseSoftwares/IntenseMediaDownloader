@@ -479,6 +479,78 @@ export interface CookieProfile {
   notes: string;
 }
 
+export type BrowserKind = 'chrome' | 'edge' | 'brave' | 'firefox';
+export type SocialScope = 'instagram' | 'facebook' | 'threads';
+
+export interface BrowserProfileInfo {
+  browser: BrowserKind;
+  browser_label: string;
+  profile_id: string;
+  display_name: string;
+  is_default: boolean;
+  cookie_db_exists: boolean;
+  running: boolean;
+  encryption_hint: string;
+  encryption_note: string | null;
+}
+
+export interface BrowserRunningStatus {
+  browser: BrowserKind;
+  browser_label: string;
+  running: boolean;
+  message: string;
+}
+
+export type BrowserImportErrorCode =
+  | 'consent_required'
+  | 'invalid_input'
+  | 'profile_not_found'
+  | 'browser_running'
+  | 'database_locked'
+  | 'unsupported_browser_encryption'
+  | 'no_matching_cookies'
+  | 'permission_denied'
+  | 'io_error';
+
+export interface BrowserImportError {
+  code: BrowserImportErrorCode;
+  message: string;
+  suggest_manual_export: boolean;
+  reference_url: string | null;
+}
+
+export interface BrowserImportResult {
+  ok: boolean;
+  profile: CookieProfile | null;
+  discarded_expired: number;
+  discarded_unselected: number;
+  error: BrowserImportError | null;
+}
+
+export type SessionVerifyStatus =
+  | 'session_available'
+  | 'session_accepted'
+  | 'session_expired'
+  | 'login_required'
+  | 'verification_required'
+  | 'unsupported_browser_encryption'
+  | 'no_matching_cookies'
+  | 'rate_limited'
+  | 'error';
+
+export interface SocialSessionVerificationResult {
+  status: SessionVerifyStatus;
+  label: string;
+  message: string;
+  profile_id: string | null;
+  profile_label: string | null;
+  cookie_count: number;
+  expired_count: number;
+  matching_domains: string[];
+  post_url: string | null;
+  preview: SocialPostPreview | null;
+}
+
 export interface DependencyStatus {
   id: string;
   name: string;

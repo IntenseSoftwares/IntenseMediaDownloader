@@ -2,8 +2,15 @@
   import { open } from '@tauri-apps/plugin-dialog';
   import Icon from '../components/Icon.svelte';
   import UpdaterPanel from '../components/UpdaterPanel.svelte';
+  import InstagramCookieTutorial from '../components/InstagramCookieTutorial.svelte';
+  import BrowserCookieImportModal from '../components/BrowserCookieImportModal.svelte';
   import imdIcon from '../assets/imd-icon.svg';
   import { api } from '../lib/api';
+  import {
+    applySocialCookieProfileSelection,
+    applyYouTubeCookieProfileSelection,
+    clearRemovedCookieProfile,
+  } from '../lib/cookieProfile';
   import { formatBytes } from '../lib/format';
   import { PAGE_TUTORIALS } from '../lib/tutorials';
   import type {
@@ -15,6 +22,7 @@
     DependencyReport,
     LogEvent,
     OptionalEngineStatus,
+    SocialSessionVerificationResult,
     TutorialState,
   } from '../lib/types';
 
@@ -111,6 +119,11 @@
   let optionalEngines = $state<OptionalEngineStatus[]>([]);
   let checkingOptional = $state(false);
   let cookies = $state<CookieProfile[]>([]);
+  let socialCookieLabel = $state('');
+  let verifyPostUrl = $state('');
+  let verifyingSession = $state(false);
+  let verifyResult = $state<SocialSessionVerificationResult | null>(null);
+  let showBrowserCookieModal = $state(false);
   let logs = $state<LogEvent[]>([]);
   let logFilter = $state('');
   let cacheSize = $state(0);
@@ -285,7 +298,7 @@
     }
   }
 
-  async function importCookie() {
+  async function importYouTubeCookie() {
     const selected = await open({
       filters: [{ name: 'Cookie Export', extensions: ['txt', 'json'] }],
     });
@@ -293,8 +306,8 @@
     try {
       const prof = await api.importCookieFile(selected, '');
       cookies = await api.listCookieProfiles();
-      draft.active_cookie_profile_id = prof.profile_id;
-      setNote(`Imported "${prof.label}" (${prof.notes}). Raw values are never shown or logged.`, 'ok');
+      draft = applyYouTubeCookieProfileSelection(draft, prof.profile_id);
+      setNote(`Imported YouTube cookie profile "${prof.label}" (${prof.notes}). Raw values are never shown or logged.`, 'ok');
     } catch (e) {
       setNote(`Cookie import failed: ${e}`, 'err');
     }
@@ -302,15 +315,22 @@
 
   async function importSocialCookie() {
     const selected = await open({
-      filters: [{ name: 'Cookie Export', extensions: ['txt', 'json'] }],
+      filters: [{ name: 'Netscape cookies.txt / JSON', extensions: ['txt', 'json'] }],
     });
     if (typeof selected !== 'string') return;
     try {
-      const prof = await api.importCookieFile(selected, '');
+      const label = socialCookieLabel.trim() || 'Instagram - Chrome';
+      const prof = await api.importSocialCookieFile(selected, label, [
+        'instagram',
+        'facebook',
+        'threads',
+      ]);
       cookies = await api.listCookieProfiles();
-      draft.active_social_cookie_profile_id = prof.profile_id;
+      draft = applySocialCookieProfileSelection(draft, prof.profile_id);
+      socialCookieLabel = '';
+      verifyResult = null;
       setNote(
-        `Imported social session "${prof.label}" (${prof.notes}). Enable optional authenticated fallback if desired and click Save Settings. Raw values are never shown or logged.`,
+        `Imported social session "${prof.label}" (${prof.notes}). Enable "Enable optional authenticated fallback" and click Save Settings. Raw values are never shown or logged.`,
         'ok',
       );
     } catch (e) {
@@ -318,9 +338,44 @@
     }
   }
 
+  async function handleBrowserSocialImported(prof: CookieProfile) {
+    showBrowserCookieModal = false;
+    cookies = await api.listCookieProfiles();
+    draft = applySocialCookieProfileSelection(draft, prof.profile_id);
+    verifyResult = null;
+    setNote(
+      `Imported social session "${prof.label}" (${prof.notes}). Enable "Enable optional authenticated fallback" and click Save Settings.`,
+      'ok',
+    );
+  }
+
+  async function verifySocialSession() {
+    verifyingSession = true;
+    verifyResult = null;
+    try {
+      const res = await api.socialVerifySession(
+        draft.active_social_cookie_profile_id,
+        verifyPostUrl.trim() || null,
+      );
+      verifyResult = res;
+      cookies = await api.listCookieProfiles();
+      const kind =
+        res.status === 'session_accepted'
+          ? 'ok'
+          : res.status === 'session_available'
+            ? 'info'
+            : 'err';
+      setNote(`${res.label}: ${res.message}`, kind);
+    } catch (e) {
+      setNote(`Session verification failed: ${e}`, 'err');
+    } finally {
+      verifyingSession = false;
+    }
+  }
+
   async function removeCookie(id: string) {
     await api.removeCookieProfile(id);
-    if (draft.active_cookie_profile_id === id) draft.active_cookie_profile_id = null;
+    draft = clearRemovedCookieProfile(draft, id);
     cookies = await api.listCookieProfiles();
   }
 
@@ -721,7 +776,7 @@
             <h3 class="section-title">Optional Cookie Profiles (Non-Spotify Only)</h3>
             <p class="muted" style="margin: 2px 0 0;">Spotify domains are stripped automatically. Raw cookie values are never displayed or logged.</p>
           </div>
-          <button class="btn" onclick={importCookie}>Import cookies.txt / JSON</button>
+          <button class="btn" onclick={importYouTubeCookie}>Import cookies.txt / JSON</button>
         </div>
         {#if cookies.length === 0}
           <div class="muted">No optional cookie profiles configured.</div>
@@ -879,26 +934,46 @@
         </div>
       </div>
 
-      <div class="panel">
+      <div class="panel" id="social-authentication-panel">
         <div class="section-head">
           <div>
-            <h3 class="section-title">Optional Authenticated Session (Private / Login-Gated Content Only)</h3>
+            <h3 class="section-title">Authentication — Optional Social Session</h3>
             <p class="muted" style="margin: 2px 0 0;">
               Disabled by default. Stored locally encrypted with Windows DPAPI. Passwords are never collected and cookies are never uploaded.
+              Social imports update <code>Active Social Cookie Profile</code> without changing your YouTube cookie profile.
             </p>
           </div>
-          <div class="row" style="gap: 6px;">
-            <button class="btn btn-sm" onclick={importSocialCookie}>Import Session File</button>
-            <button class="btn btn-sm" onclick={async () => { const n = await api.socialClearPreviewCache(); setNote(`Cleared ${n} cached preview(s).`, 'ok'); }}>Clear Preview Cache</button>
-            <button class="btn btn-danger btn-sm" onclick={async () => {
-              const n = await api.socialClearSessions();
-              draft.social_auth_enabled = false;
-              draft.active_social_cookie_profile_id = null;
-              cookies = await api.listCookieProfiles();
-              setNote(`Cleared ${n} social session cookie(s); authentication disabled.`, 'ok');
-            }}>Clear Social Session Data</button>
-          </div>
         </div>
+
+        <div class="row" style="gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+          <input
+            class="input"
+            style="min-width: 220px; max-width: 280px;"
+            bind:value={socialCookieLabel}
+            placeholder="Profile label (e.g. Instagram - Chrome)"
+            aria-label="Social session profile label"
+          />
+          <button class="btn btn-primary btn-sm" onclick={importSocialCookie}>
+            <Icon name="upload" size={13} /> Import Netscape cookies.txt
+          </button>
+          <button class="btn btn-sm" onclick={() => (showBrowserCookieModal = true)}>
+            <Icon name="globe" size={13} /> Import from Browser
+          </button>
+          <button class="btn btn-sm" onclick={async () => { const n = await api.socialClearPreviewCache(); setNote(`Cleared ${n} cached preview(s).`, 'ok'); }}>
+            Clear Preview Cache
+          </button>
+          <button class="btn btn-danger btn-sm" onclick={async () => {
+            const n = await api.socialClearSessions();
+            draft.social_auth_enabled = false;
+            draft.active_social_cookie_profile_id = null;
+            verifyResult = null;
+            cookies = await api.listCookieProfiles();
+            setNote(`Cleared ${n} social session cookie(s); authentication disabled.`, 'ok');
+          }}>
+            Clear Social Session Data
+          </button>
+        </div>
+
         <div class="setting-row">
           <div class="setting-meta">
             <div class="name">Enable optional authenticated fallback</div>
@@ -920,6 +995,86 @@
             </select>
           </div>
         </div>
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Verify Session</div>
+            <div class="desc">Optional post URL to test whether the selected session is accepted by the platform. Cookie existence alone does not confirm access.</div>
+          </div>
+          <div class="setting-ctrl" style="width: 380px; gap: 6px;">
+            <input
+              class="input"
+              bind:value={verifyPostUrl}
+              placeholder="Optional Instagram / FB / Threads post URL"
+              aria-label="Post URL for session verification"
+            />
+            <button
+              class="btn btn-sm"
+              disabled={verifyingSession || !draft.active_social_cookie_profile_id}
+              onclick={verifySocialSession}
+            >
+              {verifyingSession ? 'Verifying…' : 'Verify Session'}
+            </button>
+          </div>
+        </div>
+
+        {#if verifyResult}
+          <div
+            class="notice {verifyResult.status === 'session_accepted' ? 'notice-ok' : verifyResult.status === 'session_available' ? 'notice-info' : 'notice-warn'}"
+            style="margin-top: 8px; font-size: 12.5px;"
+          >
+            <div>
+              <strong>{verifyResult.label}</strong> — {verifyResult.message}
+              {#if verifyResult.matching_domains.length > 0}
+                <div class="muted mono" style="font-size: 11px; margin-top: 2px;">
+                  Domains: {verifyResult.matching_domains.join(', ')} ({verifyResult.cookie_count} active{verifyResult.expired_count > 0 ? `, ${verifyResult.expired_count} expired` : ''})
+                </div>
+              {/if}
+            </div>
+          </div>
+        {/if}
+
+        {#if cookies.length > 0}
+          <div class="table-wrap" style="margin-top: 12px;">
+            <table class="data-table">
+              <thead><tr><th>Label</th><th>Source</th><th>Count</th><th>Domains</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody>
+                {#each cookies as ck (ck.profile_id)}
+                  <tr>
+                    <td>
+                      {ck.label}
+                      {#if draft.active_social_cookie_profile_id === ck.profile_id}
+                        <span class="badge badge-ok" style="margin-left: 6px;">Active Social</span>
+                      {/if}
+                    </td>
+                    <td class="muted">{ck.browser_name ? `${ck.browser_name}${ck.browser_profile ? ` (${ck.browser_profile})` : ''}` : ck.source_type}</td>
+                    <td>{ck.cookie_count}</td>
+                    <td class="muted cell-truncate">{ck.domains.join(', ') || '—'}</td>
+                    <td><span class="badge {ck.status === 'valid' ? 'badge-ok' : 'badge-warn'}">{ck.status}</span></td>
+                    <td>
+                      <div class="row" style="gap: 4px;">
+                        <button class="btn btn-sm" onclick={() => testCookie(ck.profile_id)}>Inspect</button>
+                        <button class="btn btn-danger btn-sm" onclick={() => removeCookie(ck.profile_id)}>Remove</button>
+                      </div>
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      </div>
+
+      <div class="panel" id="social-authentication-help">
+        <div class="section-head" style="margin-bottom: 10px;">
+          <div>
+            <h3 class="section-title">Authentication Help</h3>
+            <p class="muted" style="margin: 2px 0 0;">Step-by-step instructions for exporting or importing your own social browser session.</p>
+          </div>
+        </div>
+        <InstagramCookieTutorial
+          onImportNetscape={importSocialCookie}
+          onImportBrowser={() => (showBrowserCookieModal = true)}
+        />
       </div>
 
     {:else if activeSection === 'notifications'}
@@ -1465,7 +1620,7 @@
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '4.4.1'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '4.4.2'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>
@@ -1511,3 +1666,15 @@
     {/if}
   </div>
 </div>
+
+{#if showBrowserCookieModal}
+  <BrowserCookieImportModal
+    initialScopes={['instagram']}
+    onImported={handleBrowserSocialImported}
+    onFallbackToNetscape={() => {
+      showBrowserCookieModal = false;
+      importSocialCookie();
+    }}
+    onClose={() => (showBrowserCookieModal = false)}
+  />
+{/if}

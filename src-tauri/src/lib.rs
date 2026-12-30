@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod artwork;
+pub mod browser_cookies;
 pub mod bulk_import;
 pub mod clipboard;
 pub mod constants;
@@ -1754,6 +1755,288 @@ fn remove_cookie_profile(state: State<'_, AppState>, profile_id: String) {
     state.cookies.remove_profile(&profile_id);
 }
 
+#[tauri::command]
+fn browser_cookie_list_profiles() -> Vec<crate::browser_cookies::BrowserProfileInfo> {
+    crate::browser_cookies::import::list_detected_profiles()
+}
+
+#[tauri::command]
+fn browser_cookie_check_running(
+    browser: crate::browser_cookies::BrowserKind,
+) -> crate::browser_cookies::BrowserRunningStatus {
+    crate::browser_cookies::import::check_browser_running_status(browser)
+}
+
+#[tauri::command]
+fn import_social_cookie_file(
+    state: State<'_, AppState>,
+    path: String,
+    label: String,
+    scopes: Option<Vec<crate::browser_cookies::SocialScope>>,
+) -> Result<CookieProfile, String> {
+    let p = Path::new(&path);
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let scope_list = scopes.unwrap_or_default();
+    let prof = if ext == "json" {
+        state
+            .cookies
+            .import_social_json_export(p, &label, &scope_list)?
+    } else {
+        state
+            .cookies
+            .import_social_netscape_file(p, &label, &scope_list)?
+    };
+    state.logs.info(
+        "auth",
+        format!(
+            "Imported social cookie profile '{}' ({} cookie(s) across {} domain(s); values masked)",
+            prof.label,
+            prof.cookie_count,
+            prof.domains.len()
+        ),
+        "",
+        None,
+    );
+    Ok(prof)
+}
+
+#[tauri::command]
+fn import_social_browser_cookies(
+    state: State<'_, AppState>,
+    browser: crate::browser_cookies::BrowserKind,
+    profile_id: String,
+    scopes: Vec<crate::browser_cookies::SocialScope>,
+    consent_granted: bool,
+    label: String,
+) -> crate::browser_cookies::BrowserImportResult {
+    let res = crate::browser_cookies::import::import_social_from_browser(
+        &state.cookies,
+        browser,
+        &profile_id,
+        &scopes,
+        consent_granted,
+        &label,
+    );
+    if let Some(ref prof) = res.profile {
+        state.logs.info(
+            "auth",
+            format!(
+                "Imported social browser session '{}' from {} ({} cookie(s); values masked)",
+                prof.label,
+                browser.display_name(),
+                prof.cookie_count
+            ),
+            "",
+            None,
+        );
+    } else if let Some(ref err) = res.error {
+        state.logs.warn(
+            "auth",
+            format!(
+                "Browser cookie import unavailable for {} ({:?})",
+                browser.display_name(),
+                err.code
+            ),
+            &err.message,
+            None,
+        );
+    }
+    res
+}
+
+#[tauri::command]
+async fn social_verify_session(
+    state: State<'_, AppState>,
+    profile_id: Option<String>,
+    post_url: Option<String>,
+) -> Result<crate::browser_cookies::SocialSessionVerificationResult, String> {
+    use crate::browser_cookies::{SessionVerifyStatus, SocialSessionVerificationResult};
+    let settings = state.settings.get();
+    let target_id = profile_id
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| settings.active_social_cookie_profile_id.clone());
+
+    let Some(pid) = target_id else {
+        return Ok(SocialSessionVerificationResult {
+            status: SessionVerifyStatus::NoMatchingCookies,
+            label: "No matching social cookies found".to_string(),
+            message: "No social cookie profile is selected. Import cookies.txt or import from a browser first.".to_string(),
+            profile_id: None,
+            profile_label: None,
+            cookie_count: 0,
+            expired_count: 0,
+            matching_domains: Vec::new(),
+            post_url,
+            preview: None,
+        });
+    };
+
+    let (prof, valid_count, expired_count, matching_domains) =
+        match state.cookies.inspect_social_profile(&pid) {
+            Ok(info) => info,
+            Err(e) => {
+                return Ok(SocialSessionVerificationResult {
+                    status: SessionVerifyStatus::Error,
+                    label: "Session unavailable".to_string(),
+                    message: e,
+                    profile_id: Some(pid),
+                    profile_label: None,
+                    cookie_count: 0,
+                    expired_count: 0,
+                    matching_domains: Vec::new(),
+                    post_url,
+                    preview: None,
+                });
+            }
+        };
+
+    if valid_count == 0 {
+        let (status, label, message) = if expired_count > 0 {
+            (
+                SessionVerifyStatus::SessionExpired,
+                "Session expired",
+                format!(
+                    "All {expired_count} matching social cookie(s) in '{}' have expired. Complete verification in your browser and export a fresh cookies.txt file.",
+                    prof.label
+                ),
+            )
+        } else {
+            (
+                SessionVerifyStatus::NoMatchingCookies,
+                "No matching social cookies found",
+                format!(
+                    "Profile '{}' contains no valid Instagram, Facebook, or Threads cookies.",
+                    prof.label
+                ),
+            )
+        };
+        return Ok(SocialSessionVerificationResult {
+            status,
+            label: label.to_string(),
+            message,
+            profile_id: Some(prof.profile_id),
+            profile_label: Some(prof.label),
+            cookie_count: 0,
+            expired_count,
+            matching_domains,
+            post_url,
+            preview: None,
+        });
+    }
+
+    let trimmed_url = post_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let Some(test_url) = trimmed_url else {
+        return Ok(SocialSessionVerificationResult {
+            status: SessionVerifyStatus::SessionAvailable,
+            label: "Session available".to_string(),
+            message: format!(
+                "Found {valid_count} non-expired social cookie(s) across {}. Presence of cookies does not prove the platform accepts the session — verify against a specific post URL to test access.",
+                matching_domains.join(", ")
+            ),
+            profile_id: Some(prof.profile_id),
+            profile_label: Some(prof.label),
+            cookie_count: valid_count,
+            expired_count,
+            matching_domains,
+            post_url: None,
+            preview: None,
+        });
+    };
+
+    // Perform a single explicit check against the target post without mutating saved settings.
+    let mut check_cfg = settings.clone();
+    check_cfg.social_auth_enabled = true;
+    check_cfg.active_social_cookie_profile_id = Some(pid.clone());
+    match state
+        .social
+        .resolve_url_with_authorized_session(test_url, &check_cfg)
+        .await
+    {
+        Ok(preview) => {
+            let (status, label, message) = if preview.media_downloadable {
+                (
+                    SessionVerifyStatus::SessionAccepted,
+                    "Session accepted",
+                    format!(
+                        "Verified against the post: resolved {} downloadable media item(s) using '{}'.",
+                        preview.assets.iter().filter(|a| a.downloadable).count(),
+                        prof.label
+                    ),
+                )
+            } else if preview.error_kind == crate::social::SocialErrorKind::ChallengeOrAntiBot {
+                (
+                    SessionVerifyStatus::VerificationRequired,
+                    "Verification still required",
+                    "The platform still requested browser verification/CAPTCHA. Open the post in your browser, complete verification personally, export a fresh session, and retry.".to_string(),
+                )
+            } else if preview.error_kind == crate::social::SocialErrorKind::RateLimited {
+                (
+                    SessionVerifyStatus::RateLimited,
+                    "Rate limited",
+                    preview.error_message.clone().unwrap_or_else(|| {
+                        "The platform temporarily rate-limited requests (HTTP 429). Wait before retrying.".to_string()
+                    }),
+                )
+            } else if preview.error_kind.requires_auth() {
+                let err_low = preview
+                    .error_message
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase();
+                if err_low.contains("expired") || err_low.contains("invalid") {
+                    (
+                        SessionVerifyStatus::SessionExpired,
+                        "Session expired",
+                        "This session appears expired or refused. Sign in again in your browser and export a fresh cookies.txt file.".to_string(),
+                    )
+                } else {
+                    (
+                        SessionVerifyStatus::LoginRequired,
+                        "Login required",
+                        "The platform still required login or account access for this post. Confirm you can open the post while logged in to this account, then export a fresh session.".to_string(),
+                    )
+                }
+            } else {
+                (
+                    SessionVerifyStatus::Error,
+                    "Could not confirm session",
+                    preview.error_message.clone().unwrap_or_else(|| {
+                        "No downloadable media could be verified for this post.".to_string()
+                    }),
+                )
+            };
+            Ok(SocialSessionVerificationResult {
+                status,
+                label: label.to_string(),
+                message,
+                profile_id: Some(prof.profile_id),
+                profile_label: Some(prof.label),
+                cookie_count: valid_count,
+                expired_count,
+                matching_domains,
+                post_url: Some(test_url.to_string()),
+                preview: Some(preview),
+            })
+        }
+        Err(e) => Ok(SocialSessionVerificationResult {
+            status: SessionVerifyStatus::Error,
+            label: "Verification failed".to_string(),
+            message: e,
+            profile_id: Some(prof.profile_id),
+            profile_label: Some(prof.label),
+            cookie_count: valid_count,
+            expired_count,
+            matching_domains,
+            post_url: Some(test_url.to_string()),
+            preview: None,
+        }),
+    }
+}
+
 // ── Dependencies & Updates ──────────────────────────────────────────────────
 #[tauri::command]
 fn get_cached_dependencies(state: State<'_, AppState>) -> Option<DependencyReport> {
@@ -2694,6 +2977,11 @@ pub fn run() {
             import_cookie_file,
             test_cookie_profile,
             remove_cookie_profile,
+            browser_cookie_list_profiles,
+            browser_cookie_check_running,
+            import_social_cookie_file,
+            import_social_browser_cookies,
+            social_verify_session,
             get_cached_dependencies,
             check_dependencies,
             install_dependency,

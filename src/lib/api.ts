@@ -6,6 +6,10 @@ import type {
   AppInfo,
   AppSettings,
   AppUpdateStatus,
+  BrowserImportResult,
+  BrowserKind,
+  BrowserProfileInfo,
+  BrowserRunningStatus,
   BulkExtractResult,
   BulkImportDetail,
   BulkImportItem,
@@ -39,6 +43,8 @@ import type {
   SocialEnqueueResult,
   SocialPostPreview,
   SocialResolveBatchResult,
+  SocialScope,
+  SocialSessionVerificationResult,
   TagVerificationResult,
   TrackJob,
   TrackMetadata,
@@ -274,6 +280,35 @@ export const api = {
   listCookieProfiles: () => invoke<CookieProfile[]>('list_cookie_profiles'),
   importCookieFile: (path: string, label: string) =>
     invoke<CookieProfile>('import_cookie_file', { path, label }),
+  importSocialCookieFile: (path: string, label: string, scopes?: SocialScope[]) =>
+    invoke<CookieProfile>('import_social_cookie_file', {
+      path,
+      label,
+      scopes: scopes ?? null,
+    }),
+  browserCookieListProfiles: () =>
+    invoke<BrowserProfileInfo[]>('browser_cookie_list_profiles'),
+  browserCookieCheckRunning: (browser: BrowserKind) =>
+    invoke<BrowserRunningStatus>('browser_cookie_check_running', { browser }),
+  importSocialBrowserCookies: (
+    browser: BrowserKind,
+    profileId: string,
+    scopes: SocialScope[],
+    consentGranted: boolean,
+    label: string,
+  ) =>
+    invoke<BrowserImportResult>('import_social_browser_cookies', {
+      browser,
+      profileId,
+      scopes,
+      consentGranted,
+      label,
+    }),
+  socialVerifySession: (profileId?: string | null, postUrl?: string | null) =>
+    invoke<SocialSessionVerificationResult>('social_verify_session', {
+      profileId: profileId ?? null,
+      postUrl: postUrl ?? null,
+    }),
   testCookieProfile: (profileId: string) =>
     invoke<CookieProfile>('test_cookie_profile', { profileId }),
   removeCookieProfile: (profileId: string) =>

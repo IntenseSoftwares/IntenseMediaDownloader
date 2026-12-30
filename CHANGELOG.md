@@ -4,6 +4,35 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [4.4.2] — Guided Instagram Session Import & Direct Browser Cookie Extraction
+
+### Added
+- **Guided Instagram session import tutorial (`src/components/InstagramCookieTutorial.svelte`, `src/views/SocialView.svelte`, `src/views/SettingsView.svelte`):**
+  - Added step-by-step **How to import your Instagram session** guide covering **Method 1 — Export cookies.txt (recommended)** using the third-party `Get cookies.txt LOCALLY` Chrome Web Store extension (with direct clickable link, explicit non-affiliation notice, Netscape export instructions, and visual reference card) and **Method 2 — Import directly from browser**.
+  - Added contextual **Having trouble downloading this post?** recovery section inside Social Media preview cards (shown only when login or browser verification is required, or when opened manually) with direct **Import cookies.txt**, **Import from Browser**, **Verify Session**, and **How to import your Instagram session** controls — without leaving the preview card or losing the post URL.
+  - Added a small **How to import cookies** link in the Social Media header and persistent **Authentication Help** panel under **Settings → Social Media**.
+- **Modular consent-gated Rust browser cookie import service (`src-tauri/src/browser_cookies/`):**
+  - Created `mod.rs`, `discovery.rs`, `profiles.rs`, `chromium.rs`, `firefox.rs`, `cookie_filter.rs`, and `import.rs` without touching `providers.rs`.
+  - Discovers only standard OS profile locations for **Google Chrome**, **Microsoft Edge**, **Brave**, and **Firefox** (including `profiles.ini` + `cookies.sqlite`).
+  - Detects running browsers read-only via Windows ToolHelp snapshot and asks the user to close them completely with a **Check Again** button (never terminates processes automatically).
+  - Strictly enforces Chrome 127+ **Application-Bound Encryption (`v20`)** boundaries — never bypasses ABE, never injects code, never impersonates browser executables, and never reads `app_bound_encrypted_key`, passwords, autofill, history, bookmarks, or unrelated site cookies. Reports `unsupported_browser_encryption` cleanly and directs users to Method 1.
+  - Supports legacy Windows Chromium `v10` AES-256-GCM cookies (via documented Windows DPAPI `CryptUnprotectData` + CNG `BCryptDecrypt` and Chrome v24+ `host_key` hash stripping) and Firefox `cookies.sqlite` via zero-overwritten temporary read-only snapshots.
+- **Strict social-domain cookie filtering & `CookieManager` integration (`src-tauri/src/cookies.rs`, `src-tauri/src/lib.rs`):**
+  - Added `import_social_netscape_file()`, `import_social_json_export()`, `import_social_browser_cookies()`, and `inspect_social_profile()` routing all imports through the existing Windows DPAPI-encrypted `CookieManager` (no new authentication database).
+  - Enforces strict per-platform domain allowlists (`instagram.com`/`cdninstagram.com`, `facebook.com`/`fb.com`/`fb.watch`/`fbcdn.net`, `threads.com`/`threads.net`/`instagram.com`), preserves `#HttpOnly_`, `Secure`, `path`, host-only vs domain-cookie status, and session cookies (`expiry = 0`), discards expired cookies, and always excludes Spotify, YouTube, Google, and unselected sites.
+  - Added `browser_cookie_list_profiles`, `browser_cookie_check_running`, `import_social_cookie_file`, `import_social_browser_cookies`, and `social_verify_session` Tauri commands.
+- **Explicit browser-import permission dialog (`src/components/BrowserCookieImportModal.svelte`):**
+  - Lists only actually detected browsers/profiles, lets the user pick social platforms explicitly, discloses exactly what will and will not be accessed, requires an unchecked consent checkbox before reading any profile, and handles running browsers and unsupported encryption honestly.
+- **Improved session verification & results:**
+  - Added **Verify Session** in both **Settings → Social Media → Authentication** and Social Media recovery cards reporting distinct statuses: **Session available**, **Session accepted**, **Session expired**, **Login required**, **Verification still required**, **Unsupported browser encryption**, and **No matching social cookies found** without exposing cookie values.
+- **Regression tests & documentation (`src-tauri/src/browser_cookies/`, `src-tauri/src/cookies.rs`, `src/lib/cookieProfile.test.mjs`):**
+  - Added unit tests for strict allowlist/expiry/session-cookie filtering, `v20` refusal, Firefox `profiles.ini` and `cookies.sqlite` reading, Chromium profile discovery, consent gating, DPAPI social-import round-trips, and YouTube vs Social cookie profile isolation.
+  - Updated `README.md`, `CHANGELOG.md`, `CITATION.cff`, `SECURITY.md`, `TROUBLESHOOTING.md`, and Wiki pages (`Home`, `Social-Media`, `Privacy-and-Security`, `Settings`, `Troubleshooting`).
+
+### Fixed
+- **Separated YouTube and Social cookie import helpers (`src/views/SettingsView.svelte`, `src/lib/cookieProfile.ts`):**
+  - Split into `importYouTubeCookie()` (updates `active_cookie_profile_id`) and `importSocialCookie()` (updates `active_social_cookie_profile_id` via strict social importer without touching YouTube selection), refreshed profile lists after import, and cleared removed profile IDs from both slots cleanly.
+
 ## [4.4.1] — Instagram Extraction Repair: Carousel Support, Precise Challenge Detection & Session Recovery
 
 ### Fixed

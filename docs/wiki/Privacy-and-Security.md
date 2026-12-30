@@ -18,7 +18,12 @@ See also `README.md#privacy` and `SECURITY.md` in the repository root.
 ## Credentials, Cookies & Signed URLs
 
 - **Spotify:** zero API keys and zero login credentials required; Spotify domains are stripped from imported Netscape cookie files so Spotify cookies are never stored or sent.
-- **Social Media cookies (optional, default OFF):** Encrypted at rest on Windows with **DPAPI** (`CryptProtectData` / `CryptUnprotectData`), masked in the UI, decrypted only into RAII-wiped ephemeral temp files for a single child-process call, and cleared immediately with **Clear Social Session Data**.
+- **Social Media cookies (optional, default OFF):**
+  - Supports **Method 1** (manual Netscape `cookies.txt` export via the third-party [`Get cookies.txt LOCALLY`](https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc) extension — not an Intense Softwares product) and **Method 2** (explicitly authorized read-only snapshot from detected local Chrome, Edge, Brave, or Firefox profiles).
+  - **Explicit consent & strict domain allowlist:** Direct browser reading requires an unchecked confirmation dialog and only queries cookies for the selected social platforms (`instagram.com`/`cdninstagram.com`, `facebook.com`/`fb.com`/`fb.watch`/`fbcdn.net`, `threads.com`/`threads.net`/`instagram.com`). Saved passwords, autofill data, browsing history, bookmarks, Spotify, YouTube, Google, and unrelated cookies are never accessed or retained.
+  - **No browser termination or security bypass:** IMD never terminates running browsers automatically, never injects code, never impersonates browser executables, and never bypasses Chrome 127+ [Application-Bound Encryption](https://security.googleblog.com/2024/07/improving-security-of-chrome-cookies-on.html) (`v20`). Temporary SQLite snapshots are zero-overwritten and deleted immediately on drop.
+  - **Encryption & isolation:** Stored encrypted at rest on Windows with **DPAPI** (`CryptProtectData` / `CryptUnprotectData`), isolated in `active_social_cookie_profile_id` (separate from YouTube's `active_cookie_profile_id`), masked in the UI, decrypted only into RAII-wiped ephemeral temp files for a single child-process call, and purged immediately with **Clear Social Session Data**.
+  - **No credentials or passwords:** IMD never requests Instagram passwords and never transmits cookies to Intense Softwares or any external telemetry service.
 - **Log redaction:** Raw cookie values, Meta session tokens, and expiring signed CDN query tokens (`oh`, `oe`, `sig`, `access_token`) are redacted from logs and never exposed to the frontend UI.
 - **Signed CDN URLs:** Held in memory only and refreshed from original post permalinks rather than saved in SQLite or metadata sidecars.
 

@@ -1,12 +1,16 @@
 <script lang="ts">
   import { open } from '@tauri-apps/plugin-dialog';
   import Icon from '../components/Icon.svelte';
+  import InstagramCookieTutorial from '../components/InstagramCookieTutorial.svelte';
+  import BrowserCookieImportModal from '../components/BrowserCookieImportModal.svelte';
   import { api } from '../lib/api';
+  import { applySocialCookieProfileSelection, isSocialCookieProfile } from '../lib/cookieProfile';
   import { formatBytes, formatDuration } from '../lib/format';
   import type {
     AppSettings,
     ConversionCapability,
     ConversionOptions,
+    CookieProfile,
     SocialBatchRecord,
     SocialDetectedUrl,
     SocialDownloadJob,
@@ -16,6 +20,8 @@
     SocialPlatform,
     SocialPostPreview,
     SocialResolutionState,
+    SocialScope,
+    SocialSessionVerificationResult,
   } from '../lib/types';
 
   interface Props {
@@ -24,11 +30,12 @@
     batches: SocialBatchRecord[];
     onRefresh: () => void;
     onOpenSettings: (section: string) => void;
+    onSettingsChange?: (next: AppSettings) => Promise<void>;
     onNavigateDownloads?: () => void;
     onStartTutorial?: () => void;
   }
 
-  let { settings, jobs, batches, onRefresh, onOpenSettings, onNavigateDownloads, onStartTutorial }: Props = $props();
+  let { settings, jobs, batches, onRefresh, onOpenSettings, onSettingsChange, onNavigateDownloads, onStartTutorial }: Props = $props();
 
   interface AssetSelectionState {
     selected: boolean;
@@ -57,25 +64,22 @@
 
   let resolving = $state(false);
   let retryingSessionUrl = $state<string | null>(null);
+  let verifyingPostUrl = $state<string | null>(null);
   let queueing = $state(false);
   let errorMsg = $state('');
   let feedback = $state('');
   let socialCookieProfileValid = $state(false);
-
-  const SOCIAL_DOMAINS = [
-    'instagram.com',
-    'cdninstagram.com',
-    'threads.net',
-    'threads.com',
-    'facebook.com',
-    'fb.com',
-    'fb.watch',
-    'fbcdn.net',
-    'meta.com',
-  ];
+  let showTutorialModal = $state(false);
+  let showBrowserImportModal = $state(false);
+  let browserImportScopes = $state<SocialScope[]>(['instagram']);
+  let activeTutorialPostKeys = $state<Set<string>>(new Set());
+  let verifyResultsByUrl = $state<Record<string, SocialSessionVerificationResult>>({});
+  let cookieCheckTick = $state(0);
 
   $effect(() => {
     const profileId = settings.active_social_cookie_profile_id;
+    const _tick = cookieCheckTick;
+    void _tick;
     if (!profileId) {
       socialCookieProfileValid = false;
       return;
@@ -85,12 +89,7 @@
       .then((profiles) => {
         const match = profiles.find((p) => p.profile_id === profileId);
         socialCookieProfileValid = Boolean(
-          match &&
-            match.status === 'valid' &&
-            match.domains.some((d) => {
-              const low = d.toLowerCase();
-              return SOCIAL_DOMAINS.some((sd) => low === sd || low.endsWith(`.${sd}`));
-            }),
+          match && match.status === 'valid' && isSocialCookieProfile(match),
         );
       })
       .catch(() => {
@@ -311,6 +310,103 @@
       errorMsg = String(e);
     } finally {
       resolving = false;
+    }
+  }
+
+  function togglePostTutorial(key: string) {
+    const next = new Set(activeTutorialPostKeys);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    activeTutorialPostKeys = next;
+  }
+
+  async function persistSocialCookieProfile(prof: CookieProfile) {
+    const next = applySocialCookieProfileSelection($state.snapshot(settings), prof.profile_id);
+    if (onSettingsChange) {
+      await onSettingsChange(next);
+    } else {
+      await api.saveSettings(next);
+    }
+    cookieCheckTick++;
+  }
+
+  async function toggleAuthenticatedFallback(enabled: boolean) {
+    const next: AppSettings = {
+      ...$state.snapshot(settings),
+      social_auth_enabled: enabled,
+    };
+    if (onSettingsChange) {
+      await onSettingsChange(next);
+    } else {
+      await api.saveSettings(next);
+    }
+    feedback = enabled
+      ? 'Optional authenticated fallback enabled. You can now click Retry with Authorized Session.'
+      : 'Optional authenticated fallback disabled.';
+  }
+
+  async function importNetscapeForSocial(platform?: SocialPlatform) {
+    const selected = await open({
+      filters: [{ name: 'Netscape cookies.txt / JSON', extensions: ['txt', 'json'] }],
+    });
+    if (typeof selected !== 'string') return;
+    errorMsg = '';
+    feedback = '';
+    try {
+      const label = platform ? `${platformLabel(platform)} - Chrome` : 'Instagram - Chrome';
+      const scopes: SocialScope[] = platform ? [platform] : ['instagram', 'facebook', 'threads'];
+      const prof = await api.importSocialCookieFile(selected, label, scopes);
+      await persistSocialCookieProfile(prof);
+      showTutorialModal = false;
+      feedback = `Imported "${prof.label}" (${prof.cookie_count} cookie(s), encrypted locally). ${settings.social_auth_enabled ? 'Click Verify Session or Retry with Authorized Session.' : 'Enable "Enable optional authenticated fallback" below, then click Retry with Authorized Session.'}`;
+    } catch (e) {
+      errorMsg = `Cookie import failed: ${e}`;
+    }
+  }
+
+  function openBrowserImport(platform?: SocialPlatform) {
+    browserImportScopes = platform ? [platform] : ['instagram'];
+    showTutorialModal = false;
+    showBrowserImportModal = true;
+  }
+
+  async function handleBrowserImported(prof: CookieProfile) {
+    showBrowserImportModal = false;
+    errorMsg = '';
+    await persistSocialCookieProfile(prof);
+    feedback = `Imported "${prof.label}" (${prof.cookie_count} cookie(s), encrypted locally). ${settings.social_auth_enabled ? 'Click Verify Session or Retry with Authorized Session.' : 'Enable "Enable optional authenticated fallback" below, then click Retry with Authorized Session.'}`;
+  }
+
+  async function verifySessionAgainstPost(post: SocialPostPreview) {
+    verifyingPostUrl = post.permalink;
+    errorMsg = '';
+    feedback = '';
+    try {
+      const res = await api.socialVerifySession(
+        settings.active_social_cookie_profile_id,
+        post.permalink,
+      );
+      verifyResultsByUrl = { ...verifyResultsByUrl, [post.permalink]: res };
+      if (res.preview) {
+        const updated = res.preview;
+        const pk = postKey(updated);
+        const idx = previews.findIndex((p) => postKey(p) === pk || p.permalink === post.permalink);
+        if (idx >= 0) {
+          previews = previews.map((p, i) => (i === idx ? updated : p));
+        }
+        const nextStates: Record<string, AssetSelectionState> = { ...assetStates };
+        for (const a of updated.assets) {
+          const k = assetKey(updated, a);
+          if (!nextStates[k]) nextStates[k] = defaultAssetState(a);
+          await ensureCapabilities(a.original_format);
+        }
+        assetStates = nextStates;
+      }
+      feedback = `${res.label}: ${res.message}`;
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      verifyingPostUrl = null;
     }
   }
 
@@ -639,6 +735,9 @@
         <Icon name="download" size={14} /> Manage in Downloads
       </button>
     {/if}
+    <button class="btn btn-ghost btn-sm" onclick={() => (showTutorialModal = true)} title="Step-by-step guide to importing Instagram cookies">
+      <Icon name="help" size={13} /> How to import cookies
+    </button>
     <button class="btn btn-ghost btn-sm" data-tour="social-auth-link" onclick={() => onOpenSettings('social')} title="Optional social authentication settings">
       <Icon name="lock" size={13} /> Auth
     </button>
@@ -900,38 +999,82 @@
 
       <!-- Browser verification required (genuine CAPTCHA / checkpoint challenge) -->
       {#if rState === 'awaiting_verification' || post.error_kind === 'challenge_or_anti_bot'}
-        <div class="notice notice-warn" style="display: flex; flex-direction: column; gap: 8px;">
+        {@const vRes = verifyResultsByUrl[post.permalink]}
+        {@const pk = postKey(post)}
+        <div class="notice notice-warn" style="display: flex; flex-direction: column; gap: 10px;">
           <div class="row" style="gap: 6px; font-weight: 600;">
             <Icon name="shield" size={14} /> {platformLabel(post.platform)} requires browser verification
           </div>
           <div style="font-size: 12.5px;">
             {post.error_message || `${platformLabel(post.platform)} has temporarily restricted automated access to this post. Open it in your browser and complete any verification requested by ${platformLabel(post.platform)}. You can then retry using your own authorized session.`}
           </div>
-          {#if socialCookieProfileValid && !settings.social_auth_enabled}
-            <div class="muted" style="font-size: 11.5px;">
-              A social cookie profile is selected, but optional authenticated fallback is off in Settings → Social Media. Enable it and click Save Settings to use Retry with Authorized Session.
+          <div style="border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 8px;">
+            <div style="font-weight: 600; font-size: 12.5px;">Having trouble downloading this post?</div>
+            <div class="muted" style="font-size: 12px;">
+              IMD can use your existing {platformLabel(post.platform)} browser session — no password required. Recommended: export <strong>Netscape</strong> <code>cookies.txt</code> via <code>Get cookies.txt LOCALLY</code>.
             </div>
-          {/if}
-          <div class="row" style="gap: 8px; flex-wrap: wrap;">
-            <button class="btn btn-sm" onclick={() => api.openExternalUrl(post.permalink)}>
-              <Icon name="external" size={13} /> Open in Browser
-            </button>
-            <button class="btn btn-sm" onclick={() => onOpenSettings('social')}>
-              <Icon name="lock" size={13} /> Import Session
-            </button>
-            {#if authorizedSessionReady}
-              <button
-                class="btn btn-primary btn-sm"
-                disabled={retryingSessionUrl === post.permalink}
-                onclick={() => retryWithAuthorizedSession(post.permalink)}
-              >
-                <Icon name="refresh" size={13} />
-                {retryingSessionUrl === post.permalink ? 'Retrying…' : 'Retry with Authorized Session'}
+            <div class="row" style="gap: 8px; flex-wrap: wrap;">
+              <button class="btn btn-primary btn-sm" onclick={() => importNetscapeForSocial(post.platform)}>
+                <Icon name="upload" size={13} /> Import cookies.txt
               </button>
+              <button class="btn btn-sm" onclick={() => openBrowserImport(post.platform)}>
+                <Icon name="globe" size={13} /> Import from Browser
+              </button>
+              <button class="btn btn-sm" onclick={() => api.openExternalUrl(post.permalink)}>
+                <Icon name="external" size={13} /> Open in Browser
+              </button>
+              {#if socialCookieProfileValid}
+                <button
+                  class="btn btn-sm"
+                  disabled={verifyingPostUrl === post.permalink}
+                  onclick={() => verifySessionAgainstPost(post)}
+                >
+                  <Icon name="check" size={13} />
+                  {verifyingPostUrl === post.permalink ? 'Verifying…' : 'Verify Session'}
+                </button>
+              {/if}
+              {#if authorizedSessionReady}
+                <button
+                  class="btn btn-primary btn-sm"
+                  disabled={retryingSessionUrl === post.permalink}
+                  onclick={() => retryWithAuthorizedSession(post.permalink)}
+                >
+                  <Icon name="refresh" size={13} />
+                  {retryingSessionUrl === post.permalink ? 'Retrying…' : 'Retry with Authorized Session'}
+                </button>
+              {/if}
+              <button class="btn btn-ghost btn-sm" onclick={() => togglePostTutorial(pk)}>
+                {activeTutorialPostKeys.has(pk) ? 'Hide Guide' : 'How to import your Instagram session'}
+              </button>
+              <button class="btn btn-ghost btn-sm" onclick={() => dismissPreview(post)}>
+                Cancel
+              </button>
+            </div>
+            {#if socialCookieProfileValid && !settings.social_auth_enabled}
+              <label class="row" style="gap: 6px; font-size: 12px; cursor: pointer;">
+                <input
+                  type="checkbox"
+                  checked={settings.social_auth_enabled}
+                  onchange={(e) => toggleAuthenticatedFallback((e.currentTarget as HTMLInputElement).checked)}
+                />
+                <span>Enable optional authenticated fallback to use <strong>Retry with Authorized Session</strong></span>
+              </label>
             {/if}
-            <button class="btn btn-ghost btn-sm" onclick={() => dismissPreview(post)}>
-              Cancel
-            </button>
+            {#if vRes}
+              <div class="muted" style="font-size: 12px;">
+                <strong>{vRes.label}:</strong> {vRes.message}
+              </div>
+            {/if}
+            {#if activeTutorialPostKeys.has(pk)}
+              <div style="margin-top: 4px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px;">
+                <InstagramCookieTutorial
+                  compact={true}
+                  onImportNetscape={() => importNetscapeForSocial(post.platform)}
+                  onImportBrowser={() => openBrowserImport(post.platform)}
+                  onOpenSettingsAuth={() => onOpenSettings('social')}
+                />
+              </div>
+            {/if}
           </div>
         </div>
         {#if post.thumbnail_url && post.assets.length === 0}
@@ -950,36 +1093,85 @@
         {/if}
       <!-- Genuine auth walls / audience-restricted / private content -->
       {:else if post.status === 'awaiting_authorization' || rState === 'login_required'}
-        <div class="notice notice-warn" style="display: flex; flex-direction: column; gap: 8px;">
+        {@const vRes = verifyResultsByUrl[post.permalink]}
+        {@const pk = postKey(post)}
+        <div class="notice notice-warn" style="display: flex; flex-direction: column; gap: 10px;">
           <div class="row" style="gap: 6px; font-weight: 600;">
             <Icon name="lock" size={14} /> Awaiting authorization for {platformLabel(post.platform)}
           </div>
           <div style="font-size: 12.5px;">
             {post.error_message || `Open ${platformLabel(post.platform)}, sign in using your own account, import your session in Settings → Social Media, and retry.`}
           </div>
-          <div class="row" style="gap: 8px; flex-wrap: wrap;">
-            <button class="btn btn-sm" onclick={() => api.openExternalUrl(post.permalink)}>
-              <Icon name="external" size={13} /> Open in Browser
-            </button>
-            <button class="btn btn-sm" onclick={() => api.openExternalUrl(loginUrl(post.platform))}>
-              <Icon name="external" size={13} /> {platformLabel(post.platform)} Login
-            </button>
-            <button class="btn btn-sm" onclick={() => onOpenSettings('social')}>
-              <Icon name="settings" size={13} /> Social Auth Settings
-            </button>
-            {#if authorizedSessionReady}
-              <button
-                class="btn btn-primary btn-sm"
-                disabled={retryingSessionUrl === post.permalink}
-                onclick={() => retryWithAuthorizedSession(post.permalink)}
-              >
-                <Icon name="refresh" size={13} />
-                {retryingSessionUrl === post.permalink ? 'Retrying…' : 'Retry with Authorized Session'}
+          <div style="border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 8px;">
+            <div style="font-weight: 600; font-size: 12.5px;">Having trouble downloading this post?</div>
+            <div class="muted" style="font-size: 12px;">
+              IMD can use your existing {platformLabel(post.platform)} browser session — no password required. Recommended: export <strong>Netscape</strong> <code>cookies.txt</code> via <code>Get cookies.txt LOCALLY</code>.
+            </div>
+            <div class="row" style="gap: 8px; flex-wrap: wrap;">
+              <button class="btn btn-primary btn-sm" onclick={() => importNetscapeForSocial(post.platform)}>
+                <Icon name="upload" size={13} /> Import cookies.txt
               </button>
-            {:else}
-              <button class="btn btn-primary btn-sm" onclick={() => resolveAll(true, post.permalink)}>
-                <Icon name="refresh" size={13} /> Retry
+              <button class="btn btn-sm" onclick={() => openBrowserImport(post.platform)}>
+                <Icon name="globe" size={13} /> Import from Browser
               </button>
+              <button class="btn btn-sm" onclick={() => api.openExternalUrl(post.permalink)}>
+                <Icon name="external" size={13} /> Open in Browser
+              </button>
+              <button class="btn btn-sm" onclick={() => api.openExternalUrl(loginUrl(post.platform))}>
+                <Icon name="external" size={13} /> {platformLabel(post.platform)} Login
+              </button>
+              {#if socialCookieProfileValid}
+                <button
+                  class="btn btn-sm"
+                  disabled={verifyingPostUrl === post.permalink}
+                  onclick={() => verifySessionAgainstPost(post)}
+                >
+                  <Icon name="check" size={13} />
+                  {verifyingPostUrl === post.permalink ? 'Verifying…' : 'Verify Session'}
+                </button>
+              {/if}
+              {#if authorizedSessionReady}
+                <button
+                  class="btn btn-primary btn-sm"
+                  disabled={retryingSessionUrl === post.permalink}
+                  onclick={() => retryWithAuthorizedSession(post.permalink)}
+                >
+                  <Icon name="refresh" size={13} />
+                  {retryingSessionUrl === post.permalink ? 'Retrying…' : 'Retry with Authorized Session'}
+                </button>
+              {:else}
+                <button class="btn btn-sm" onclick={() => resolveAll(true, post.permalink)}>
+                  <Icon name="refresh" size={13} /> Retry
+                </button>
+              {/if}
+              <button class="btn btn-ghost btn-sm" onclick={() => togglePostTutorial(pk)}>
+                {activeTutorialPostKeys.has(pk) ? 'Hide Guide' : 'How to import your Instagram session'}
+              </button>
+            </div>
+            {#if socialCookieProfileValid && !settings.social_auth_enabled}
+              <label class="row" style="gap: 6px; font-size: 12px; cursor: pointer;">
+                <input
+                  type="checkbox"
+                  checked={settings.social_auth_enabled}
+                  onchange={(e) => toggleAuthenticatedFallback((e.currentTarget as HTMLInputElement).checked)}
+                />
+                <span>Enable optional authenticated fallback to use <strong>Retry with Authorized Session</strong></span>
+              </label>
+            {/if}
+            {#if vRes}
+              <div class="muted" style="font-size: 12px;">
+                <strong>{vRes.label}:</strong> {vRes.message}
+              </div>
+            {/if}
+            {#if activeTutorialPostKeys.has(pk)}
+              <div style="margin-top: 4px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px;">
+                <InstagramCookieTutorial
+                  compact={true}
+                  onImportNetscape={() => importNetscapeForSocial(post.platform)}
+                  onImportBrowser={() => openBrowserImport(post.platform)}
+                  onOpenSettingsAuth={() => onOpenSettings('social')}
+                />
+              </div>
             {/if}
           </div>
         </div>
@@ -1333,3 +1525,42 @@
     {/if}
   </section>
 </div>
+
+{#if showTutorialModal}
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="How to import your Instagram session">
+    <div class="modal" style="width: min(720px, 100%); max-height: 90vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <h2>How to import your Instagram session</h2>
+        <button class="btn btn-ghost btn-sm" onclick={() => (showTutorialModal = false)} aria-label="Close">
+          <Icon name="x" size={14} />
+        </button>
+      </div>
+      <div class="modal-body" style="overflow-y: auto;">
+        <InstagramCookieTutorial
+          onImportNetscape={() => importNetscapeForSocial('instagram')}
+          onImportBrowser={() => openBrowserImport('instagram')}
+          onOpenSettingsAuth={() => {
+            showTutorialModal = false;
+            onOpenSettings('social');
+          }}
+        />
+      </div>
+      <div class="modal-footer">
+        <button class="btn" onclick={() => (showTutorialModal = false)}>Close</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if showBrowserImportModal}
+  <BrowserCookieImportModal
+    initialScopes={browserImportScopes}
+    onImported={handleBrowserImported}
+    onFallbackToNetscape={() => {
+      const target = browserImportScopes[0];
+      showBrowserImportModal = false;
+      importNetscapeForSocial(target);
+    }}
+    onClose={() => (showBrowserImportModal = false)}
+  />
+{/if}

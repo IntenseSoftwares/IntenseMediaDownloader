@@ -932,7 +932,7 @@
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '4.4.1'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '4.4.2'}</div>
     </div>
   </aside>
 
@@ -988,6 +988,7 @@
           batches={socialBatches}
           onRefresh={refreshAll}
           onOpenSettings={openSettingsSection}
+          onSettingsChange={saveSettings}
           onNavigateDownloads={() => (activePage = 'downloads')}
           onStartTutorial={() => startPageTutorial('social')}
         />

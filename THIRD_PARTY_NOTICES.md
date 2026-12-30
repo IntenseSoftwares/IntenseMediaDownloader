@@ -65,6 +65,7 @@ The following projects were studied as technical and architectural references wh
 ## Platform APIs
 
 - **Meta Tokenless oEmbed APIs** (`instagram_oembed`, `threads_oembed`, `oembed_post`, `oembed_video` — public preview metadata only, respecting the documented 1,000 requests/endpoint/hour limit) — https://developers.facebook.com/docs/graph-api/reference/oembed-post/ and https://developers.facebook.com/docs/graph-api/reference/oembed-video/
-- **Windows DPAPI (`CryptProtectData` / `CryptUnprotectData`)** — Microsoft Windows platform API accessed via `windows-sys` (`Win32_Security_Cryptography`).
+- **Windows DPAPI (`CryptProtectData` / `CryptUnprotectData`), CNG (`BCryptDecrypt` AES-GCM), and ToolHelp (`CreateToolhelp32Snapshot`)** — Microsoft Windows platform APIs accessed via `windows-sys` (`Win32_Security_Cryptography`, `Win32_System_Diagnostics_ToolHelp`).
+- **Get cookies.txt LOCALLY** (recommended manual export extension, linked only — not bundled or affiliated with Intense Softwares) — https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc
 
 © 2026 Parijat Das, Intense Softwares.

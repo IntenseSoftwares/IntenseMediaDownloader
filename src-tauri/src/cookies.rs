@@ -5,6 +5,11 @@
 //!   deleting decrypted temporary files immediately when dropped.
 //! - Never logs, returns, or exposes raw cookie values. Always strips Spotify domains.
 
+use crate::browser_cookies::cookie_filter::{
+    is_domain_in_scopes, normalize_and_filter_records, normalize_domain_bare,
+    parse_netscape_records, records_to_netscape,
+};
+use crate::browser_cookies::{BrowserCookieRecord, BrowserKind, SocialScope};
 use crate::db::Database;
 use crate::models::{new_id, utc_now_iso, CookieProfile};
 use crate::paths::{get_cookies_dir, get_work_dir};
@@ -289,6 +294,361 @@ impl CookieManager {
         };
         self.db.save_cookie_profile(&profile)?;
         Ok(profile)
+    }
+
+    /// Imports a social-only Netscape `cookies.txt` file through strict domain & expiry filtering
+    /// and encrypts it at rest with Windows DPAPI (never stores unrelated or Spotify/YouTube/Google cookies).
+    pub fn import_social_netscape_file(
+        &self,
+        src: &Path,
+        label: &str,
+        scopes: &[SocialScope],
+    ) -> Result<CookieProfile, String> {
+        if !src.is_file() {
+            return Err(format!("Cookie file not found: {}", src.display()));
+        }
+        let active_scopes: Vec<SocialScope> = if scopes.is_empty() {
+            SocialScope::all().to_vec()
+        } else {
+            scopes.to_vec()
+        };
+        let raw = std::fs::read_to_string(src).map_err(|e| e.to_string())?;
+        let parsed = parse_netscape_records(&raw);
+        let now_unix = chrono::Utc::now().timestamp();
+        let filtered = normalize_and_filter_records(parsed, &active_scopes, now_unix);
+        if filtered.records.is_empty() {
+            let extra = if filtered.discarded_expired > 0 {
+                format!(" ({} matching cookie(s) were expired.)", filtered.discarded_expired)
+            } else {
+                String::new()
+            };
+            return Err(format!(
+                "No valid, non-expired social cookies found in Netscape cookies.txt file.{extra} Make sure you selected Netscape format while on instagram.com, facebook.com, or threads.com."
+            ));
+        }
+
+        let profile_id = new_id("ck");
+        let dst = self.storage_dir.join(format!(
+            "{profile_id}.{}",
+            if cfg!(target_os = "windows") {
+                "cookies.dpapi"
+            } else {
+                "cookies.txt"
+            }
+        ));
+        let serialized = records_to_netscape(&filtered.records);
+        write_protected_cookie_file(&dst, &serialized)?;
+
+        let mut sorted_domains = filtered.domains;
+        sorted_domains.truncate(25);
+        let protection_note = if cfg!(target_os = "windows") {
+            " Encrypted with Windows DPAPI."
+        } else {
+            ""
+        };
+        let mut detail_parts = vec![format!(
+            "Imported {} social cookie(s) across {} domain(s).",
+            filtered.records.len(),
+            sorted_domains.len()
+        )];
+        if filtered.discarded_expired > 0 {
+            detail_parts.push(format!(
+                "Discarded {} expired cookie(s).",
+                filtered.discarded_expired
+            ));
+        }
+        if filtered.discarded_unselected > 0 {
+            detail_parts.push(format!(
+                "Excluded {} unrelated/non-selected domain cookie(s).",
+                filtered.discarded_unselected
+            ));
+        }
+        let notes = format!("{}{protection_note}", detail_parts.join(" "));
+        let final_label = if label.trim().is_empty() {
+            if sorted_domains.iter().any(|d| d.contains("instagram")) {
+                "Instagram - Browser Export".to_string()
+            } else {
+                src.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Social Session")
+                    .to_string()
+            }
+        } else {
+            label.trim().to_string()
+        };
+
+        let profile = CookieProfile {
+            profile_id,
+            label: final_label,
+            source_type: if cfg!(target_os = "windows") {
+                "social_netscape_dpapi".to_string()
+            } else {
+                "social_netscape_file".to_string()
+            },
+            provider_scope: "social_session".to_string(),
+            file_path: Some(dst.to_string_lossy().to_string()),
+            browser_name: None,
+            browser_profile: None,
+            cookie_count: filtered.records.len(),
+            domains: sorted_domains,
+            status: "valid".to_string(),
+            last_tested_at: Some(utc_now_iso()),
+            notes,
+        };
+        self.db.save_cookie_profile(&profile)?;
+        Ok(profile)
+    }
+
+    /// Imports a social-only JSON cookie export through strict domain & expiry filtering and DPAPI encryption.
+    pub fn import_social_json_export(
+        &self,
+        src: &Path,
+        label: &str,
+        scopes: &[SocialScope],
+    ) -> Result<CookieProfile, String> {
+        if !src.is_file() {
+            return Err(format!("JSON cookie export not found: {}", src.display()));
+        }
+        let active_scopes: Vec<SocialScope> = if scopes.is_empty() {
+            SocialScope::all().to_vec()
+        } else {
+            scopes.to_vec()
+        };
+        let raw = std::fs::read_to_string(src).map_err(|e| e.to_string())?;
+        let val: serde_json::Value =
+            serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+        let items = val
+            .as_array()
+            .or_else(|| val.get("cookies").and_then(|c| c.as_array()))
+            .ok_or_else(|| {
+                "Unrecognized JSON cookie export format (expected list of objects).".to_string()
+            })?;
+
+        let mut records = Vec::new();
+        for item in items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let domain = obj
+                .get("domain")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let name = obj
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let value = obj.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            if domain.is_empty() || name.is_empty() {
+                continue;
+            }
+            let host_only = obj.get("hostOnly").and_then(|v| v.as_bool());
+            let include_subdomains = match host_only {
+                Some(true) => false,
+                Some(false) => true,
+                None => domain.starts_with('.'),
+            };
+            let path = obj.get("path").and_then(|v| v.as_str()).unwrap_or("/");
+            let secure = obj.get("secure").and_then(|v| v.as_bool()).unwrap_or(false);
+            let http_only = obj
+                .get("httpOnly")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let is_session = obj
+                .get("session")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let expiry = if is_session {
+                0
+            } else {
+                obj.get("expirationDate")
+                    .or_else(|| obj.get("expires"))
+                    .and_then(|v| v.as_f64())
+                    .map(|f| f.max(0.0) as i64)
+                    .unwrap_or(0)
+            };
+            records.push(BrowserCookieRecord {
+                domain: domain.to_string(),
+                include_subdomains,
+                path: path.to_string(),
+                secure,
+                http_only,
+                expiry,
+                name: name.to_string(),
+                value: value.to_string(),
+            });
+        }
+
+        let now_unix = chrono::Utc::now().timestamp();
+        let filtered = normalize_and_filter_records(records, &active_scopes, now_unix);
+        if filtered.records.is_empty() {
+            return Err("No valid, non-expired social cookies found in JSON export.".to_string());
+        }
+
+        let profile_id = new_id("ck");
+        let dst = self.storage_dir.join(format!(
+            "{profile_id}.{}",
+            if cfg!(target_os = "windows") {
+                "cookies.dpapi"
+            } else {
+                "cookies.txt"
+            }
+        ));
+        write_protected_cookie_file(&dst, &records_to_netscape(&filtered.records))?;
+
+        let mut sorted_domains = filtered.domains;
+        sorted_domains.truncate(25);
+        let protection_note = if cfg!(target_os = "windows") {
+            " Encrypted with Windows DPAPI."
+        } else {
+            ""
+        };
+        let profile = CookieProfile {
+            profile_id,
+            label: if label.trim().is_empty() {
+                "Instagram - JSON Export".to_string()
+            } else {
+                label.trim().to_string()
+            },
+            source_type: if cfg!(target_os = "windows") {
+                "social_json_dpapi".to_string()
+            } else {
+                "social_json_export".to_string()
+            },
+            provider_scope: "social_session".to_string(),
+            file_path: Some(dst.to_string_lossy().to_string()),
+            browser_name: None,
+            browser_profile: None,
+            cookie_count: filtered.records.len(),
+            domains: sorted_domains,
+            status: "valid".to_string(),
+            last_tested_at: Some(utc_now_iso()),
+            notes: format!(
+                "Converted {} social cookie(s). Excluded {} unrelated and {} expired cookie(s).{protection_note}",
+                filtered.records.len(),
+                filtered.discarded_unselected,
+                filtered.discarded_expired
+            ),
+        };
+        self.db.save_cookie_profile(&profile)?;
+        Ok(profile)
+    }
+
+    /// Saves normalized cookies extracted from an explicitly authorized local browser profile
+    /// through the exact same domain allowlist, expiry check, and DPAPI encryption workflow.
+    pub fn import_social_browser_cookies(
+        &self,
+        browser: BrowserKind,
+        browser_profile: &str,
+        label: &str,
+        records: &[BrowserCookieRecord],
+        scopes: &[SocialScope],
+        prior_discarded_expired: usize,
+        prior_discarded_unselected: usize,
+    ) -> Result<CookieProfile, String> {
+        let now_unix = chrono::Utc::now().timestamp();
+        let filtered = normalize_and_filter_records(records.to_vec(), scopes, now_unix);
+        if filtered.records.is_empty() {
+            return Err("No valid, non-expired social cookies remained after filtering.".to_string());
+        }
+        let profile_id = new_id("ck");
+        let dst = self.storage_dir.join(format!(
+            "{profile_id}.{}",
+            if cfg!(target_os = "windows") {
+                "cookies.dpapi"
+            } else {
+                "cookies.txt"
+            }
+        ));
+        write_protected_cookie_file(&dst, &records_to_netscape(&filtered.records))?;
+
+        let mut sorted_domains = filtered.domains;
+        sorted_domains.truncate(25);
+        let protection_note = if cfg!(target_os = "windows") {
+            " Encrypted with Windows DPAPI."
+        } else {
+            ""
+        };
+        let total_expired = prior_discarded_expired + filtered.discarded_expired;
+        let total_unselected = prior_discarded_unselected + filtered.discarded_unselected;
+        let mut note_parts = vec![format!(
+            "Imported {} social cookie(s) from {} ({}).",
+            filtered.records.len(),
+            browser.display_name(),
+            browser_profile
+        )];
+        if total_expired > 0 {
+            note_parts.push(format!("Discarded {total_expired} expired cookie(s)."));
+        }
+        if total_unselected > 0 {
+            note_parts.push(format!("Excluded {total_unselected} unrelated cookie(s)."));
+        }
+
+        let profile = CookieProfile {
+            profile_id,
+            label: if label.trim().is_empty() {
+                format!("Social - {} ({})", browser.display_name(), browser_profile)
+            } else {
+                label.trim().to_string()
+            },
+            source_type: if cfg!(target_os = "windows") {
+                "browser_dpapi".to_string()
+            } else {
+                "browser_import".to_string()
+            },
+            provider_scope: "social_session".to_string(),
+            file_path: Some(dst.to_string_lossy().to_string()),
+            browser_name: Some(browser.display_name().to_string()),
+            browser_profile: Some(browser_profile.to_string()),
+            cookie_count: filtered.records.len(),
+            domains: sorted_domains,
+            status: "valid".to_string(),
+            last_tested_at: Some(utc_now_iso()),
+            notes: format!("{}{protection_note}", note_parts.join(" ")),
+        };
+        self.db.save_cookie_profile(&profile)?;
+        Ok(profile)
+    }
+
+    /// Inspects a stored cookie profile strictly for social session health without returning values.
+    /// Returns `(profile, valid_social_count, expired_social_count, matching_domains)`.
+    pub fn inspect_social_profile(
+        &self,
+        profile_id: &str,
+    ) -> Result<(CookieProfile, usize, usize, Vec<String>), String> {
+        let prof = self
+            .db
+            .list_cookie_profiles()
+            .into_iter()
+            .find(|p| p.profile_id == profile_id)
+            .ok_or_else(|| "Cookie profile not found.".to_string())?;
+        let Some(ref fp) = prof.file_path else {
+            return Ok((prof, 0, 0, Vec::new()));
+        };
+        let p = Path::new(fp);
+        if !p.is_file() {
+            return Ok((prof, 0, 0, Vec::new()));
+        }
+        let raw = read_protected_cookie_file(p)?;
+        let records = parse_netscape_records(&raw);
+        let now_unix = chrono::Utc::now().timestamp();
+        let all_scopes = SocialScope::all();
+        let mut valid_count = 0usize;
+        let mut expired_count = 0usize;
+        let mut domains = std::collections::BTreeSet::new();
+        for rec in records {
+            if !is_domain_in_scopes(&rec.domain, all_scopes) {
+                continue;
+            }
+            if rec.expiry > 0 && rec.expiry <= now_unix {
+                expired_count += 1;
+            } else {
+                valid_count += 1;
+                domains.insert(normalize_domain_bare(&rec.domain));
+            }
+        }
+        Ok((prof, valid_count, expired_count, domains.into_iter().collect()))
     }
 
     pub fn import_json_export(&self, src: &Path, label: &str) -> Result<CookieProfile, String> {
@@ -702,5 +1062,78 @@ mod tests {
         let tested = mgr.test_profile(&prof.profile_id).unwrap();
         assert_eq!(tested.cookie_count, 1);
         assert_eq!(tested.domains, vec!["youtube.com".to_string()]);
+    }
+
+    #[test]
+    fn social_netscape_json_and_browser_importers_filter_and_preserve_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open(Some(tmp.path().join("soc_ck.db"))).unwrap();
+        let mgr = CookieManager::new(db, Some(tmp.path().join("cookies")));
+        let sample = tmp.path().join("ig_export.txt");
+        let content = concat!(
+            "# Netscape HTTP Cookie File\n",
+            "#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\tig_secret_xyz\n",
+            "www.instagram.com\tFALSE\t/\tTRUE\t0\tcsrftoken\tcsrf_session_zero\n",
+            ".instagram.com\tTRUE\t/\tTRUE\t1000\texpired_ig\tshould_drop\n",
+            ".spotify.com\tTRUE\t/\tTRUE\t2147483647\tsp_dc\tnever_store\n",
+            ".youtube.com\tTRUE\t/\tTRUE\t2147483647\tSAPISID\tnever_store_yt\n",
+            ".google.com\tTRUE\t/\tTRUE\t2147483647\tSID\tnever_store_g\n",
+            ".facebook.com\tTRUE\t/\tTRUE\t2147483647\tc_user\tfb_unselected\n",
+        );
+        std::fs::write(&sample, content).unwrap();
+
+        let prof = mgr
+            .import_social_netscape_file(&sample, "Instagram - Chrome", &[SocialScope::Instagram])
+            .unwrap();
+        assert_eq!(prof.provider_scope, "social_session");
+        assert_eq!(prof.label, "Instagram - Chrome");
+        assert_eq!(prof.cookie_count, 2);
+        assert_eq!(prof.domains, vec!["instagram.com".to_string(), "www.instagram.com".to_string()]);
+        assert!(!prof.notes.contains("ig_secret_xyz"));
+
+        let stored = read_protected_cookie_file(Path::new(prof.file_path.as_ref().unwrap())).unwrap();
+        assert!(stored.contains("#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\t"));
+        assert!(stored.contains("www.instagram.com\tFALSE\t/\tTRUE\t0\tcsrftoken\t"));
+        assert!(!stored.contains("expired_ig"));
+        assert!(!stored.contains("spotify"));
+        assert!(!stored.contains("youtube"));
+        assert!(!stored.contains("google"));
+        assert!(!stored.contains("facebook"));
+
+        let (_inspected, valid_n, expired_n, doms) = mgr.inspect_social_profile(&prof.profile_id).unwrap();
+        assert_eq!(valid_n, 2);
+        assert_eq!(expired_n, 0);
+        assert_eq!(doms, vec!["instagram.com".to_string(), "www.instagram.com".to_string()]);
+
+        // Browser cookie import round-trip through same encrypted CookieManager workflow
+        let recs = vec![BrowserCookieRecord {
+            domain: ".instagram.com".into(),
+            include_subdomains: true,
+            path: "/".into(),
+            secure: true,
+            http_only: true,
+            expiry: 0,
+            name: "sessionid".into(),
+            value: "browser_ig_secret".into(),
+        }];
+        let bprof = mgr
+            .import_social_browser_cookies(
+                BrowserKind::Firefox,
+                "Personal",
+                "Instagram - Firefox",
+                &recs,
+                &[SocialScope::Instagram],
+                0,
+                0,
+            )
+            .unwrap();
+        assert_eq!(bprof.browser_name.as_deref(), Some("Firefox"));
+        assert_eq!(bprof.browser_profile.as_deref(), Some("Personal"));
+        assert_eq!(bprof.cookie_count, 1);
+        assert!(!bprof.notes.contains("browser_ig_secret"));
+        let hdr = mgr
+            .build_cookie_header_for_host(Some(&bprof.profile_id), "www.instagram.com")
+            .unwrap();
+        assert_eq!(hdr, "sessionid=browser_ig_secret");
     }
 }
