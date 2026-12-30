@@ -1,9 +1,9 @@
 [package]
 name = "intense-media-downloader"
-version = "4.0.0"
-description = "Intense Media Downloader by Intense Softwares — unified Spotify and YouTube audio and video downloader"
-authors = ["Intense Softwares"]
-license = "MIT"
+version = "4.0.1"
+description = "Intense Media Downloader by Parijat Das, Intense Softwares — desktop downloader for Spotify, YouTube, social media, HTTP/HLS, and local conversion"
+authors = ["Parijat Das <Intense Softwares>"]
+license-file = "../LICENSE"
 edition = "2021"
 rust-version = "1.82"
 

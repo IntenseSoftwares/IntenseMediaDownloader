@@ -1,6 +1,15 @@
-MIT License
+MIT Attribution License (Intense Softwares)
 
-Copyright (c) 2026 Intense Softwares
+License Identifier: LicenseRef-IntenseSoftwares-MIT-Attribution
+Copyright (c) 2026 Parijat Das, Intense Softwares
+Repository: https://github.com/IntenseSoftwares/IntenseMediaDownloader
+
+This license applies exclusively to the original source code, documentation,
+branding, and other original materials of Intense Media Downloader authored by
+Parijat Das, Intense Softwares ("the Software"). Third-party libraries, crates,
+frontend packages, and external tools remain governed by their own respective
+licenses (see THIRD_PARTY_NOTICES.md); the attribution requirement below does
+not apply to code or components that Intense Softwares does not own.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -9,8 +18,30 @@ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Notice Preservation: The above copyright notice, this permission notice,
+   and the accompanying NOTICE.md file shall be included in all copies or
+   substantial portions of the Software.
+
+2. Attribution Requirement: Any person or organization that incorporates,
+   adapts, redistributes, or reuses original code from the Software in another
+   software project, product, or derivative work must provide clear, prominent
+   attribution that includes:
+   - Credit to: Parijat Das, Intense Softwares
+   - A link to the original repository:
+     https://github.com/IntenseSoftwares/IntenseMediaDownloader
+   - Placement in the derivative project's documentation, About section, or
+     credits (and in source-file or release notices where substantial portions
+     of the original source are reused).
+   - A clear indication when substantial portions of the original source code
+     are reused or modified.
+
+   Attribution must not imply endorsement by Parijat Das or Intense Softwares
+   without prior written permission.
+
+Note: Because Condition 2 adds an attribution requirement beyond the standard
+MIT License text, this Software is licensed under this custom
+MIT-style attribution license ("MIT Attribution License (Intense Softwares)")
+and is NOT represented as the unmodified standard SPDX MIT License.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

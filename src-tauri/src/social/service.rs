@@ -21,7 +21,7 @@ use crate::social::combine::{
     combine_images_to_animated_gif, combine_images_to_contact_sheet, combine_images_to_pdf,
     combine_videos_ffmpeg, package_files_to_zip,
 };
-use crate::social::providers::SocialProviderContext;
+use crate::social::providers::{platform_origin, platform_referer, SocialProviderContext};
 use crate::social::url::{extract_social_urls_from_text, parse_social_url};
 use crate::social::{
     SocialBatchRecord, SocialBatchRequest, SocialDownloadJob, SocialEnqueueResult, SocialErrorKind,
@@ -33,7 +33,7 @@ use crate::universal_resolver::validate_url_safety;
 use crate::ytdlp::ControlSignal;
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use reqwest::header::CONTENT_LENGTH;
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, ORIGIN, REFERER};
 use reqwest::redirect::Policy;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -650,14 +650,16 @@ impl SocialService {
             let looks_expired = err_msg.contains("HTTP 403")
                 || err_msg.contains("HTTP 410")
                 || err_msg.contains("HTTP 404")
+                || err_msg.contains("HTTP 400")
+                || err_msg.contains("returned HTML")
                 || err_msg.contains("403");
             if looks_expired && !job.refreshed_url_once && !err_msg.starts_with("__") {
                 job.refreshed_url_once = true;
                 job.warnings
-                    .push("Signed CDN URL expired; refreshed fresh media URL from original permalink.".into());
+                    .push("Media link expired or returned an HTML page; refreshed from the original permalink.".into());
                 self.logs.info(
                     "social",
-                    format!("Refreshing expired signed CDN URL for {} {}", job.platform.display_name(), job.post_id),
+                    format!("Refreshing expired media link for {} {}", job.platform.display_name(), job.post_id),
                     "",
                     Some(job.job_id.clone()),
                 );
@@ -670,6 +672,29 @@ impl SocialService {
                         .download_once(&mut job, &cur_ref, &dl_target, &settings, control.clone())
                         .await;
                 }
+            }
+        }
+
+        // If direct CDN fetch still returned HTML or HTTP 403/410 on Instagram/Facebook,
+        // try yt-dlp once as a clean fallback when available.
+        if let Err(ref err_msg) = dl_res {
+            let should_ytdlp_fallback = !err_msg.starts_with("__")
+                && !cur_ref.is_ytdlp
+                && job.platform != SocialPlatform::Threads
+                && self.deps.resolve_all_paths(&settings).ytdlp.is_some()
+                && (err_msg.contains("returned HTML")
+                    || err_msg.contains("HTTP 403")
+                    || err_msg.contains("HTTP 410"));
+            if should_ytdlp_fallback {
+                let yt_ref = EphemeralMediaRef {
+                    url: None,
+                    ytdlp_format_id: Some("bestvideo+bestaudio/best".to_string()),
+                    is_ytdlp: true,
+                    stored_at: Instant::now(),
+                };
+                dl_res = self
+                    .download_with_ytdlp(&mut job, &yt_ref, &dl_target, &settings, control.clone())
+                    .await;
             }
         }
 
@@ -838,8 +863,8 @@ impl SocialService {
         let matched = prev
             .assets
             .iter()
-            .find(|a| a.asset_id == job.asset_id)
-            .or_else(|| prev.assets.get(job.asset_index.saturating_sub(1)))?;
+            .find(|a| a.downloadable && a.asset_id == job.asset_id)
+            .or_else(|| prev.assets.get(job.asset_index.saturating_sub(1)).filter(|a| a.downloadable))?;
         let chosen_var = job
             .variant_id
             .as_deref()
@@ -908,12 +933,28 @@ impl SocialService {
 
         let resp = client
             .get(raw_url)
+            .header(REFERER, platform_referer(job.platform))
+            .header(ORIGIN, platform_origin(job.platform))
             .send()
             .await
             .map_err(|e| format!("Download request failed: {e}"))?;
         let code = resp.status().as_u16();
         if !(200..300).contains(&code) {
             return Err(format!("Media host returned HTTP {code}"));
+        }
+        let resp_ctype = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.split(';').next().unwrap_or(s).trim().to_lowercase());
+        if resp_ctype
+            .as_deref()
+            .is_some_and(|ct| ct.contains("text/html") || ct.contains("application/json"))
+        {
+            return Err(format!(
+                "Media host returned HTML/JSON ({}) instead of a downloadable media file.",
+                resp_ctype.unwrap_or_default()
+            ));
         }
         if let Some(cl) = resp
             .headers()
@@ -1019,9 +1060,34 @@ impl SocialService {
         cmd.kill_on_drop(true);
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd.args(["--no-playlist", "--no-color", "--newline"]);
-        if let Some(ref fid) = media_ref.ytdlp_format_id.as_ref().or(job.ytdlp_format_id.as_ref()) {
+        cmd.args([
+            "--no-playlist",
+            "--no-color",
+            "--newline",
+            "--encoding",
+            "utf-8",
+            "--referer",
+            platform_referer(job.platform),
+        ]);
+        let chosen_fid = media_ref
+            .ytdlp_format_id
+            .as_ref()
+            .or(job.ytdlp_format_id.as_ref());
+        if let Some(fid) = chosen_fid {
             cmd.args(["-f", fid]);
+            if fid.contains('+') {
+                let merge_ext = match job.original_format.as_str() {
+                    "mkv" => "mkv",
+                    "webm" => "webm",
+                    _ => "mp4",
+                };
+                cmd.args(["--merge-output-format", merge_ext]);
+            }
+        }
+        if let Some(ref deno) = tools.deno {
+            if deno.is_file() {
+                cmd.args(["--js-runtimes", &format!("deno:{}", deno.to_string_lossy())]);
+            }
         }
         if let Some(ref ff) = tools.ffmpeg {
             if let Some(d) = ff.parent() {
@@ -1047,8 +1113,11 @@ impl SocialService {
             .spawn()
             .map_err(|e| format!("Failed spawning yt-dlp: {e}"))?;
         let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
         let final_out = Arc::new(tokio::sync::Mutex::new(None::<PathBuf>));
+        let err_tail = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
         let fp_cb = final_out.clone();
+        let err_cb = err_tail.clone();
         let mut j_cb = job.clone();
         let svc_cb = self.clone();
         let reader_task = tokio::spawn(async move {
@@ -1071,6 +1140,18 @@ impl SocialService {
                 }
             }
         });
+        let err_task = tokio::spawn(async move {
+            if let Some(se) = stderr {
+                let mut lines = BufReader::new(se).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let mut g = err_cb.lock().await;
+                    if g.len() >= 15 {
+                        g.remove(0);
+                    }
+                    g.push(line);
+                }
+            }
+        });
 
         let status = loop {
             tokio::select! {
@@ -1088,8 +1169,14 @@ impl SocialService {
             }
         };
         let _ = reader_task.await;
+        let _ = err_task.await;
         if !status.success() {
-            return Err("yt-dlp failed downloading this social media item (post may require login, be unavailable, or URL expired).".into());
+            let tail = err_tail.lock().await.join(" | ");
+            return Err(if tail.is_empty() {
+                "yt-dlp failed downloading this social media item (post may require login, be unavailable, or URL expired).".into()
+            } else {
+                format!("yt-dlp failed: {tail}")
+            });
         }
         let resolved = final_out
             .lock()

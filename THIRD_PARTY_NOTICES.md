@@ -1,6 +1,9 @@
 # Third-Party Notices
 
-Intense Media Downloader incorporates the open-source libraries listed below. Original application source, branding, and documentation are licensed under the MIT License (see [LICENSE](LICENSE)).
+Intense Media Downloader's original source code, documentation, and branding are
+licensed under the custom **MIT Attribution License (Intense Softwares)** (see
+[LICENSE](LICENSE) and [NOTICE.md](NOTICE.md)). Third-party dependencies, external
+binaries, and reference projects retain their own licenses and copyrights.
 
 ## External Tools (Downloaded & Managed Separately — Not Linked or Bundled in Source)
 
@@ -38,18 +41,29 @@ Intense Media Downloader incorporates the open-source libraries listed below. Or
 - **lofty** — MIT / Apache-2.0
 - **zip**, **walkdir**, **dirs**, **tracing**, **tracing-subscriber**, **thiserror**, **anyhow**, **tempfile**, **windows-sys** — MIT / Apache-2.0
 
-## Optional External Conversion Engines (Detected Only — Never Bundled or Auto-Installed)
+## Optional External Tools (Detected Only — Never Bundled, Auto-Installed, or Copied)
 
+- **gallery-dl** — GPL-2.0-only — https://github.com/mikf/gallery-dl (invoked only if already installed by the user on `PATH`, strictly as a separate CLI subprocess for public Instagram/Facebook fallback metadata inspection)
 - **libvips** — LGPL-2.1+ — https://www.libvips.org/
 - **Pandoc** — GPL-2.0+ — https://pandoc.org/
 - **LibreOffice** — MPL-2.0 — https://www.libreoffice.org/
 - **7-Zip** — LGPL-2.1+ (with unRAR restriction) — https://www.7-zip.org/
 
-## Social Media API & Design References (No Third-Party Python Extractors Bundled)
+## Technical & Architectural References (No Source Code Copied or Bundled)
 
-- **Meta Tokenless oEmbed APIs** (Instagram, Threads, Facebook oEmbed Post & Video — public preview metadata only, respecting the documented 1,000 requests/endpoint/hour limit) — https://developers.facebook.com/docs/graph-api/reference/oembed-post/ and https://developers.facebook.com/docs/graph-api/reference/oembed-video/
-- **Instaloader** (data model reference only for `Post` / `PostSidecarNode` carousel structures; MIT License — no Python dependency or code bundled) — https://instaloader.github.io/as-module.html
-- **gallery-dl** (evaluated as reference only; **NOT bundled or redistributed** due to GPL-2.0-only licensing) — https://github.com/mikf/gallery-dl
+The following projects were studied as technical and architectural references while independently implementing Intense Media Downloader's Rust social media extraction pipeline. **No source code from these projects was copied into Intense Media Downloader**, and no Python runtime or third-party extractor library is bundled.
+
+| Project | License | Repository | How It Was Used |
+|---|---|---|---|
+| **Arroxy** | AGPL-3.0-or-later | https://github.com/Arroxy/Arroxy | Architectural reference only (ordered downloader fallbacks, `--ignore-no-formats-error` behavior for Instagram image entries in `yt-dlp`, Facebook `data.node_v2` story isolation, and error classification concepts). **No code copied.** |
+| **OmniGet** | GPL-3.0 | https://github.com/tonhowtf/omniget | Behavioral reference only (separation of preview vs. original media, browser `Sec-Fetch-*` navigation headers, Instagram `/p/{code}/embed/captioned/` `contextJSON` inspection, Threads `<script data-sjs>` payload structure). **No code copied.** |
+| **instagrapi** | MIT | https://github.com/subzeroid/instagrapi | Technical reference only (Instagram shortcode-to-media-ID encoding, GraphQL/sidecar data model fields, `video_versions` / `image_versions2` shapes, and error taxonomy). **No code copied; no Python dependency added.** |
+| **Youwee** | MIT | https://github.com/vanloctech/youwee | Architectural reference only (external `gallery-dl` CLI detection/JSON-output invocation patterns and cookie/error handling UX). **No code copied.** |
+| **Instaloader** | MIT | https://instaloader.github.io/as-module.html | Data-model reference only (`Post` / `PostSidecarNode` carousel representation). **No code copied; no Python dependency added.** |
+
+## Platform APIs
+
+- **Meta Tokenless oEmbed APIs** (`instagram_oembed`, `threads_oembed`, `oembed_post`, `oembed_video` — public preview metadata only, respecting the documented 1,000 requests/endpoint/hour limit) — https://developers.facebook.com/docs/graph-api/reference/oembed-post/ and https://developers.facebook.com/docs/graph-api/reference/oembed-video/
 - **Windows DPAPI (`CryptProtectData` / `CryptUnprotectData`)** — Microsoft Windows platform API accessed via `windows-sys` (`Win32_Security_Cryptography`).
 
-© 2026 Intense Softwares.
+© 2026 Parijat Das, Intense Softwares.

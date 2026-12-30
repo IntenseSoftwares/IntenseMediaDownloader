@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Intense Media Downloader",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "identifier": "com.intensesoftwares.mediadownloader",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -41,9 +41,9 @@
     "active": true,
     "targets": ["nsis"],
     "publisher": "Intense Softwares",
-    "copyright": "Copyright © Intense Softwares. All rights reserved.",
-    "shortDescription": "Spotify, YouTube Music, YouTube, and M3U8 desktop downloader",
-    "longDescription": "Intense Media Downloader by Intense Softwares unifies zero-credential Spotify resolution, official YouTube Music Art Track audio playlists and channel releases, regular YouTube video downloads, M3U8/HLS and direct HTTP downloads, square album artwork tagging, Windows folder icons, and verified dependency management.",
+    "copyright": "Copyright © 2026 Parijat Das, Intense Softwares. Licensed under MIT Attribution License (see LICENSE).",
+    "shortDescription": "Desktop downloader for Spotify, YouTube, social media, HTTP/HLS, and local conversion",
+    "longDescription": "Intense Media Downloader by Parijat Das, Intense Softwares supports Spotify and YouTube/YouTube Music resolution, public Instagram/Threads/Facebook extraction, bulk imports, direct HTTP and HLS (.m3u8) downloads, and local format conversion.",
     "category": "Utility",
     "icon": [
       "icons/32x32.png",

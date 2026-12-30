@@ -113,53 +113,152 @@ pub fn parse_social_url(raw_url: &str) -> Option<SocialDetectedUrl> {
     None
 }
 
+const INSTAGRAM_SHORTCODE_ALPHABET: &[u8] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn is_valid_instagram_shortcode(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 64
+        && code
+            .bytes()
+            .all(|b| INSTAGRAM_SHORTCODE_ALPHABET.contains(&b))
+}
+
+/// Decodes an Instagram shortcode into its numeric media PK (base64 alphabet), if valid.
+pub fn instagram_shortcode_to_media_id(shortcode: &str) -> Option<u64> {
+    let trimmed = shortcode.trim();
+    let code = if trimmed.len() > 28 {
+        &trimmed[..trimmed.len() - 28]
+    } else {
+        trimmed
+    };
+    if code.is_empty() {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for b in code.bytes() {
+        let digit = INSTAGRAM_SHORTCODE_ALPHABET.iter().position(|&c| c == b)? as u64;
+        value = value.checked_mul(64)?.checked_add(digit)?;
+    }
+    Some(value)
+}
+
+fn strip_embed_suffix(raw: &str) -> &str {
+    raw.trim_end_matches('/')
+        .strip_suffix("/embed/captioned")
+        .or_else(|| raw.trim_end_matches('/').strip_suffix("/embed"))
+        .unwrap_or(raw)
+        .trim_end_matches('/')
+}
+
 fn parse_instagram(u: &mut Url, raw: &str) -> Option<SocialDetectedUrl> {
     strip_tracking_params(u);
-    let parts: Vec<&str> = u.path().split('/').filter(|p| !p.is_empty()).collect();
+    let cleaned_path = strip_embed_suffix(u.path());
+    let parts: Vec<&str> = cleaned_path.split('/').filter(|p| !p.is_empty()).collect();
     if parts.is_empty() {
         return None;
     }
 
     let first = parts[0].to_lowercase();
+    let is_short = u
+        .host_str()
+        .is_some_and(|h| h.to_lowercase().ends_with("instagr.am"));
+
     let (content_type, post_id, username, is_profile, unsupported_reason) =
         if matches!(first.as_str(), "p" | "reel" | "reels" | "tv") && parts.len() >= 2 {
+            let code = parts[1];
+            if !is_valid_instagram_shortcode(code) {
+                return None;
+            }
             let ct = match first.as_str() {
                 "reel" | "reels" => SocialContentType::Reel,
                 "tv" => SocialContentType::Video,
                 _ => SocialContentType::Post,
             };
-            (ct, parts[1].to_string(), None, false, None)
-        } else if parts.len() >= 3 && matches!(parts[1].to_lowercase().as_str(), "p" | "reel" | "reels" | "tv") {
+            (ct, code.to_string(), None, false, None)
+        } else if first == "share" && parts.len() >= 2 {
+            // /share/reel/{code}, /share/p/{code}, /share/tv/{code}, or /share/{code}
+            let (ct, code, share_path) = if parts.len() >= 3
+                && matches!(parts[1].to_lowercase().as_str(), "p" | "reel" | "reels" | "tv")
+            {
+                let kind = parts[1].to_lowercase();
+                let ct = match kind.as_str() {
+                    "reel" | "reels" => SocialContentType::Reel,
+                    "tv" => SocialContentType::Video,
+                    _ => SocialContentType::Post,
+                };
+                (ct, parts[2], format!("{kind}/{}", parts[2]))
+            } else {
+                (SocialContentType::Post, parts[1], parts[1].to_string())
+            };
+            if !is_valid_instagram_shortcode(code) {
+                return None;
+            }
+            return Some(SocialDetectedUrl {
+                raw_url: raw.to_string(),
+                normalized_url: format!("https://www.instagram.com/share/{share_path}/"),
+                platform: SocialPlatform::Instagram,
+                content_type: ct,
+                post_id: code.to_string(),
+                username: None,
+                is_short_link: true,
+                is_profile_url: false,
+                unsupported_reason: None,
+            });
+        } else if parts.len() >= 3
+            && matches!(
+                parts[1].to_lowercase().as_str(),
+                "p" | "reel" | "reels" | "tv"
+            )
+        {
+            let code = parts[2];
+            if !is_valid_instagram_shortcode(code) {
+                return None;
+            }
             let ct = match parts[1].to_lowercase().as_str() {
                 "reel" | "reels" => SocialContentType::Reel,
                 "tv" => SocialContentType::Video,
                 _ => SocialContentType::Post,
             };
-            (ct, parts[2].to_string(), Some(parts[0].to_string()), false, None)
+            (ct, code.to_string(), Some(parts[0].to_string()), false, None)
         } else if first == "stories" && parts.len() >= 2 {
-            let user = (parts[1] != "highlights").then(|| parts[1].to_string());
-            let sid = parts
-                .get(2)
-                .map(|s| (*s).to_string())
-                .unwrap_or_else(|| hash_short_id(u.as_str()));
-            (
-                SocialContentType::Story,
-                sid,
-                user,
-                false,
-                Some("Instagram Stories usually require an authorized account and expire after 24 hours.".into()),
-            )
+            if parts[1].eq_ignore_ascii_case("highlights") {
+                let hid = parts
+                    .get(2)
+                    .map(|s| (*s).to_string())
+                    .unwrap_or_else(|| hash_short_id(u.as_str()));
+                (
+                    SocialContentType::Highlight,
+                    hid,
+                    None,
+                    false,
+                    Some("Instagram Highlights usually require an authorized session.".into()),
+                )
+            } else {
+                let user = Some(parts[1].to_string());
+                let sid = parts
+                    .get(2)
+                    .map(|s| (*s).to_string())
+                    .unwrap_or_else(|| hash_short_id(u.as_str()));
+                (
+                    SocialContentType::Story,
+                    sid,
+                    user,
+                    false,
+                    Some("Instagram Stories usually require an authorized account and expire after 24 hours.".into()),
+                )
+            }
         } else if first == "s" && parts.len() >= 2 {
             (
                 SocialContentType::Highlight,
                 parts[1].to_string(),
                 None,
                 false,
-                Some("Instagram Highlights may require an authorized session to view.".into()),
+                Some("Instagram Highlights usually require an authorized session to view.".into()),
             )
         } else if matches!(
             first.as_str(),
-            "accounts" | "explore" | "direct" | "about" | "legal" | "privacy" | "developer"
+            "accounts" | "explore" | "direct" | "about" | "legal" | "privacy" | "developer" | "highlights"
         ) {
             return None;
         } else {
@@ -176,7 +275,9 @@ fn parse_instagram(u: &mut Url, raw: &str) -> Option<SocialDetectedUrl> {
 
     let normalized = match content_type {
         SocialContentType::Reel => format!("https://www.instagram.com/reel/{post_id}/"),
-        SocialContentType::Video if first == "tv" => format!("https://www.instagram.com/tv/{post_id}/"),
+        SocialContentType::Video if first == "tv" || parts.get(1).is_some_and(|p| p.eq_ignore_ascii_case("tv")) => {
+            format!("https://www.instagram.com/tv/{post_id}/")
+        }
         SocialContentType::Post => format!("https://www.instagram.com/p/{post_id}/"),
         SocialContentType::Profile => format!("https://www.instagram.com/{post_id}/"),
         _ => {
@@ -192,7 +293,7 @@ fn parse_instagram(u: &mut Url, raw: &str) -> Option<SocialDetectedUrl> {
         content_type,
         post_id,
         username,
-        is_short_link: u.host_str().is_some_and(|h| h.to_lowercase().ends_with("instagr.am")),
+        is_short_link: is_short,
         is_profile_url: is_profile,
         unsupported_reason,
     })
@@ -582,6 +683,30 @@ mod tests {
         let fb_photo = parse_social_url("https://m.facebook.com/photo/?fbid=555666777&set=a.123").unwrap();
         assert_eq!(fb_photo.content_type, SocialContentType::Image);
         assert_eq!(fb_photo.post_id, "555666777");
+
+        // Preserve exact shortcode casing and strip /embed/captioned suffix
+        let reg = parse_social_url("https://www.instagram.com/reel/DhjwQ4o0zKk/").unwrap();
+        assert_eq!(reg.post_id, "DhjwQ4o0zKk");
+        assert_eq!(reg.content_type, SocialContentType::Reel);
+        assert_eq!(reg.normalized_url, "https://www.instagram.com/reel/DhjwQ4o0zKk/");
+        assert_eq!(
+            instagram_shortcode_to_media_id("DhjwQ4o0zKk"),
+            Some(4_063_303_555_376_951_972)
+        );
+
+        let emb = parse_social_url("https://www.instagram.com/p/DhjwQ4o0zKk/embed/captioned/").unwrap();
+        assert_eq!(emb.post_id, "DhjwQ4o0zKk");
+        assert_eq!(emb.normalized_url, "https://www.instagram.com/p/DhjwQ4o0zKk/");
+
+        let share_reel = parse_social_url("https://www.instagram.com/share/reel/AbC_9-/?igsh=foo").unwrap();
+        assert!(share_reel.is_short_link);
+        assert_eq!(share_reel.content_type, SocialContentType::Reel);
+        assert_eq!(share_reel.normalized_url, "https://www.instagram.com/share/reel/AbC_9-/");
+
+        let user_reel = parse_social_url("https://www.instagram.com/example.user/reel/Dbi_MeVOphM/").unwrap();
+        assert_eq!(user_reel.username.as_deref(), Some("example.user"));
+        assert_eq!(user_reel.post_id, "Dbi_MeVOphM");
+        assert_eq!(user_reel.content_type, SocialContentType::Reel);
     }
 
     #[test]

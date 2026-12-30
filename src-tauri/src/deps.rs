@@ -1930,6 +1930,7 @@ pub fn find_optional_tool(id: &str, custom: Option<&str>) -> Option<(PathBuf, St
             "pandoc" => &["pandoc.exe"],
             "libreoffice" => &["soffice.exe", "soffice.com"],
             "libvips" => &["vips.exe"],
+            "gallery-dl" => &["gallery-dl.exe"],
             _ => return None,
         }
     } else {
@@ -1938,6 +1939,7 @@ pub fn find_optional_tool(id: &str, custom: Option<&str>) -> Option<(PathBuf, St
             "pandoc" => &["pandoc"],
             "libreoffice" => &["soffice", "libreoffice"],
             "libvips" => &["vips"],
+            "gallery-dl" => &["gallery-dl"],
             _ => return None,
         }
     };

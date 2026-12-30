@@ -4,6 +4,31 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [4.0.1] — Social Media Extraction Repair & Attribution License
+
+### Fixed
+- **Instagram public extraction (`src-tauri/src/social/html_parser.rs`, `providers.rs`, `url.rs`):**
+  - Added browser navigation headers (`Sec-Fetch-Dest`, `Sec-Fetch-Mode`, `Sec-Fetch-Site`, `Sec-Fetch-User`) on public Meta page fetches so Instagram and Threads return SSR HTML instead of empty SPA shells.
+  - Added Instagram public embed-page resolver (`/p/{code}/embed/captioned/`) parsing `contextJSON` (`gql_data.shortcode_media`, `video_url`, `display_url`, `display_resources`, `edge_sidecar_to_children`, `carousel_media`).
+  - Enabled `--ignore-no-formats-error` on `yt-dlp` probes to capture formatless Instagram carousel images and fixed DASH video-only formats to merge `+bestaudio` with `--merge-output-format` so Reels retain audio.
+  - Added pre-flight media URL validation (`HEAD` / `Range: bytes=0-0`) checking redirect safety, `Content-Type` (rejecting HTML/JSON interstitials), and byte size before marking assets download-ready.
+  - Prevented `og:image` poster thumbnails from being exposed as downloadable assets for videos and Reels.
+  - Added share-link redirect expansion (`/share/reel/`, `/share/p/`, `/share/tv/`, `/share/`), `/embed/captioned` suffix normalization, and `instagram_shortcode_to_media_id`.
+- **Threads & Facebook extraction (`html_parser.rs`, `providers.rs`):**
+  - Restricted Threads `<script data-sjs>` matching strictly to the requested post `code` and added traversal of `text_post_app_info.linked_inline_media`, `quoted_post`, and `reposted_post` (no Googlebot impersonation).
+  - Isolated Facebook `<script type="application/json">` parsing to `data.node_v2` (`Story`) to avoid picking media from `recent_posts`, with support for `attached_story`, `all_subattachments`, `creation_time`, and accurate `"This content isn't available right now"` / `id="login_form"` classification.
+  - Added optional detection of already user-installed `gallery-dl` on `PATH` as a fallback subprocess for public Instagram/Facebook posts (never bundled or auto-installed).
+- **Direct download headers & fallback (`src-tauri/src/social/service.rs`):**
+  - Added platform `Referer` / `Origin` headers and HTML/JSON content-type rejection to `download_direct_http`, with automatic permalink refresh and `yt-dlp` fallback for Instagram/Facebook.
+  - Added Deno `--js-runtimes`, `--encoding utf-8`, `--referer`, and `stderr` error reporting to `download_with_ytdlp`.
+- **Preview vs. download-ready UI states (`src/views/SocialView.svelte`, `src/lib/types.ts`, `social/mod.rs`):**
+  - Added explicit `SocialResolutionState` (`post_identified`, `preview_only`, `media_resolved`, `download_ready`, `login_required`, `unsupported`, `media_unavailable`) so oEmbed-only previews are never confused with downloadable original media.
+  - Replaced misleading `"Resolved 1 post(s) (0 ready to download)."` feedback with exact per-state counts and displayed preview-only thumbnails separately without download checkboxes.
+
+### Changed
+- **License & Attribution:** Replaced standard MIT license text with the custom **MIT Attribution License (Intense Softwares)** requiring credit to **Parijat Das, Intense Softwares** with repository link for reused original code. Added root `NOTICE.md` and `CITATION.cff` (Citation File Format 1.2.0), updated `Cargo.toml` (`license-file`), `package.json` (`SEE LICENSE IN LICENSE`), `tauri.conf.json`, `SettingsView.svelte` About section, and `THIRD_PARTY_NOTICES.md` with accurate attribution status for Arroxy, OmniGet, instagrapi, and Youwee.
+- **README & version:** Added live Shields.io release/downloads/license/workflow/last-commit badges (no misleading test badge), removed promotional filler copy, and bumped version to `4.0.1` across repository metadata files.
+
 ## [4.0.0] — Public Social Media Downloader (Instagram, Threads & Facebook)
 
 ### Added

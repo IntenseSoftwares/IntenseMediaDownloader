@@ -58,7 +58,7 @@ Open **Social Media** in the sidebar to resolve and download publicly accessible
 
 1. Paste one URL, multiple URLs, or text/Markdown containing URLs (or click **Paste** to use native Windows clipboard access).
 2. Click **Resolve Previews**. All three platforms are attempted **anonymously first** — no Meta login, cookies, or developer API keys are required for public posts.
-3. Inspect the unified preview card (author, username, caption, date, content type, resolution method, and warnings). For carousels and albums, every image and video child appears as its own selectable tile with dimensions, duration, format, and available variants.
+3. Inspect the unified preview card (author, username, caption, date, content type, explicit resolution state, resolution method, and warnings). Posts are classified distinctly as **Download-ready**, **Original media resolved**, **Preview only**, **Login required**, **Unsupported**, or **Media unavailable** — oEmbed preview metadata is never treated as a downloadable media file. For carousels and albums, every accessible image and video child appears as its own selectable tile with dimensions, duration, format, file size (when validated), and available variants.
 4. Choose **Original** (default — zero re-encoding) or a valid converted format per item, or use **Apply settings to all selected** to apply one format to all compatible items.
 5. Select an output strategy:
    - **Download separately:** Saves items under `{platform}/{author}/{date}_{post_id}/` (configurable in **Settings → Social Media**).
@@ -74,9 +74,9 @@ Open **Social Media** in the sidebar to resolve and download publicly accessible
 
 ### Platform Limitations
 
-- **Instagram:** Supports public posts, Reels, TV/videos, and carousels where exposed anonymously or via `yt-dlp`. Profile bulk scraping and Stories/Highlights are limited because `yt-dlp`'s profile extractor is unreliable and Stories typically require authorization.
-- **Threads:** Attempts standard anonymous public-page parsing and official tokenless Threads oEmbed preview metadata. If Threads does not expose downloadable original media URLs anonymously, IMD reports that honestly rather than impersonating crawlers or bypassing login walls.
-- **Facebook:** Supports public videos, Reels, `watch/?v=`, `fb.watch`, `/share/...`, photos, and multi-image albums where publicly accessible.
+- **Instagram:** Supports public posts, Reels, TV/videos, and carousels using share-link redirect expansion, `/p/{code}/embed/captioned/` (`contextJSON`), canonical `/p/{code}/` pages with browser navigation headers, `yt-dlp` (`--ignore-no-formats-error`, DASH `+bestaudio` merging), optional user-installed `gallery-dl` on `PATH`, and Meta tokenless oEmbed strictly for preview metadata. Profile bulk scraping and Stories/Highlights are not fetched anonymously.
+- **Threads:** Parses `<script data-sjs>` matched strictly by post `code` (including linked, quoted, and reposted inline media) with standard browser headers, plus Meta tokenless `threads_oembed` metadata fallback. Does not impersonate crawlers or use unofficial plugins.
+- **Facebook:** Supports public videos, Reels, `watch/?v=`, `fb.watch`, `/share/...`, photos, shared posts, and multi-image albums via `data.node_v2` (`Story`) parsing, `yt-dlp`, optional user-installed `gallery-dl` on `PATH`, and Meta tokenless oEmbed metadata fallback.
 
 ## Universal Downloader & Converter
 

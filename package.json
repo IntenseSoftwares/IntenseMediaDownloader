@@ -1,8 +1,10 @@
 {
   "name": "intense-media-downloader",
   "private": true,
-  "version": "4.0.0",
-  "description": "Intense Media Downloader by Intense Softwares — unified Spotify and YouTube audio/video desktop downloader",
+  "version": "4.0.1",
+  "description": "Intense Media Downloader by Parijat Das, Intense Softwares — desktop downloader for Spotify, YouTube, social media, HTTP/HLS, and local conversion",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "Parijat Das, Intense Softwares",
   "type": "module",
   "scripts": {
     "dev": "vite",

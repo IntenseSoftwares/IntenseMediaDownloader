@@ -1,148 +1,106 @@
 # Intense Media Downloader
 
-**Intense Media Downloader** is a free Windows desktop application by [Intense Softwares](https://intensesoftwares.github.io/IntenseSoftwares/) for downloading Spotify music, YouTube Music songs and releases, YouTube videos, Telegram chat export link lists, direct files/webpages, HLS (`.m3u8`) streams, and converting media, images, documents, and archives locally.
+[![Latest Release](https://img.shields.io/github/v/release/IntenseSoftwares/IntenseMediaDownloader)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest)
+[![GitHub Downloads](https://img.shields.io/github/downloads/IntenseSoftwares/IntenseMediaDownloader/total)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases)
+[![License](https://img.shields.io/badge/license-MIT%20Attribution-blue)](LICENSE)
+[![Release Workflow](https://img.shields.io/github/actions/workflow/status/IntenseSoftwares/IntenseMediaDownloader/release.yml?branch=main&label=release)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/actions/workflows/release.yml)
+[![Last Commit](https://img.shields.io/github/last-commit/IntenseSoftwares/IntenseMediaDownloader)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/commits/main)
+
+Windows desktop application by **Parijat Das, Intense Softwares** for downloading and converting media from Spotify, YouTube Music, YouTube, Instagram, Threads, Facebook, Telegram chat exports, direct HTTP/HTTPS links, and HLS (`.m3u8`) streams. Built with Tauri 2, Rust, and Svelte 5.
 
 ## Download for Windows
 
-You do **not** need a GitHub account, source code, Rust, Node.js, or Python to use Intense Media Downloader.
+No GitHub account, Rust, Node.js, or Python is required to run the app.
 
-- **Recommended — Windows Installer:** [Download Windows Installer (`.exe`)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-setup.exe)
-  - Best for most people. Installs for your Windows user account (no administrator prompt needed), adds a Start Menu shortcut, and supports automatic signed updates inside the app.
-- **Portable Windows Version:** [Download Portable ZIP (`.zip`)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-Portable.zip)
-  - Use this if you do not want a conventional installation. Extract the ZIP to any folder and run `intense-media-downloader.exe`.
-- **Latest Release & Release Notes:** [View Latest Release Page](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest)
-  - Browse versioned downloads, release notes, and `SHA256SUMS.txt` checksums.
+- **Latest Release Page:** https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest
+- **Windows Installer (recommended):** [Download `Intense-Media-Downloader-Windows-x64-setup.exe`](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-setup.exe) — per-user NSIS installer (no administrator prompt), Start Menu shortcut, and signed in-app updates.
+- **Portable ZIP:** [Download `Intense-Media-Downloader-Windows-x64-Portable.zip`](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-Portable.zip) — extract to any folder and run `intense-media-downloader.exe`.
 
-> **Note:** Stable direct asset links (`Intense-Media-Downloader-Windows-x64-setup.exe` and `Intense-Media-Downloader-Windows-x64-Portable.zip`) are published starting with `v2.1.0`. If you are viewing this before `v2.1.0` finishes publishing, open the [Latest Release Page](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest) and download the `.exe` installer listed under **Assets**. Never download "Source code (zip)" unless you are a developer.
+Do not download "Source code (zip)" unless you are building from source. Checksums (`SHA256SUMS.txt`) are attached to each release.
 
-### Simple Installation Steps
+### Installation
 
-1. Click **Download Windows Installer** above to save the `.exe` file (Windows 10 / 11, 64-bit).
-2. Double-click the downloaded installer and follow the prompts.
-3. Open **Intense Media Downloader** from the Start Menu.
-4. On first launch, check **Settings → Updates & Dependencies** and confirm **yt-dlp**, **Deno**, **FFmpeg**, and **FFprobe** show **Ready** (click **Install** for any missing tool).
+1. Download and run `Intense-Media-Downloader-Windows-x64-setup.exe` (Windows 10 / 11, 64-bit), or extract the portable ZIP.
+2. Open **Intense Media Downloader** and go to **Settings → Updates & Dependencies**.
+3. Confirm **yt-dlp**, **Deno**, **FFmpeg**, and **FFprobe** report **Ready** (click **Install** for any missing tool).
 
-### How Updates Work
+### Updating
 
-- **App updates:** Intense Media Downloader checks GitHub Releases using Tauri's signed updater (`latest.json`). Open **Settings → Updates & Dependencies** to download and install new verified releases automatically.
-- **Media tool updates:** `yt-dlp`, `Deno`, `FFmpeg`, and `FFprobe` are updated separately from the same **Updates & Dependencies** panel.
+- **App updates:** Check **Settings → Updates & Dependencies** to download and install signed GitHub Releases (`latest.json`).
+- **Media tool updates:** `yt-dlp`, `Deno`, `FFmpeg`, and `FFprobe` are updated separately in the same panel.
 
-## What's New in v4.0.0 — Public Social Media Downloader (Instagram, Threads & Facebook)
+## Features
 
-The new **Social Media** section lets you paste Instagram, Threads, and Facebook URLs (single, multiple, or mixed into paragraphs), preview publicly available posts and carousels, select individual items, convert formats, and save everything through the existing centralized download scheduler.
+### Spotify, YouTube Music & YouTube
 
-- **Public content first — no login required:** Public Instagram, Threads, and Facebook links are always attempted anonymously first. You are never asked for Meta credentials, API keys, developer apps, or cookies to preview or download publicly accessible posts.
-- **Official Meta tokenless oEmbed support:** Uses Meta's tokenless oEmbed APIs (`instagram_oembed`, `threads_oembed`, `oembed_post`, `oembed_video`; June 15, 2026 update) for public preview metadata assistance while caching responses in SQLite and respecting the 1,000 requests/endpoint/hour limit. Embed HTML is never treated as a direct media file.
-- **Optional authentication only when genuinely required:** Only explicit login walls or private content trigger the **"This content requires a platform login."** prompt (never HTTP 429 rate limits or parser failures). Sign-in happens in your own browser, never inside IMD; optional imported session files are encrypted at rest on Windows using DPAPI (`CryptProtectData`), never logged, and can be cleared immediately in **Settings → Social Media**.
-- **Preview & per-item selection:** Unified gallery previews for single images, videos, Reels, and mixed image/video carousels or albums with author, caption, timestamp, dimensions, duration, resolution/variant selection, and independent checkboxes.
-- **Per-item conversion & batch settings:** Keeps original files by default without re-encoding. Query the existing converter capability registry per item (`JPG`, `PNG`, `WebP`, `TIFF`, `MP4`, `MKV`, `WebM`, audio extraction, etc.) or apply one format across all compatible selected items.
-- **Combined outputs:** Choose **Download separately**, **Package together (ZIP)**, or **Combine compatible media** (multi-page PDF from images, contact sheet grid, animated GIF from 2+ images, or FFmpeg video concatenation with lossless stream copy first and opt-in re-encoding). Mixed image/video combinations are refused honestly.
-- **Predictable folders & privacy:** Defaults to `{platform}/{author}/{date}_{post_id}/01_image.jpg` with optional clean metadata JSON sidecars (never storing tokens or signed CDN URLs). Expired signed CDN URLs are refreshed automatically from the original post permalink.
-- **Known platform limitations:** Access depends on content being publicly exposed. Instagram profile bulk extraction and Stories/Highlights are not fetched anonymously (IMD does not call `yt-dlp`'s broken Instagram profile extractor). Threads does not always expose downloadable original media URLs to standard anonymous webpage requests — IMD never impersonates crawler bots (e.g., Googlebot), never bundles unofficial Threads plugins, and never bypasses login walls, CAPTCHAs, or private accounts.
+- **Audio mode:** Zero-credential Spotify link resolution (tracks, albums, playlists, local JSON/CSV/M3U imports) and YouTube Music routing that prefers official Art Tracks (`MUSIC_VIDEO_TYPE_ATV`) with square 1:1 album artwork tagging and Windows folder icons for playlists and channel releases.
+- **Video mode:** YouTube video inspection with real `yt-dlp` format selection and FFmpeg stream merging (`MP4`, `MKV`, `WebM`).
 
-See [USER_GUIDE.md](USER_GUIDE.md#social-media-downloader-instagram-threads--facebook) and [SETTINGS.md](SETTINGS.md) for full details.
+### Social Media Downloader (Instagram, Threads, Facebook)
 
-## What's New in v3.0.0 — Universal Downloader & Converter
+Resolves publicly accessible posts anonymously first through a layered extraction pipeline — no Meta login, API keys, or developer app is required for public content.
 
-The new **Universal** section adds a general-purpose download and local format conversion workspace alongside Spotify and YouTube:
+- **Instagram:** Reels, videos, photos, and mixed image/video carousels.
+  1. Share/short-link redirect resolution (preserving exact shortcode casing).
+  2. Public embed page (`/p/{code}/embed/captioned/`) with standard iframe navigation headers (`contextJSON` / `gql_data.shortcode_media`).
+  3. Canonical public page (`/p/{code}/`) with standard document navigation headers (`og:video:secure_url`, inline JSON, error classification).
+  4. Installed `yt-dlp` extractor (`--ignore-no-formats-error`, pairing video-only DASH formats with `+bestaudio` and extracting formatless carousel images).
+  5. Optional user-installed `gallery-dl` CLI fallback (detected on `PATH` only; never bundled or auto-installed).
+  6. Meta tokenless oEmbed API strictly for supplementary preview metadata (never treated as downloadable original media).
+- **Threads:** Public video posts, image posts, carousels, and quoted/reposted inline media parsed from `<script data-sjs>` matched strictly by post `code`, plus Meta tokenless `threads_oembed` metadata fallback. Uses standard browser headers only (no Googlebot impersonation or unofficial plugins).
+- **Facebook:** Reels, Watch videos, video posts, photo posts, shared posts, and multi-image albums parsed from `data.node_v2` (`Story`) payloads (ignoring `recent_posts`), `yt-dlp` for videos/Reels, optional user-installed `gallery-dl` fallback, and Meta tokenless `oembed_video` / `oembed_post` metadata fallback.
+- **States & validation:** Pre-flight `HEAD` / `Range: bytes=0-0` checks reject HTML/JSON interstitials and generic logos before marking media **Download-ready**. Posts display explicit states: **Download-ready**, **Original media resolved**, **Preview only**, **Login required**, **Unsupported**, or **Media unavailable**.
+- **Selection, conversion & queue:** Per-item checkboxes, resolution/variant selection, per-item format conversion, batch presets, **Download separately**, **Package together (ZIP)**, or **Combine compatible media** (PDF, contact sheet, animated GIF from 2+ images, FFmpeg video concat). All jobs run through the shared `JobScheduler` with automatic one-time permalink refresh on expired CDN links.
+- **Auth & known limits:** Login prompts appear only on genuine login walls or private content (never HTTP 429 or parser failures). Optional cookie files are encrypted locally on Windows via DPAPI (`CryptProtectData`), never logged, and cleared via **Settings → Social Media**. Posts that are deleted, private, embedding-disabled, or hidden from logged-out visitors cannot be fetched anonymously. IMD does not bypass DRM, CAPTCHAs, 2FA, private accounts, or rate limits.
 
-- **Universal URL classification:** Paste direct links (with or without file extensions), HLS `.m3u8` playlists, supported generic media pages (via `yt-dlp`), or ordinary HTML webpages. Spotify, YouTube, and YouTube Music links continue routing cleanly to the specialized **Dashboard** pipeline.
-- **Webpage resource extraction:** Parses HTML safely via `scraper` (never executing scripts), resolves relative links and redirects, blocks private/loopback SSRF targets by default, and lets you preview and select which videos, audio clips, images, documents, or archives to download.
-- **Broad file downloads:** Download any HTTP/HTTPS resource (including `.exe`, `.msi`, `.iso`, `.csv`, `.json`, fonts, firmware, and binaries) even when no converter exists.
-- **Download & Convert in one step:** Stages downloads into a temp directory, verifies the downloaded file signature, converts with a bounded conversion queue, verifies the output, and only then cleans up temporary files (or keeps the original).
-- **Local batch & folder conversion:** Drag and drop files or pick an entire folder (preserving directory structure) on the **Convert** tab. Everything processes 100% locally.
-- **Right tool for each format (Central Capability Registry):**
-  - **Images & SVG (Built-in Rust):** `JPG`, `PNG`, `WebP`, `GIF`, `BMP`, `TIFF`, `ICO`, plus secure `SVG → PNG/WebP/JPG/BMP/TIFF/ICO` (via `resvg`, blocking external references and scripts) and vector-preserving `SVG → PDF` (via `svg2pdf`). Optional **libvips** adds `AVIF`, `HEIC/HEIF`, and `JPEG XL`.
-  - **Audio & Video (FFmpeg / FFprobe):** Probes streams first and remuxes losslessly (`stream copy`) when codecs match the target container; transcodes when required (`MP4`, `MKV`, `MOV`, `WebM`, `AVI`, `M4V`, `MPG`, `TS`, `FLV`, `3GP`, `WMV`, `OGV`, `MP3`, `M4A`, `AAC`, `FLAC`, `WAV`, `OPUS`, `OGG`, `WMA`, `AIFF`, `ALAC`, plus 2-pass Video → GIF).
-  - **Documents:** Built-in pure-Rust **Markdown → sanitized HTML**. Optional **LibreOffice** (`soffice`) enables `DOCX/DOC/ODT/RTF/HTML/TXT → PDF/DOCX/ODT/RTF/TXT`; optional **Pandoc** enables `EPUB/MD/LaTeX/HTML/DOCX/ODT/RTF/TXT` conversions.
-  - **Archives:** Built-in safe repacking across `ZIP`, `TAR`, `TAR.GZ`, `GZ`, `TAR.BZ2`, `BZ2`, `TAR.XZ`, and `XZ` with zip-bomb and path-traversal guards. Optional **7-Zip** adds `7Z` creation and `7Z`/`RAR` extraction (never bypassing archive passwords).
-- **Honest limitations:** Not every format can convert into every other format. Impossible pairs are never shown, optional engines are detected without automatic startup downloads, and presets appear only when the required tool is installed.
+### Telegram Bulk Import
 
-See [USER_GUIDE.md](USER_GUIDE.md) for full details and optional engine setup.
+- Imports Telegram Desktop export `.zip` archives (read in memory without extraction or script execution), extracted HTML folders (`messages.html`, `messages2.html`, ...), JSON exports (`result.json`), or pasted text/Markdown.
+- Deduplicates canonical Spotify and YouTube URLs against active jobs and history, preserves message order, and expands playlists/channels through the centralized scheduler.
 
-## What's New in v2.1.0 — Bulk Import
+### Universal Downloader & Converter
 
-The **Bulk Import** view lets you import many Spotify and YouTube links at once, review them before downloading, remove duplicates, and send them into the existing download queue in one batch.
+- Direct HTTP/HTTPS downloads (including extensionless files) with SSRF/private-network guards, `Content-Disposition` filename handling, magic-byte format detection, and `Range` resume.
+- Webpage resource extraction via `scraper` (lists downloadable videos, audio, images, documents, and archives without executing scripts).
+- Local batch and folder conversion using the shared capability registry:
+  - Built-in Rust: raster images (`JPG`, `PNG`, `WebP`, `GIF`, `BMP`, `TIFF`, `ICO`), `SVG` rasterization (`resvg`) and vector `SVG → PDF` (`svg2pdf`), Markdown → sanitized HTML, archives (`ZIP`, `TAR`, `TAR.GZ`, `GZ`, `TAR.BZ2`, `BZ2`, `TAR.XZ`, `XZ`).
+  - FFmpeg / FFprobe: audio/video remuxing (stream copy when compatible), transcoding, audio extraction, and 2-pass Video → GIF.
+  - Optional user-installed engines (detected only): **libvips**, **Pandoc**, **LibreOffice**, and **7-Zip**.
 
-### Import a Telegram Export ZIP
+### M3U8 / HLS Streams
 
-1. In **Telegram Desktop**, open the chat you want to export, click `⋮` → **Export chat history**.
-2. Export messages as **HTML** (or **JSON**). Optionally compress the exported folder into a `.zip` file.
-3. Open **Bulk Import** in Intense Media Downloader.
-4. Stay on the **Import File** tab, then either **drag and drop the `.zip` file** into the window or click **Select Export File**.
-5. The app reads `messages.html` (including multi-page `messages2.html`, etc.) or `result.json` directly in memory—even when inside a subfolder—without extracting the archive or running any scripts.
+- Parses HLS master and media `.m3u8` playlists with variant resolution/bandwidth selection, VOD vs. live detection, and FFmpeg-backed download/remuxing.
+- Detects and refuses DRM/protected streams.
 
-### Import an Extracted Telegram HTML Folder
+## Troubleshooting
 
-1. Open **Bulk Import → Import File**.
-2. Click **Select HTML Folder** and choose the exported `ChatExport_...` directory.
-3. All supported Spotify and YouTube links are extracted locally in original message order with Telegram dates kept for preview.
+- Confirm **yt-dlp**, **Deno**, **FFmpeg**, and **FFprobe** report **Ready** under **Settings → Updates & Dependencies**.
+- Check **Settings → Advanced & Logs** for redacted diagnostic logs (cookies and signed query tokens are masked).
+- See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for common Windows, social media, and dependency issues.
 
-### Paste Multiple Links or Ordinary Paragraphs
+## Citation
 
-1. Open **Bulk Import → Paste Text / Links**.
-2. Click **Paste** (or paste directly into the box). You can paste:
-   - Lists of URLs separated by newlines, spaces, or commas.
-   - Ordinary paragraphs or copied Telegram messages with links mixed into sentences.
-   - Markdown links such as `[Song](https://music.youtube.com/watch?v=...)`.
-3. Click **Extract Links**. Trailing punctuation like `)`, `]`, `,`, or `.` is removed automatically while keeping underscores and query parameters intact.
+Intense Media Downloader includes GitHub-native citation metadata in [CITATION.cff](CITATION.cff) (Citation File Format 1.2.0). Use GitHub's **Cite this repository** button on the repository sidebar to generate APA or BibTeX citations.
 
-### Review, Remove Duplicates, and Queue Everything
+## License
 
-1. After extraction, inspect the **Import Preview** table (showing Title, Provider, Type, Source URL, Status, and Message Date). Unsupported website links are listed separately below instead of being silently dropped.
-2. Click **Retry Metadata** if you want to fetch song/playlist titles before queueing.
-3. Choose how to handle duplicates: **Skip duplicates**, **Import only new**, or **Include duplicates**. (Active jobs already running or queued are never duplicated.)
-4. Use **Select All**, **Deselect All**, **Valid Only**, **Remove Selected**, or **Remove Duplicates** to refine your list.
-5. Click **Add Selected** or **Add All Valid** to send everything to the centralized download scheduler, then click **View Downloads** to track progress.
+Original source code, documentation, and assets are licensed under the custom **MIT Attribution License (Intense Softwares)** (`LicenseRef-IntenseSoftwares-MIT-Attribution`). See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
 
-### How Playlists and Channels Are Processed
+Reusing copies or substantial portions of the original source requires crediting **Parijat Das, Intense Softwares**, linking to `https://github.com/IntenseSoftwares/IntenseMediaDownloader`, and retaining the copyright and license notices.
 
-- Individual Spotify tracks and YouTube / YouTube Music songs or videos are added to a single ordered batch session.
-- Playlists, albums, channels, and channel release links (such as `https://www.youtube.com/@Timecop1983/releases`) automatically expand through the existing collection resolution and folder-icon pipeline while keeping their grouping and track order.
-- One unresolved or approval-required link never blocks the rest of your batch.
+## Third-Party Notices
 
-### Import History & Privacy
+Third-party Rust crates, frontend packages, external binaries (`yt-dlp`, `Deno`, `FFmpeg`/`FFprobe`, optional `gallery-dl`/conversion tools), and studied reference projects retain their own licenses and copyrights. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-- Past batches are tracked under **Bulk Import → Import History** with date, source type, counts found/accepted/skipped/completed/failed, and an **Open** button to inspect live status without duplicating active jobs.
-- Only link metadata is stored—never complete Telegram conversations. You can click **Clear Import History** independently of your download history and downloaded files.
-- All parsing happens **100% locally**. No Telegram login, bot token, or cloud upload is required.
-
-## Core Features
-
-- **Audio mode:** Resolves Spotify links (zero API keys required) and routes YouTube songs, playlists, and channel releases through YouTube Music to prefer official Art Tracks (`MUSIC_VIDEO_TYPE_ATV`) with square 1:1 album covers.
-- **Video mode:** Routes YouTube links to regular `www.youtube.com`, lists real `yt-dlp` formats/resolutions, and merges streams with FFmpeg.
-- **Channel releases:** Creates the channel folder with its avatar icon and each release folder with its release cover icon **before** audio downloads begin.
-- **M3U8 & Direct:** Streamed HTTP downloads with Range resume and FFmpeg-backed HLS `.m3u8` downloads with variant selection.
-- **Queue & recovery:** Centralized job scheduler with explicit job statuses (`Pending`, `Needs Review`, `Needs Authorization`, `Ready`, `Running`, `Paused`, `Completed`, `Failed`, `Cancelled`, `Skipped`), transactional SQLite persistence, and restart recovery.
-- **Privacy & clipboard:** No telemetry or analytics. Automatic clipboard reading is **off by default**. Use the **Paste** button or opt into clipboard monitoring through the in-app consent dialog.
-
-## Managing queue, history, and failures
-
-- Removing entries from **Downloads**, **History**, **Failed**, or **Import History** only removes database records. Your downloaded files on disk are **never deleted** unless you explicitly choose **Delete File from Disk…** inside a job's **Info** dialog.
-- Active downloads cannot be silently removed while still running.
-
-## Building from source (Developers)
-
-Ordinary users do **not** need to build from source. Developers can see [BUILDING.md](BUILDING.md) for prerequisites and build commands. Automated Windows releases are built and signed by GitHub Actions on pushes to `main` (see [docs/RELEASING.md](docs/RELEASING.md)).
-
-## Documentation
-
-- [User Guide](USER_GUIDE.md)
-- [Installation Guide](INSTALLATION.md)
-- [Settings Reference](SETTINGS.md)
-- [Architecture](ARCHITECTURE.md)
-- [Building from Source](BUILDING.md)
-- [Automated Releases & Signing](docs/RELEASING.md)
-- [Troubleshooting](TROUBLESHOOTING.md)
-- [Testing Guide](docs/TESTING.md)
-- [Changelog](CHANGELOG.md)
-- [Third-Party Notices](THIRD_PARTY_NOTICES.md)
-
-## Links & license
+## Source, Contributing & Documentation
 
 - **Repository:** https://github.com/IntenseSoftwares/IntenseMediaDownloader
+- **Issues:** https://github.com/IntenseSoftwares/IntenseMediaDownloader/issues
 - **Website:** https://intensesoftwares.github.io/IntenseSoftwares/
-- **License:** [MIT](LICENSE)
-- **Privacy:** All history, settings, artwork cache, logs, and optional sanitized cookie profiles stay strictly local inside `%APPDATA%\Intense Media Downloader`. Raw cookie values are never displayed, logged, or sent to Spotify.
+- **Guides:** [User Guide](USER_GUIDE.md) · [Installation](INSTALLATION.md) · [Settings](SETTINGS.md) · [Architecture](ARCHITECTURE.md) · [Building](BUILDING.md) · [Releases & Signing](docs/RELEASING.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
-*Only download content you have permission to save. Intense Media Downloader does not bypass DRM, paywalls, account restrictions, or anti-bot checks.*
+## Privacy
+
+No telemetry, analytics, or cloud accounts. Settings, history, caches, logs, and optional DPAPI-encrypted cookie files stay local in `%APPDATA%\Intense Media Downloader`. Automatic clipboard watching is off by default and requires explicit user consent.
+
+*Only download content you have permission to save. Intense Media Downloader does not bypass DRM, paywalls, private-account restrictions, or anti-bot checks.*

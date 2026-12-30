@@ -975,6 +975,15 @@ export type SocialErrorKind =
   | 'parser_failure'
   | 'media_unavailable';
 
+export type SocialResolutionState =
+  | 'post_identified'
+  | 'preview_only'
+  | 'media_resolved'
+  | 'download_ready'
+  | 'login_required'
+  | 'unsupported'
+  | 'media_unavailable';
+
 export type SocialJobStatus =
   | 'resolving'
   | 'preview_ready'
@@ -1027,6 +1036,9 @@ export interface SocialMediaAsset {
   filename_hint: string;
   variants: SocialMediaVariant[];
   downloadable: boolean;
+  validated?: boolean;
+  content_type_header?: string | null;
+  is_poster_only?: boolean;
   unavailable_reason: string | null;
 }
 
@@ -1049,6 +1061,8 @@ export interface SocialPostPreview {
   resolution_method: string;
   used_authenticated_session: boolean;
   status: SocialJobStatus;
+  resolution_state?: SocialResolutionState;
+  media_validated?: boolean;
   error_kind: SocialErrorKind;
   error_message: string | null;
   warnings: string[];
@@ -1135,6 +1149,8 @@ export interface SocialDownloadJob {
   save_metadata_sidecar: boolean;
   use_authenticated_session: boolean;
   status: SocialJobStatus;
+  resolution_state?: SocialResolutionState;
+  media_validated?: boolean;
   error_kind: SocialErrorKind;
   error_message: string | null;
   progress_percent: number;

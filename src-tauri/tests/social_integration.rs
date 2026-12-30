@@ -12,13 +12,15 @@ use intense_media_downloader_lib::social::combine::{
     package_files_to_zip,
 };
 use intense_media_downloader_lib::social::html_parser::{
-    classify_response_error, parse_public_social_html,
+    classify_response_error, parse_instagram_embed_html, parse_public_social_html, EmbedParseResult,
 };
 use intense_media_downloader_lib::social::service::{render_social_folder, SocialService};
-use intense_media_downloader_lib::social::url::{extract_social_urls_from_text, parse_social_url};
+use intense_media_downloader_lib::social::url::{
+    extract_social_urls_from_text, instagram_shortcode_to_media_id, parse_social_url,
+};
 use intense_media_downloader_lib::social::{
     SocialBatchRequest, SocialContentType, SocialErrorKind, SocialItemDownloadSpec,
-    SocialJobStatus, SocialOutputStrategy, SocialPlatform,
+    SocialJobStatus, SocialOutputStrategy, SocialPlatform, SocialResolutionState,
 };
 use std::io::{Cursor, Read, Write};
 use std::net::TcpListener;
@@ -313,4 +315,194 @@ async fn centralized_scheduler_downloads_converts_packages_zip_and_isolates_fail
     assert!(image::open(&gif).is_ok());
     let (zp2, _) = package_files_to_zip(&[out1, out2], &tmp.path().join("z.zip")).unwrap();
     assert!(zp2.is_file());
+}
+
+#[test]
+fn regression_reel_shortcode_exact_casing_fixture_handling() {
+    let parsed = parse_social_url("https://www.instagram.com/reel/DhjwQ4o0zKk/").unwrap();
+    assert_eq!(parsed.platform, SocialPlatform::Instagram);
+    assert_eq!(parsed.content_type, SocialContentType::Reel);
+    assert_eq!(parsed.post_id, "DhjwQ4o0zKk");
+    assert_eq!(parsed.normalized_url, "https://www.instagram.com/reel/DhjwQ4o0zKk/");
+    assert_eq!(
+        instagram_shortcode_to_media_id("DhjwQ4o0zKk"),
+        Some(4_063_303_555_376_951_972)
+    );
+
+    // Controlled broken-embed fixture matching live response shape
+    let broken_html = r#"<script>"init",[],[ {"isRichEmbed":false,"isSidecar":false,"contextJSON":null} ],0</script><div class="EmbedBrokenMedia"></div>"#;
+    assert!(matches!(
+        parse_instagram_embed_html(broken_html, "DhjwQ4o0zKk"),
+        EmbedParseResult::BrokenMedia
+    ));
+
+    // Controlled Reel embed fixture verifying real video asset extraction
+    let ctx = serde_json::json!({
+        "gql_data": {
+            "shortcode_media": {
+                "id": "4063303555376951972",
+                "shortcode": "DhjwQ4o0zKk",
+                "is_video": true,
+                "product_type": "clips",
+                "video_duration": 12.0,
+                "dimensions": { "width": 1080, "height": 1920 },
+                "video_url": "https://cdn.example.com/reel.mp4",
+                "display_url": "https://cdn.example.com/thumb.jpg",
+                "owner": { "username": "fixture_creator" },
+                "edge_media_to_caption": { "edges": [{ "node": { "text": "Fixture Reel" } }] }
+            }
+        }
+    });
+    let init = serde_json::json!({ "contextJSON": ctx.to_string() });
+    let ok_html = format!(r#"<script>"init",[],[{init}],0</script>"#);
+    let EmbedParseResult::Found(page) = parse_instagram_embed_html(&ok_html, "DhjwQ4o0zKk") else {
+        panic!("expected Found");
+    };
+    assert_eq!(page.assets.len(), 1);
+    assert_eq!(page.assets[0].media_type, "video");
+    assert_eq!(page.assets[0].media_url.as_deref(), Some("https://cdn.example.com/reel.mp4"));
+    assert_eq!(page.assets[0].original_format, "mp4");
+    assert_eq!(page.content_type_hint, Some(SocialContentType::Reel));
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_instagram_and_threads_resolution_and_download() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(Some(tmp.path().join("live.db"))).unwrap();
+    let deps = DependencyManager::new(db.clone());
+    let cookies = CookieManager::new(db.clone(), Some(tmp.path().join("cookies")));
+    let logs = ActivityBus::new();
+    let pipeline = PipelineService::new(db.clone(), deps.clone(), cookies.clone(), logs.clone());
+    let social = SocialService::new(db.clone(), deps, cookies, logs, pipeline.scheduler.clone());
+    pipeline.attach_social_runner(social.runner());
+
+    let mut cfg = AppSettings::default();
+    cfg.output_dir = tmp.path().join("out").to_string_lossy().to_string();
+    pipeline.sync_settings(&cfg);
+    social.sync_settings(&cfg);
+
+    // 1. Regression shortcode (log honest state; may currently be deleted/private/restricted)
+    let reg = social
+        .resolve_text("https://www.instagram.com/reel/DhjwQ4o0zKk/", &cfg, true, false)
+        .await;
+    assert_eq!(reg.previews.len(), 1);
+    let rp = &reg.previews[0];
+    println!(
+        "REGRESSION DhjwQ4o0zKk: state={:?}, method={}, err_kind={:?}, downloadable={}, msg={:?}",
+        rp.resolution_state, rp.resolution_method, rp.error_kind, rp.media_downloadable, rp.error_message
+    );
+    if !rp.media_downloadable {
+        assert_ne!(
+            rp.resolution_state,
+            SocialResolutionState::DownloadReady,
+            "must never claim download-ready without downloadable media"
+        );
+    }
+
+    // 2. Live public Instagram video (embed/captioned + download + verify bytes)
+    let ig_vid = social
+        .resolve_text("https://www.instagram.com/p/aye83DjauH/", &cfg, true, false)
+        .await;
+    let pv = &ig_vid.previews[0];
+    println!(
+        "IG aye83DjauH: state={:?}, method={}, assets={}, downloadable={}, validated={}",
+        pv.resolution_state, pv.resolution_method, pv.assets.len(), pv.media_downloadable, pv.media_validated
+    );
+    assert!(pv.media_downloadable, "expected aye83DjauH to resolve downloadable media");
+    assert_eq!(pv.resolution_state, SocialResolutionState::DownloadReady);
+    assert!(pv.assets[0].media_type == "video");
+
+    // 3. Live public Instagram Reel (DASH video + audio via yt-dlp fallback)
+    let ig_reel = social
+        .resolve_text("https://www.instagram.com/p/Dbi_MeVOphM/", &cfg, true, false)
+        .await;
+    let pr = &ig_reel.previews[0];
+    println!(
+        "IG Dbi_MeVOphM: state={:?}, method={}, assets={}, variants={}, downloadable={}, validated={}",
+        pr.resolution_state,
+        pr.resolution_method,
+        pr.assets.len(),
+        pr.assets.first().map(|a| a.variants.len()).unwrap_or(0),
+        pr.media_downloadable,
+        pr.media_validated
+    );
+    assert!(pr.media_downloadable, "expected Dbi_MeVOphM to resolve downloadable video");
+    assert_eq!(pr.assets[0].media_type, "video");
+    assert_eq!(pr.assets[0].variants[0].has_audio, Some(true));
+
+    // Actually download aye83DjauH through the centralized scheduler and verify non-empty MP4!
+    let a0 = &pv.assets[0];
+    let v0 = a0.variants.first();
+    let enq = social
+        .enqueue_batch(
+            SocialBatchRequest {
+                items: vec![SocialItemDownloadSpec {
+                    post_permalink: pv.permalink.clone(),
+                    platform: pv.platform,
+                    post_id: pv.post_id.clone(),
+                    author_name: pv.author_name.clone(),
+                    username: pv.username.clone(),
+                    caption: pv.caption.clone(),
+                    published_at: pv.published_at.clone(),
+                    asset_index: a0.index,
+                    asset_id: a0.asset_id.clone(),
+                    media_type: a0.media_type.clone(),
+                    original_format: a0.original_format.clone(),
+                    filename_hint: a0.filename_hint.clone(),
+                    variant_id: v0.map(|v| v.variant_id.clone()),
+                    target_format: "original".into(),
+                    conversion_options: None,
+                    ephemeral_url: v0.and_then(|v| v.url.clone()).or_else(|| a0.media_url.clone()),
+                    is_ytdlp_source: v0.is_some_and(|v| v.is_ytdlp_format),
+                    ytdlp_format_id: v0.and_then(|v| v.ytdlp_format_id.clone()),
+                }],
+                strategy: SocialOutputStrategy::Separate,
+                retain_individual_files: true,
+                destination_dir: Some(cfg.output_dir.clone()),
+                folder_template: Some("{platform}/{author}/{post_id}".into()),
+                conflict_policy: None,
+                save_metadata_sidecar: Some(false),
+                package_name: None,
+                allow_reencode_combine: false,
+                use_authenticated_session: false,
+            },
+            cfg.clone(),
+        )
+        .await
+        .unwrap();
+    let jid = enq.jobs[0].job_id.clone();
+    let mut done_job = None;
+    for _ in 0..300 {
+        if let Some(j) = social.get_job(&jid) {
+            if j.status.is_terminal() {
+                done_job = Some(j);
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let dj = done_job.expect("download job should finish");
+    println!(
+        "DL aye83DjauH: status={:?}, bytes={}, path={:?}, err={:?}",
+        dj.status, dj.downloaded_bytes, dj.output_path, dj.error_message
+    );
+    assert_eq!(dj.status, SocialJobStatus::Completed);
+    let out_p = std::path::PathBuf::from(dj.output_path.unwrap());
+    let bytes = std::fs::read(&out_p).unwrap();
+    assert!(bytes.len() > 100_000, "downloaded video too small");
+    assert_eq!(&bytes[4..8], b"ftyp", "expected MP4 ftyp header");
+
+    // 4. Live public Threads video (standard Chrome UA + Sec-Fetch-*, NO Googlebot!)
+    let th = social
+        .resolve_text("https://www.threads.com/@zuck/post/DHV7vTivqWD", &cfg, true, false)
+        .await;
+    let pt = &th.previews[0];
+    println!(
+        "THREADS DHV7vTivqWD: state={:?}, method={}, assets={}, downloadable={}, validated={}",
+        pt.resolution_state, pt.resolution_method, pt.assets.len(), pt.media_downloadable, pt.media_validated
+    );
+    assert!(pt.media_downloadable, "expected Threads DHV7vTivqWD video to resolve");
+    assert_eq!(pt.resolution_state, SocialResolutionState::DownloadReady);
+    assert_eq!(pt.assets[0].media_type, "video");
 }

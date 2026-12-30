@@ -107,6 +107,33 @@ impl SocialErrorKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum SocialResolutionState {
+    #[default]
+    PostIdentified,
+    PreviewOnly,
+    MediaResolved,
+    DownloadReady,
+    LoginRequired,
+    Unsupported,
+    MediaUnavailable,
+}
+
+impl SocialResolutionState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::PostIdentified => "post_identified",
+            Self::PreviewOnly => "preview_only",
+            Self::MediaResolved => "media_resolved",
+            Self::DownloadReady => "download_ready",
+            Self::LoginRequired => "login_required",
+            Self::Unsupported => "unsupported",
+            Self::MediaUnavailable => "media_unavailable",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum SocialJobStatus {
     Resolving,
     PreviewReady,
@@ -197,6 +224,15 @@ pub struct SocialMediaAsset {
     /// True if a direct downloadable URL or yt-dlp format was actually resolved anonymously / via authorized session.
     #[serde(default)]
     pub downloadable: bool,
+    /// True after a pre-flight validation confirmed the asset URL is a real downloadable media resource.
+    #[serde(default)]
+    pub validated: bool,
+    /// Verified MIME type returned by the media host during pre-flight validation (when available).
+    #[serde(default)]
+    pub content_type_header: Option<String>,
+    /// True if this URL is only a poster/cover thumbnail rather than the original media file.
+    #[serde(default)]
+    pub is_poster_only: bool,
     #[serde(default)]
     pub unavailable_reason: Option<String>,
 }
@@ -250,6 +286,10 @@ pub struct SocialPostPreview {
     pub used_authenticated_session: bool,
     #[serde(default)]
     pub status: SocialJobStatus,
+    #[serde(default)]
+    pub resolution_state: SocialResolutionState,
+    #[serde(default)]
+    pub media_validated: bool,
     #[serde(default)]
     pub error_kind: SocialErrorKind,
     pub error_message: Option<String>,

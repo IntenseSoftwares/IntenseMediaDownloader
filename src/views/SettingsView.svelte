@@ -1298,7 +1298,7 @@
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '4.0.0'} · Published by {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '4.0.1'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>
@@ -1330,14 +1330,15 @@
       </div>
 
       <div class="panel">
-        <div class="section-head"><h3 class="section-title">Third-Party Components &amp; Licenses</h3></div>
+        <div class="section-head"><h3 class="section-title">License &amp; Third-Party Notices</h3></div>
         <div class="muted" style="line-height: 1.6;">
+          • <strong>Intense Media Downloader</strong> (original source &amp; docs) — MIT Attribution License (credit required: <strong>Parijat Das, Intense Softwares</strong>)<br />
           • <strong>Tauri 2, Svelte 5, Vite, TypeScript</strong> — MIT / Apache-2.0<br />
           • <strong>Rust crates</strong> (tokio, reqwest, rusqlite, lofty, image, ico, scraper, tracing) — MIT / Apache-2.0 / ISC<br />
           • <strong>yt-dlp</strong> (external binary) — The Unlicense<br />
           • <strong>Deno</strong> (external binary) — MIT<br />
           • <strong>FFmpeg / FFprobe</strong> (external binary) — LGPL 2.1+ / GPL 2+ depending on build<br />
-          See <span class="mono">THIRD_PARTY_NOTICES.md</span> in the repository for full attribution.
+          See <span class="mono">LICENSE</span>, <span class="mono">NOTICE.md</span>, and <span class="mono">THIRD_PARTY_NOTICES.md</span> in the repository for full terms and attributions.
         </div>
       </div>
     {/if}

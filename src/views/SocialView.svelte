@@ -15,6 +15,7 @@
     SocialOutputStrategy,
     SocialPlatform,
     SocialPostPreview,
+    SocialResolutionState,
   } from '../lib/types';
 
   interface Props {
@@ -243,8 +244,20 @@
       if (res.previews.length === 0) {
         feedback = 'No supported Instagram, Threads, or Facebook URLs were found in the input.';
       } else {
-        const readyCount = res.previews.filter((p) => p.media_downloadable).length;
-        feedback = `Resolved ${res.previews.length} post(s) (${readyCount} ready to download).`;
+        const ready = res.previews.filter((p) => p.resolution_state === 'download_ready' || (p.media_downloadable && !p.resolution_state)).length;
+        const resolved = res.previews.filter((p) => p.resolution_state === 'media_resolved').length;
+        const previewOnly = res.previews.filter((p) => p.resolution_state === 'preview_only').length;
+        const authReq = res.previews.filter((p) => p.resolution_state === 'login_required' || p.status === 'awaiting_authorization').length;
+        const failed = res.previews.filter((p) =>
+          p.resolution_state === 'media_unavailable' || p.resolution_state === 'unsupported' || (!p.resolution_state && !p.media_downloadable && p.status === 'failed'),
+        ).length;
+        const parts: string[] = [];
+        if (ready > 0) parts.push(`${ready} download-ready`);
+        if (resolved > 0) parts.push(`${resolved} media resolved`);
+        if (previewOnly > 0) parts.push(`${previewOnly} preview only`);
+        if (authReq > 0) parts.push(`${authReq} login required`);
+        if (failed > 0) parts.push(`${failed} unavailable`);
+        feedback = parts.length > 0 ? parts.join(' · ') : `Checked ${res.previews.length} post(s).`;
       }
     } catch (e) {
       errorMsg = String(e);
@@ -405,12 +418,49 @@
 
   function methodBadge(method: string): string {
     switch (method) {
+      case 'public_embed':
+      case 'authenticated_public_embed': return method.startsWith('authenticated_') ? 'Embed Page (Session)' : 'Public Embed Page';
       case 'public_page': return 'Public Page';
-      case 'ytdlp_public': return 'yt-dlp (Public)';
-      case 'oembed_preview': return 'oEmbed Preview';
       case 'authenticated_page':
-      case 'ytdlp_authenticated': return 'Authorized Session';
+      case 'authenticated_public_page': return 'Page (Session)';
+      case 'ytdlp_public': return 'yt-dlp (Public)';
+      case 'ytdlp_authenticated': return 'yt-dlp (Session)';
+      case 'gallery_dl_public': return 'gallery-dl (Public)';
+      case 'gallery_dl_authenticated': return 'gallery-dl (Session)';
+      case 'oembed_preview': return 'oEmbed Preview Only';
       default: return method;
+    }
+  }
+
+  function effectiveState(post: SocialPostPreview): SocialResolutionState {
+    if (post.resolution_state) return post.resolution_state;
+    if (post.media_downloadable) return post.media_validated ? 'download_ready' : 'media_resolved';
+    if (post.status === 'awaiting_authorization') return 'login_required';
+    if (post.oembed_available || post.caption || post.thumbnail_url) return 'preview_only';
+    return 'media_unavailable';
+  }
+
+  function resolutionStateLabel(state: SocialResolutionState): string {
+    switch (state) {
+      case 'post_identified': return 'Post identified';
+      case 'preview_only': return 'Preview only';
+      case 'media_resolved': return 'Original media resolved';
+      case 'download_ready': return 'Download-ready';
+      case 'login_required': return 'Login required';
+      case 'unsupported': return 'Unsupported';
+      case 'media_unavailable': return 'Media unavailable';
+    }
+  }
+
+  function resolutionStateClass(state: SocialResolutionState): string {
+    switch (state) {
+      case 'download_ready': return 'badge-ok';
+      case 'media_resolved': return 'badge-info';
+      case 'preview_only':
+      case 'login_required': return 'badge-warn';
+      case 'unsupported':
+      case 'media_unavailable': return 'badge-err';
+      default: return 'badge-accent';
     }
   }
 
@@ -485,7 +535,7 @@
   <div>
     <h1>Social Media</h1>
     <p class="muted" style="margin: 2px 0 0;">
-      Public Instagram, Threads &amp; Facebook posts resolve anonymously first — no Meta login or API keys required.
+      Anonymous-first extraction for public Instagram, Threads, and Facebook posts. Login is requested only when the platform requires it.
     </p>
   </div>
   <div class="row" style="gap: 8px;">
@@ -676,6 +726,7 @@
 
   <!-- Unified Post Previews -->
   {#each previews as post (postKey(post))}
+    {@const rState = effectiveState(post)}
     <section class="panel" style="display: flex; flex-direction: column; gap: 12px;">
       <div class="row" style="justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;">
         <div class="row" style="gap: 10px; align-items: center; min-width: 0; flex: 1;">
@@ -698,6 +749,7 @@
               {/if}
               <span class="badge badge-accent">{platformLabel(post.platform)}</span>
               <span class="badge badge-info">{post.content_type}</span>
+              <span class="badge {resolutionStateClass(rState)}">{resolutionStateLabel(rState)}</span>
               <span class="badge" style="background: var(--bg-subtle);">{methodBadge(post.resolution_method)}</span>
               {#if post.assets.length > 0}
                 <span class="muted" style="font-size: 12px;">{post.assets.length} item(s)</span>
@@ -766,9 +818,23 @@
           </div>
         </div>
       {:else if post.error_message && !post.media_downloadable}
-        <div class="notice {post.error_kind === 'media_unavailable' ? 'notice-info' : 'notice-err'}" style="font-size: 12.5px;">
-          <strong>{post.error_kind.replace(/_/g, ' ')}:</strong> {post.error_message}
+        <div class="notice {rState === 'preview_only' ? 'notice-warn' : 'notice-err'}" style="font-size: 12.5px;">
+          <strong>{resolutionStateLabel(rState)}:</strong> {post.error_message}
         </div>
+        {#if post.thumbnail_url && post.assets.length === 0}
+          <div style="display: flex; align-items: center; gap: 12px; padding: 8px; border: 1px dashed var(--border); border-radius: var(--radius-md); background: var(--bg-subtle);">
+            <img
+              src={post.thumbnail_url}
+              alt="Preview thumbnail only"
+              style="width: 96px; height: 96px; object-fit: cover; border-radius: var(--radius-sm); flex-shrink: 0;"
+              loading="lazy"
+            />
+            <div class="muted" style="font-size: 12px; line-height: 1.45;">
+              <strong style="color: var(--text);">Preview thumbnail only</strong><br />
+              This image is a public preview thumbnail, not the original downloadable media file.
+            </div>
+          </div>
+        {/if}
       {/if}
 
       <!-- Responsive Gallery Grid -->
@@ -813,12 +879,18 @@
 
               <div style="padding: 8px; display: flex; flex-direction: column; gap: 6px; font-size: 12px;">
                 <div class="row" style="justify-content: space-between; gap: 4px;">
-                  <span class="mono muted">{asset.original_format.toUpperCase()}</span>
+                  <span class="mono muted">
+                    {asset.original_format.toUpperCase()}
+                    {#if asset.validated} · OK{/if}
+                  </span>
                   <span class="muted">
                     {asset.resolution_label || (asset.width && asset.height ? `${asset.width}×${asset.height}` : '')}
                     {#if asset.filesize_bytes} · {formatBytes(asset.filesize_bytes)}{/if}
                   </span>
                 </div>
+                {#if !asset.downloadable && asset.unavailable_reason}
+                  <div style="color: var(--err); font-size: 11px;">{asset.unavailable_reason}</div>
+                {/if}
 
                 {#if asset.variants.length > 1}
                   <select
@@ -984,7 +1056,7 @@
     <div class="section-head">
       <div>
         <h3 class="section-title">Social Download Queue</h3>
-        <p class="muted" style="margin: 2px 0 0;">Runs inside the centralized scheduler with automatic signed-URL refresh and failure isolation.</p>
+        <p class="muted" style="margin: 2px 0 0;">Uses the shared scheduler with automatic URL refresh on expiry and per-item failure isolation.</p>
       </div>
       <div class="row" style="gap: 6px;">
         <button class="btn btn-sm" onclick={clearHistory}>Clear Finished</button>
