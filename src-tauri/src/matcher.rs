@@ -7,7 +7,7 @@ use crate::models::{
     CatalogueValidationDiagnostics, MatchCandidate, MatchDecision, MusicMediaClass, TrackMetadata,
 };
 use crate::text::{
-    extract_negative_terms, extract_qualifiers, has_collection_position_suffix,
+    clean_topic_author, extract_negative_terms, extract_qualifiers, has_collection_position_suffix,
     normalize_artist_for_compare, normalize_for_compare, normalize_source_track_title,
     normalize_whitespace, split_artist_credits, strip_feat_clause,
     strip_redundant_artist_prefixes, strip_video_noise, token_similarity,
@@ -553,6 +553,399 @@ pub fn same_song_check(
         reasons,
         basis,
         diagnostics,
+    }
+}
+
+/// Original Spotify-to-YouTube Music search query builder restored from commit `3bd8d3c`.
+/// Uses structured Spotify artist and title metadata without Aeri video-title cleanup,
+/// collection-position suffix stripping, or `Original Mix` stripping.
+pub fn build_spotify_ytm_query(primary_artist: &str, raw_title: &str) -> String {
+    let clean_artist = clean_topic_author(primary_artist);
+    let clean_title = strip_feat_clause(&strip_video_noise(raw_title));
+
+    if let Some((left, right)) = clean_title.split_once(" - ") {
+        let l = left.trim();
+        let r = right.trim();
+        if !r.is_empty() && (clean_artist.is_empty() || token_similarity(&clean_artist, l) >= 0.65)
+        {
+            let effective_artist = if clean_artist.is_empty() {
+                clean_topic_author(l)
+            } else {
+                clean_artist.clone()
+            };
+            return normalize_whitespace(&format!("{effective_artist} {r}"));
+        }
+    }
+    normalize_whitespace(&format!("{clean_artist} {clean_title}"))
+}
+
+/// Restored original Spotify-to-YouTube Music matcher (from commit `3bd8d3c`).
+///
+/// Strictly independent of the direct-YouTube Aeri resolver:
+/// - Does NOT call `same_song()`, `qualifiers_agree()`, `VARIANT_TOKENS`, or `prepare_aeri_source()`.
+/// - Does NOT apply Aeri's first-five candidate cap or `Original Mix` compatibility rule.
+/// - Retains post-`3bd8d3c` reliability improvements: honest `MusicMediaClass` preservation
+///   (`OfficialArtTrack` vs `YtmCatalogueSong` vs explicit video/unknown) without falsely labeling
+///   missing-MVT rows as ATV.
+pub struct SpotifyLegacyMatcher {
+    pub auto_threshold: f64,
+    pub review_threshold: f64,
+}
+
+impl Default for SpotifyLegacyMatcher {
+    fn default() -> Self {
+        Self {
+            auto_threshold: DEFAULT_MATCH_AUTO_THRESHOLD,
+            review_threshold: DEFAULT_MATCH_REVIEW_THRESHOLD,
+        }
+    }
+}
+
+impl SpotifyLegacyMatcher {
+    pub fn new(auto_threshold: f64, review_threshold: f64) -> Self {
+        Self {
+            auto_threshold,
+            review_threshold,
+        }
+    }
+
+    pub fn score_candidate(&self, track: &TrackMetadata, mut cand: MatchCandidate) -> MatchCandidate {
+        let mut breakdown = HashMap::new();
+        let mut warnings = Vec::new();
+        let mut rejections = Vec::new();
+
+        let cleaned_cand_title = strip_video_noise(&cand.title);
+        let target_title = strip_video_noise(&track.title);
+        let target_artist = track.effective_primary_artist();
+
+        // 1. Title similarity (exact 3bd8d3c behavior)
+        let mut target_title_only = target_title.as_str();
+        if let Some((left, right)) = target_title.split_once(" - ") {
+            if target_artist != "Unknown Artist" && token_similarity(&target_artist, left) >= 0.65 {
+                target_title_only = right.trim();
+            }
+        }
+        let mut cand_title_only = cleaned_cand_title.as_str();
+        if let Some((left, right)) = cleaned_cand_title.split_once(" - ") {
+            if target_artist != "Unknown Artist" && token_similarity(&target_artist, left) >= 0.65 {
+                cand_title_only = right.trim();
+            }
+        }
+        let title_sim = token_similarity(target_title_only, cand_title_only)
+            .max(token_similarity(target_title_only, &cleaned_cand_title) * 0.96)
+            .max(token_similarity(
+                &strip_feat_clause(target_title_only),
+                &strip_feat_clause(cand_title_only),
+            ));
+        breakdown.insert("title".into(), round3(title_sim));
+
+        // 2. Artist / Channel / Uploader similarity (exact 3bd8d3c behavior)
+        let mut artist_sources: Vec<String> = vec![
+            cand.artist.clone().unwrap_or_default(),
+            cand.uploader.clone(),
+            cand.channel.clone(),
+        ];
+        if let Some((left, _)) = cleaned_cand_title.split_once(" - ") {
+            artist_sources.push(left.to_string());
+        }
+        let mut expanded_sources = Vec::new();
+        for s in &artist_sources {
+            let cleaned = s.replace(" - Topic", "").replace("VEVO", "");
+            expanded_sources.push(cleaned.clone());
+            for part in cleaned.split([',', '&']) {
+                let p = part.trim();
+                if !p.is_empty() {
+                    expanded_sources.push(p.to_string());
+                }
+            }
+        }
+        let mut artist_sim = expanded_sources
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| token_similarity(&target_artist, s))
+            .fold(0.0_f64, f64::max);
+        if target_artist != "Unknown Artist"
+            && normalize_for_compare(&cleaned_cand_title)
+                .contains(&normalize_for_compare(&target_artist))
+        {
+            artist_sim = artist_sim.max(0.88);
+        }
+        breakdown.insert("artist".into(), round3(artist_sim));
+
+        // 3. Uploader / Catalogue authority (3bd8d3c + honest YtmCatalogueSong awareness)
+        let is_atv = cand.is_verified_atv();
+        let is_cat_song = cand.media_class == MusicMediaClass::YtmCatalogueSong;
+        let is_omv_or_ugc = cand.is_explicit_video();
+        let uploader_low = format!("{} {}", cand.uploader, cand.channel).to_lowercase();
+        let raw_title_low = cand.title.to_lowercase();
+        let looks_like_video_upload = VIDEO_UPLOAD_HINTS.iter().any(|h| raw_title_low.contains(h));
+
+        let authority_bonus = if is_atv {
+            1.0
+        } else if is_cat_song {
+            0.94
+        } else if uploader_low.contains(" - topic") && !looks_like_video_upload {
+            0.94
+        } else if is_omv_or_ugc || looks_like_video_upload {
+            0.30
+        } else if uploader_low.contains("vevo") || uploader_low.contains("official") {
+            0.65
+        } else if target_artist != "Unknown Artist"
+            && normalize_for_compare(&uploader_low).contains(&normalize_for_compare(&target_artist))
+        {
+            0.72
+        } else {
+            0.35
+        };
+        breakdown.insert("uploader_authority".into(), round3(authority_bonus));
+
+        // 4. Duration match (exact 3bd8d3c thresholds for structured Spotify durations)
+        let mut dur_score = 0.65;
+        if let (Some(td), Some(cd)) = (track.duration_seconds, cand.duration_seconds) {
+            let delta = (td - cd).abs();
+            if delta <= 2.0 {
+                dur_score = 1.0;
+            } else if delta <= 5.0 {
+                dur_score = 0.90;
+            } else if delta <= 12.0 {
+                dur_score = 0.62;
+            } else if delta <= 25.0 {
+                dur_score = 0.30;
+                warnings.push(format!("Noticeable duration mismatch ({delta:.1}s)"));
+            } else {
+                dur_score = 0.0;
+                rejections.push(format!(
+                    "Duration mismatch too large ({delta:.1}s difference)"
+                ));
+            }
+        } else if cand.duration_seconds.is_none() {
+            warnings.push("Candidate duration unavailable".to_string());
+        }
+        breakdown.insert("duration".into(), round3(dur_score));
+
+        // 5. Album match (exact 3bd8d3c behavior)
+        let mut album_score = 0.55;
+        if let (Some(ta), Some(ca)) = (&track.album, &cand.album) {
+            album_score = token_similarity(ta, ca);
+            if album_score < 0.40 {
+                warnings.push(format!("Album mismatch: expected '{ta}', got '{ca}'"));
+            }
+        }
+        breakdown.insert("album".into(), round3(album_score));
+
+        // 6. Musical qualifier / version parity (exact 3bd8d3c logic — NO Aeri VARIANT_TOKENS/qualifiers_agree)
+        let target_quals = extract_qualifiers(&track.title);
+        let cand_quals = extract_qualifiers(&cand.title);
+        let version_score = if !target_quals.is_empty() {
+            let matched: HashSet<_> = target_quals.intersection(&cand_quals).cloned().collect();
+            if matched.len() == target_quals.len() {
+                1.0
+            } else if !matched.is_empty() {
+                let mut missing: Vec<String> =
+                    target_quals.difference(&cand_quals).cloned().collect();
+                missing.sort();
+                warnings.push(format!(
+                    "Partial qualifier match (missing: {})",
+                    missing.join(", ")
+                ));
+                0.65
+            } else {
+                let mut missing: Vec<String> = target_quals.iter().cloned().collect();
+                missing.sort();
+                warnings.push(format!(
+                    "Missing required qualifier(s): {}",
+                    missing.join(", ")
+                ));
+                0.25
+            }
+        } else {
+            let alt_set: HashSet<String> = [
+                "live",
+                "acoustic",
+                "demo",
+                "unplugged",
+                "extended mix",
+                "radio edit",
+            ]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+            let mut extra: Vec<String> = cand_quals.intersection(&alt_set).cloned().collect();
+            if !extra.is_empty() {
+                extra.sort();
+                warnings.push(format!(
+                    "Candidate appears to be alternate version: {}",
+                    extra.join(", ")
+                ));
+                0.30
+            } else {
+                0.90
+            }
+        };
+        breakdown.insert("version".into(), round3(version_score));
+
+        // 7. Negative marker penalty (exact 3bd8d3c behavior)
+        let target_neg = extract_negative_terms(&track.title);
+        let cand_neg = extract_negative_terms(&cand.title);
+        let mut unexpected: Vec<String> = cand_neg.difference(&target_neg).cloned().collect();
+        let mut penalty = if !unexpected.is_empty() {
+            unexpected.sort();
+            let p = (0.35 * unexpected.len() as f64).min(0.55);
+            rejections.push(format!(
+                "Unwanted version marker(s): {}",
+                unexpected.join(", ")
+            ));
+            p
+        } else {
+            0.0
+        };
+
+        if !(is_atv || is_cat_song) && (is_omv_or_ugc || looks_like_video_upload) {
+            penalty += 0.14;
+            warnings.push(
+                "Ordinary video upload (not an official YouTube Music Art Track)".to_string(),
+            );
+        }
+        if let Some(cd) = cand.duration_seconds {
+            if cd > 900.0 && track.duration_seconds.is_none_or(|td| td < 600.0) {
+                penalty += 0.40;
+                rejections.push("Candidate appears to be a compilation or long mix".to_string());
+            }
+        }
+        breakdown.insert("penalty".into(), round3(-penalty));
+
+        let catalogue_bonus = if is_atv && title_sim >= 0.80 && artist_sim >= 0.72 {
+            0.06
+        } else if is_cat_song && title_sim >= 0.80 && artist_sim >= 0.72 {
+            0.04
+        } else {
+            0.0
+        };
+        breakdown.insert("atv_bonus".into(), round3(catalogue_bonus));
+
+        let raw_score = 0.34 * title_sim
+            + 0.24 * artist_sim
+            + 0.16 * dur_score
+            + 0.10 * version_score
+            + 0.08 * authority_bonus
+            + 0.08 * album_score
+            + catalogue_bonus
+            - penalty;
+        let confidence = raw_score.clamp(0.0, 1.0);
+
+        let lic_low = cand.license.as_deref().unwrap_or("").to_lowercase();
+        let url_low = cand.url.to_lowercase();
+        let is_cc = CC_HINTS.iter().any(|h| lic_low.contains(h));
+        let is_auth_domain = AUTHORIZED_DOMAINS.iter().any(|d| url_low.contains(d));
+        let auth_basis = if cand.is_authorized_source {
+            if cand.authorization_basis.is_empty() {
+                "user_authorized".to_string()
+            } else {
+                cand.authorization_basis.clone()
+            }
+        } else if is_atv {
+            "ytmusic_atv_catalogue".to_string()
+        } else if is_cat_song {
+            "ytmusic_catalogue_song".to_string()
+        } else if is_cc {
+            cand.is_authorized_source = true;
+            format!("license:{}", cand.license.as_deref().unwrap_or("CC"))
+        } else if is_auth_domain {
+            cand.is_authorized_source = true;
+            "authorized_catalogue".to_string()
+        } else {
+            "unverified_discovery".to_string()
+        };
+
+        if cand.matching_basis.is_none() {
+            cand.matching_basis = Some(if !rejections.is_empty() {
+                rejections.join("; ")
+            } else if is_atv {
+                "Spotify legacy matcher — Official Art Track (MUSIC_VIDEO_TYPE_ATV)".to_string()
+            } else if is_cat_song {
+                format!(
+                    "Spotify legacy matcher — YTM catalogue song (provenance: {})",
+                    if cand.source_provenance.is_empty() {
+                        "ytm_songs_filter"
+                    } else {
+                        &cand.source_provenance
+                    }
+                )
+            } else {
+                "Spotify legacy matcher — discovery match".to_string()
+            });
+        }
+
+        cand.confidence = (confidence * 10000.0).round() / 10000.0;
+        cand.score_breakdown = breakdown;
+        cand.rejection_reasons = rejections;
+        cand.warnings = warnings;
+        cand.authorization_basis = auth_basis;
+        cand
+    }
+
+    /// Evaluate candidates across the full search result list (NOT restricted to Aeri's first five).
+    pub fn evaluate_candidates(
+        &self,
+        track: &TrackMetadata,
+        candidates: Vec<MatchCandidate>,
+    ) -> (Vec<MatchCandidate>, Option<MatchCandidate>, MatchDecision) {
+        if candidates.is_empty() {
+            return (Vec::new(), None, MatchDecision::NoMatch);
+        }
+        let mut scored: Vec<MatchCandidate> = candidates
+            .into_iter()
+            .map(|c| self.score_candidate(track, c))
+            .collect();
+        scored.sort_by(|a, b| {
+            b.confidence
+                .total_cmp(&a.confidence)
+                .then_with(|| spotify_catalogue_tier(a).cmp(&spotify_catalogue_tier(b)))
+                .then_with(|| a.search_rank.unwrap_or(999).cmp(&b.search_rank.unwrap_or(999)))
+        });
+
+        let top = scored[0].clone();
+        if !top.rejection_reasons.is_empty() && top.confidence < self.auto_threshold {
+            if top.confidence >= self.review_threshold {
+                return (scored, Some(top), MatchDecision::Ambiguous);
+            }
+            return (scored, None, MatchDecision::Rejected);
+        }
+
+        if top.confidence >= self.auto_threshold {
+            if scored.len() >= 2
+                && (top.confidence - scored[1].confidence) < 0.04
+                && scored[1].confidence >= self.review_threshold
+                && spotify_catalogue_tier(&top) == spotify_catalogue_tier(&scored[1])
+            {
+                if let (Some(d1), Some(d2)) = (top.duration_seconds, scored[1].duration_seconds) {
+                    if (d1 - d2).abs() > 8.0 {
+                        let mut warned = top;
+                        warned.warnings.push(
+                            "Near-tie with another candidate of different duration — manual review recommended.".to_string(),
+                        );
+                        scored[0] = warned.clone();
+                        return (scored, Some(warned), MatchDecision::Ambiguous);
+                    }
+                }
+            }
+            return (scored, Some(top), MatchDecision::AutoApproved);
+        }
+
+        if top.confidence >= self.review_threshold {
+            return (scored, Some(top), MatchDecision::Ambiguous);
+        }
+        (scored, None, MatchDecision::Rejected)
+    }
+}
+
+fn spotify_catalogue_tier(c: &MatchCandidate) -> u8 {
+    if c.is_verified_atv() {
+        0
+    } else if c.media_class == MusicMediaClass::YtmCatalogueSong {
+        1
+    } else {
+        2
     }
 }
 

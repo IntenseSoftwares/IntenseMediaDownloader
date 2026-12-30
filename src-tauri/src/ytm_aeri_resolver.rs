@@ -45,6 +45,10 @@ use serde_json::Value;
 /// Maximum number of leading Songs-filter results evaluated for automatic selection.
 pub const AERI_FIRST_PAGE_CANDIDATE_LIMIT: usize = 5;
 
+/// Strict duration tolerance (in seconds) required for the narrow direct-YouTube canonical
+/// `Original Mix` ↔ unqualified catalogue title equivalence rule.
+pub const ORIGINAL_MIX_CANONICAL_DURATION_TOLERANCE_SECS: f64 = 5.0;
+
 /// Android VR client identifier expected in verified album queue titles.
 const ALBUM_QUEUE_TITLE_PREFIX: &str = "Album";
 
@@ -754,6 +758,94 @@ fn guests_corroborated(guests: &[String], other_title: &str, cand_artists: &[Art
     })
 }
 
+/// Strip top-level balanced `(...)` / `[...]` segments whose normalized text is EXACTLY
+/// `"original mix"`. Never alters Remix, Extended Mix, Radio Mix, Club Mix, Instrumental Mix,
+/// Live, Acoustic, or any other alternate recording designation.
+/// Returns `(stripped_title, had_exact_original_mix)`. If stripping would leave an empty base
+/// title (e.g. a song titled literally `"(Original Mix)"`), returns `(title, false)`.
+pub fn strip_exact_original_mix_qualifiers(title: &str) -> (String, bool) {
+    let mut rebuilt = String::with_capacity(title.len());
+    let mut rest = title;
+    let mut removed = false;
+    while let Some(open_idx) = rest.find(['(', '[']) {
+        let open_ch = rest[open_idx..].chars().next().unwrap_or('(');
+        let close_ch = if open_ch == '(' { ')' } else { ']' };
+        let after_open = &rest[open_idx + open_ch.len_utf8()..];
+        let Some(rel_close) = find_matching_close(after_open, open_ch, close_ch) else {
+            break;
+        };
+        let inner = &after_open[..rel_close];
+        rebuilt.push_str(&rest[..open_idx]);
+        if normalize_words(inner) == "original mix" {
+            removed = true;
+        } else {
+            rebuilt.push(open_ch);
+            rebuilt.push_str(inner);
+            rebuilt.push(close_ch);
+        }
+        rest = &after_open[rel_close + close_ch.len_utf8()..];
+    }
+    rebuilt.push_str(rest);
+    if !removed {
+        return (title.to_string(), false);
+    }
+    let cleaned = normalize_whitespace(&rebuilt);
+    if extract_base_title(&cleaned).is_empty() {
+        return (title.to_string(), false);
+    }
+    (cleaned, true)
+}
+
+/// Build one controlled secondary search query for direct YouTube ONLY when the cleaned source
+/// title contains an exact neutral `(Original Mix)` / `[Original Mix]` designation.
+/// Returns `<canonical title without Original Mix> <first credited artist>` (never artist alone).
+pub fn build_original_mix_alternate_query(prepared: &AeriPreparedSource) -> Option<String> {
+    let (without_orig_mix, removed) = strip_exact_original_mix_qualifiers(&prepared.cleaned_title);
+    if !removed {
+        return None;
+    }
+    let first_artist = prepared.artist_credits.first()?.name.trim();
+    if first_artist.is_empty() || extract_base_title(&without_orig_mix).is_empty() {
+        return None;
+    }
+    let alt_query = normalize_whitespace(&format!("{without_orig_mix} {first_artist}"));
+    if alt_query.is_empty() || alt_query.eq_ignore_ascii_case(&prepared.query) {
+        return None;
+    }
+    Some(alt_query)
+}
+
+fn close_duration_within(
+    source_seconds: Option<f64>,
+    candidate_seconds: Option<f64>,
+    tolerance_secs: f64,
+) -> bool {
+    let (Some(v_raw), Some(s_raw)) = (source_seconds, candidate_seconds) else {
+        return false;
+    };
+    if !v_raw.is_finite() || !s_raw.is_finite() || v_raw <= 0.0 || s_raw <= 0.0 {
+        return false;
+    }
+    (v_raw - s_raw).abs() <= tolerance_secs
+}
+
+/// Check whether `source_title` and `cand_title` qualify for the narrow canonical
+/// `Song (Original Mix)` ↔ `Song` comparison (direct YouTube resolver only).
+/// Returns `(is_pair, source_stripped, cand_stripped)` when exactly one side carries a
+/// balanced `(Original Mix)` / `[Original Mix]` segment and stripping it removes no other title text.
+fn detect_original_mix_canonical_pair(
+    source_cleaned_title: &str,
+    cand_title: &str,
+) -> (bool, String, String) {
+    let (src_stripped, src_had) = strip_exact_original_mix_qualifiers(source_cleaned_title);
+    let (cand_stripped, cand_had) = strip_exact_original_mix_qualifiers(cand_title);
+    if src_had != cand_had {
+        (true, src_stripped, cand_stripped)
+    } else {
+        (false, source_cleaned_title.to_string(), cand_title.to_string())
+    }
+}
+
 /// Asymmetric duration check for matching a source video duration `v` against a song `s`:
 /// `s + max(30, v / 5) >= v` and `s <= v * 2`, with both durations present and positive.
 pub fn duration_compatible(source_seconds: Option<f64>, candidate_seconds: Option<f64>) -> bool {
@@ -1114,8 +1206,27 @@ pub fn evaluate_same_song(
     }
 
     let base_ok = !effective_target_base.is_empty() && effective_target_base == effective_cand_base;
-    let variants_ok = prepared.variants == cand_variants;
-    let (quals_ok, quals_detail) = qualifier_agreement_detail(&effective_cleaned_title, &cand.title);
+
+    // Narrow direct-YouTube canonical equivalence: `Song (Original Mix)` ↔ `Song`.
+    // Allowed ONLY when one side carries an exact `(Original Mix)` / `[Original Mix]` tag,
+    // all remaining variants/qualifiers strictly agree, normalized base titles match exactly,
+    // artist credits match, candidate is a validated YTM song/official Art Track, and both
+    // durations are present within ORIGINAL_MIX_CANONICAL_DURATION_TOLERANCE_SECS (5s).
+    let (orig_mix_pair, cmp_src_title, cmp_cand_title) =
+        detect_original_mix_canonical_pair(&effective_cleaned_title, &cand.title);
+    let (cmp_src_variants, cmp_cand_variants) = if orig_mix_pair {
+        let (variant_src_stripped, _) =
+            strip_exact_original_mix_qualifiers(&prepared.variant_source_title);
+        (
+            extract_recording_variants(&variant_src_stripped),
+            extract_recording_variants(&cmp_cand_title),
+        )
+    } else {
+        (prepared.variants.clone(), cand_variants.clone())
+    };
+    let variants_ok = cmp_src_variants == cmp_cand_variants;
+    let (quals_ok, raw_quals_detail) = qualifier_agreement_detail(&cmp_src_title, &cmp_cand_title);
+    let canonical_orig_mix_applied = orig_mix_pair && variants_ok && quals_ok;
 
     let artist_ok = if prepared.artist_credits.is_empty() || cand_artists.is_empty() {
         false
@@ -1134,7 +1245,15 @@ pub fn evaluate_same_song(
         all_present && !primary_guest_only
     };
 
-    let dur_ok = duration_compatible(prepared.duration_seconds, cand.duration_seconds);
+    let dur_ok = if canonical_orig_mix_applied {
+        close_duration_within(
+            prepared.duration_seconds,
+            cand.duration_seconds,
+            ORIGINAL_MIX_CANONICAL_DURATION_TOLERANCE_SECS,
+        )
+    } else {
+        duration_compatible(prepared.duration_seconds, cand.duration_seconds)
+    };
     let dur_diff = match (prepared.duration_seconds, cand.duration_seconds) {
         (Some(v), Some(s)) if v.is_finite() && s.is_finite() && v > 0.0 && s > 0.0 => {
             Some((((v - s).abs()) * 100.0).round() / 100.0)
@@ -1156,7 +1275,11 @@ pub fn evaluate_same_song(
     } else if !artist_ok {
         Some("Rejected: artist credit mismatch".to_string())
     } else if !dur_ok {
-        Some("Rejected: duration is incompatible".to_string())
+        Some(if canonical_orig_mix_applied {
+            "Rejected: canonical Original Mix equivalence requires duration within 5s".to_string()
+        } else {
+            "Rejected: duration is incompatible".to_string()
+        })
     } else if !explicit_ok {
         Some("Rejected: explicit version excluded".to_string())
     } else {
@@ -1164,9 +1287,13 @@ pub fn evaluate_same_song(
     };
 
     let passed = rejection_label.is_none();
-    let summary_label = rejection_label
-        .clone()
-        .unwrap_or_else(|| "Accepted: same_song checks passed".to_string());
+    let summary_label = rejection_label.clone().unwrap_or_else(|| {
+        if canonical_orig_mix_applied {
+            "Accepted: same_song checks passed (canonical Original Mix equivalence)".to_string()
+        } else {
+            "Accepted: same_song checks passed".to_string()
+        }
+    });
 
     let detail_reason = if passed {
         None
@@ -1182,13 +1309,18 @@ pub fn evaluate_same_song(
             prepared.variants, cand_variants
         ))
     } else if !quals_ok {
-        Some(format!("Rejected: qualifier mismatch ({quals_detail})"))
+        Some(format!("Rejected: qualifier mismatch ({raw_quals_detail})"))
     } else if !artist_ok {
         Some(format!(
             "Rejected: artist credit mismatch (target [{src_artist_display}] vs candidate [{cand_artist_display}])"
         ))
     } else if !dur_ok {
         Some(match (prepared.duration_seconds, cand.duration_seconds) {
+            (Some(v), Some(s)) if canonical_orig_mix_applied => format!(
+                "Rejected: canonical Original Mix equivalence requires duration within {:.0}s (source {v:.0}s vs candidate {s:.0}s, diff {:.1}s)",
+                ORIGINAL_MIX_CANONICAL_DURATION_TOLERANCE_SECS,
+                (v - s).abs()
+            ),
             (Some(v), Some(s)) => format!(
                 "Rejected: duration is incompatible (source {v:.0}s vs candidate {s:.0}s)"
             ),
@@ -1199,6 +1331,27 @@ pub fn evaluate_same_song(
         })
     } else {
         rejection_label.clone()
+    };
+
+    let quals_detail = if canonical_orig_mix_applied {
+        format!(
+            "Canonical Original Mix ↔ unqualified title equivalence ({raw_quals_detail})"
+        )
+    } else {
+        raw_quals_detail
+    };
+    let variant_validation_detail = if canonical_orig_mix_applied {
+        format!(
+            "Canonical Original Mix equivalence applied (remaining variants match: {:?})",
+            cmp_src_variants
+        )
+    } else if variants_ok {
+        format!("Variants match ({:?})", prepared.variants)
+    } else {
+        format!(
+            "Variant mismatch ({:?} vs {:?})",
+            prepared.variants, cand_variants
+        )
     };
 
     let title_validation_detail = if base_ok {
@@ -1213,6 +1366,11 @@ pub fn evaluate_same_song(
     };
 
     let dur_detail = match (prepared.duration_seconds, cand.duration_seconds) {
+        (Some(v), Some(s)) if canonical_orig_mix_applied => format!(
+            "{v:.0}s vs {s:.0}s, diff {:.1}s <= {:.0}s",
+            (v - s).abs(),
+            ORIGINAL_MIX_CANONICAL_DURATION_TOLERANCE_SECS
+        ),
         (Some(v), Some(s)) => format!("{v:.0}s vs {s:.0}s"),
         (None, _) => "source duration missing".to_string(),
         (_, None) => "candidate duration missing".to_string(),
@@ -1248,14 +1406,7 @@ pub fn evaluate_same_song(
         qualifier_validation_passed: quals_ok,
         qualifier_validation_detail: quals_detail,
         variant_validation_passed: variants_ok,
-        variant_validation_detail: if variants_ok {
-            format!("Variants match ({:?})", prepared.variants)
-        } else {
-            format!(
-                "Variant mismatch ({:?} vs {:?})",
-                prepared.variants, cand_variants
-            )
-        },
+        variant_validation_detail,
         duration_validation_passed: dur_ok,
         duration_validation_detail: if dur_ok {
             format!("PASSED ({dur_detail})")
@@ -1530,10 +1681,26 @@ pub fn select_from_songs_results(
 }
 
 /// Run Aeri-style song discovery against YouTube Music's anonymous English Songs search.
+/// Uses the exact primary Aeri query (`<clean title> <first artist>`), evaluating ONLY the first
+/// five results in original returned order. If no valid match is found and the title contains a
+/// neutral `(Original Mix)` / `[Original Mix]` designation, performs one controlled secondary
+/// query with that neutral label omitted and validates its first five results against the original
+/// prepared source metadata.
 pub async fn resolve_song_with_aeri(
     scraper: &YouTubeMusicScraper,
     source: &TrackMetadata,
     clean_only: bool,
+) -> AeriResolutionOutcome {
+    resolve_song_with_aeri_for_source(scraper, source, clean_only, "YouTube").await
+}
+
+/// Same as [`resolve_song_with_aeri`], annotating structured logs with the originating source label
+/// (e.g. `"YouTube channel"`, `"YouTube playlist"`, `"YouTube video"`, `"YouTube Music song"`).
+pub async fn resolve_song_with_aeri_for_source(
+    scraper: &YouTubeMusicScraper,
+    source: &TrackMetadata,
+    clean_only: bool,
+    source_label: &str,
 ) -> AeriResolutionOutcome {
     let Some(prepared) = prepare_aeri_source(source) else {
         let msg = "Rejected: artist credit mismatch (source track has no artist credit to search)".to_string();
@@ -1548,16 +1715,18 @@ pub async fn resolve_song_with_aeri(
             logs: vec![AeriLogEntry {
                 is_warning: true,
                 summary: "Skipped Aeri Songs search — missing source artist credit".to_string(),
-                detail: msg,
+                detail: format!(
+                    "Audio resolution strategy: DirectYouTubeAeri | Source: {source_label} | Resolver: Aeri Songs search | {msg}"
+                ),
             }],
         };
     };
 
-    match scraper.search_songs_in_english(&prepared.query).await {
+    let mut primary = match scraper.search_songs_in_english(&prepared.query).await {
         Ok(hits) => select_from_songs_results(source, &prepared, hits, clean_only),
         Err(err) => {
             let msg = format!("YouTube Music English Songs search failed: {err}");
-            AeriResolutionOutcome {
+            return AeriResolutionOutcome {
                 prepared: Some(prepared),
                 search_language: "en",
                 total_parsed: 0,
@@ -1568,9 +1737,89 @@ pub async fn resolve_song_with_aeri(
                 logs: vec![AeriLogEntry {
                     is_warning: true,
                     summary: "YouTube Music Songs search request failed".to_string(),
-                    detail: msg,
+                    detail: format!(
+                        "Audio resolution strategy: DirectYouTubeAeri | Source: {source_label} | Resolver: Aeri Songs search | {msg}"
+                    ),
                 }],
+            };
+        }
+    };
+
+    if let Some(ref sel) = primary.selected {
+        primary.logs.push(AeriLogEntry {
+            is_warning: false,
+            summary: format!("DirectYouTubeAeri decision: Auto-approved '{}'", sel.title),
+            detail: format!(
+                "Audio resolution strategy: DirectYouTubeAeri | Source: {source_label} | Resolver: Aeri Songs search | Query: {} | Search results parsed: {} (inspected first {}) | Selected: {} | Validation: Passed | Decision: Auto-approved",
+                prepared.query,
+                primary.total_parsed,
+                AERI_FIRST_PAGE_CANDIDATE_LIMIT.min(primary.total_parsed),
+                sel.title
+            ),
+        });
+        return primary;
+    }
+
+    // Controlled single alternate query ONLY for exact neutral `(Original Mix)` / `[Original Mix]` titles.
+    let Some(alt_query) = build_original_mix_alternate_query(&prepared) else {
+        return primary;
+    };
+
+    let mut logs = primary.logs;
+    logs.push(AeriLogEntry {
+        is_warning: false,
+        summary: format!("Trying controlled Original Mix alternate query: '{alt_query}'"),
+        detail: format!(
+            "Audio resolution strategy: DirectYouTubeAeri | Source: {source_label} | Resolver: Aeri Songs search | Primary query '{}' returned {} result(s) with no valid match in first {}; trying canonical query '{}' once",
+            prepared.query,
+            primary.total_parsed,
+            AERI_FIRST_PAGE_CANDIDATE_LIMIT.min(primary.total_parsed),
+            alt_query
+        ),
+    });
+
+    match scraper.search_songs_in_english(&alt_query).await {
+        Ok(alt_hits) => {
+            let mut alt_prepared = prepared.clone();
+            alt_prepared.query = alt_query.clone();
+            // Validate strictly against the original prepared metadata fields (only `query` differs
+            // for accurate logging), preserving Original Mix canonical 5s tolerance and all checks.
+            let mut alt_outcome =
+                select_from_songs_results(source, &alt_prepared, alt_hits, clean_only);
+            logs.extend(alt_outcome.logs.drain(..));
+            if let Some(ref sel) = alt_outcome.selected {
+                logs.push(AeriLogEntry {
+                    is_warning: false,
+                    summary: format!("DirectYouTubeAeri decision: Auto-approved '{}'", sel.title),
+                    detail: format!(
+                        "Audio resolution strategy: DirectYouTubeAeri | Source: {source_label} | Resolver: Aeri Songs search | Query: {} | Search results parsed: {} (inspected first {}) | Selected: {} | Validation: Passed | Decision: Auto-approved",
+                        alt_query,
+                        alt_outcome.total_parsed,
+                        AERI_FIRST_PAGE_CANDIDATE_LIMIT.min(alt_outcome.total_parsed),
+                        sel.title
+                    ),
+                });
+                alt_outcome.prepared = Some(alt_prepared);
+                alt_outcome.logs = logs;
+                return alt_outcome;
             }
+            // Keep alternate candidates if non-empty, otherwise fall back to primary candidates for review.
+            if alt_outcome.candidates.is_empty() && !primary.candidates.is_empty() {
+                alt_outcome.candidates = primary.candidates;
+                alt_outcome.total_parsed = primary.total_parsed;
+            }
+            alt_outcome.prepared = Some(alt_prepared);
+            alt_outcome.logs = logs;
+            alt_outcome
+        }
+        Err(err) => {
+            logs.push(AeriLogEntry {
+                is_warning: true,
+                summary: "Controlled Original Mix alternate query failed".to_string(),
+                detail: format!("Query '{alt_query}' failed: {err}"),
+            });
+            primary.logs = logs;
+            primary
         }
     }
 }

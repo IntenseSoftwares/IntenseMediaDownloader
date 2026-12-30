@@ -389,6 +389,8 @@ export interface TrackJob {
   updated_at: string;
   media_mode: DownloadMode;
   provider: string;
+  origin_provider?: string | null;
+  resolution_strategy?: 'direct_youtube_aeri' | 'spotify_legacy' | 'direct_url' | 'video_pipeline' | null;
   collection_name: string | null;
   target_dir: string | null;
   folder_icon_status: string | null;

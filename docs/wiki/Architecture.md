@@ -29,9 +29,9 @@ Rust / Tauri v2 Backend (src-tauri/src/)
   ├── spotify.rs                  Zero-credential oEmbed + embed JSON + OG + CSV/JSON/M3U parsing
   ├── ytm_scraper.rs              Dynamic InnerTube WEB_REMIX client (24h cached version/visitorData/GL,
   │                               English Songs filter, list-item artist/album IDs, Android VR album_queue)
-  ├── ytm_aeri_resolver.rs        Independent Aeri-style song discovery (first-5 Songs same_song selection,
-  │                               query builder, Android VR OLAK* album song-swap safeguards)
-  ├── matcher.rs                  Weighted discovery scoring for Spotify/generic search & supplemental Score display
+  ├── ytm_aeri_resolver.rs        Direct YouTube Audio (`DirectYouTubeAeri`): independent Aeri-style song discovery (first-5 Songs same_song selection,
+  │                               narrow 5s canonical Original Mix rule, single alternate query, Android VR OLAK* album song-swap safeguards)
+  ├── matcher.rs                  Restored original Spotify-to-YTM matcher (`SpotifyLegacyMatcher`, `build_spotify_ytm_query`) + supplemental Score display (`CandidateMatcher`)
   ├── enrichers.rs                MusicBrainz WS/2 (1 req/s), Cover Art Archive, iTunes Search
   ├── artwork.rs                  Strict Audio artwork eligibility, square validation, atomic cache
   ├── folder_icon.rs              Multi-size ICO (16–256), desktop.ini preservation, legacy .sha256 cleanup

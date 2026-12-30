@@ -4,6 +4,32 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [4.3.4] — Separate Direct YouTube Aeri Resolver from Original Spotify-to-YTM Matching
+
+### Changed
+- **Immutable source-origin routing (`src-tauri/src/models.rs`, `src-tauri/src/pipeline.rs`, `src/lib/types.ts`):**
+  - Added `AudioResolutionStrategy` (`DirectYouTubeAeri`, `SpotifyLegacy`, `DirectUrl`, `VideoPipeline`) with explicit snake-case serde names (`direct_youtube_aeri`, `spotify_legacy`, `direct_url`, `video_pipeline`) and `classify_audio_resolution_strategy()`.
+  - Persisted immutable `origin_provider` and `resolution_strategy` on `TrackJob` (both `#[serde(default)]` for full backward compatibility with existing SQLite rows). Assigned at job creation across channels, playlists, single URLs, and bulk imports — never inferred later from mutable download URLs, and preserved across queue transitions, retries, restarts, review approvals, and metadata updates.
+  - Split `PipelineService::resolve_audio_match()` into two completely independent execution paths: `resolve_direct_youtube_aeri()` (for direct YouTube videos, channels, releases, playlists, and YouTube Music songs in Audio mode) and `resolve_spotify_to_ytm()` (for Spotify tracks, albums, and playlists, plus Spotify-style structured metadata).
+- **Restored original Spotify-to-YouTube Music matching (`src-tauri/src/matcher.rs`, `src-tauri/src/pipeline.rs`):**
+  - Added `SpotifyLegacyMatcher` and `build_spotify_ytm_query()` restoring the proven original matching logic from commit `3bd8d3c` (structured Spotify artist/title query, original artist/title/duration/album/qualifier/negative-term weighting, full result-list evaluation without Aeri's first-five cap, and original decision thresholds), while retaining post-`3bd8d3c` reliability improvements including honest `OfficialArtTrack` vs `YtmCatalogueSong` classification and duration/album `yt-dlp` inspection.
+  - Removed Aeri's `same_song()`, `qualifiers_agree()`, `VARIANT_TOKENS`, video-title prefix normalization, and `Original Mix` rules from the Spotify path. Spotify jobs never enter `resolve_song_with_aeri()`, and direct YouTube jobs no longer invoke `CandidateMatcher` for gating or reordering.
+- **Structured strategy logging (`src-tauri/src/ytm_aeri_resolver.rs`, `src-tauri/src/pipeline.rs`):**
+  - Added `resolve_song_with_aeri_for_source()` and concise logs showing `Audio resolution strategy`, originating source label, resolver name, query/alternate query, parsed count, selected track, validation result, decision, or exact rejection reason.
+
+### Fixed
+- **Direct YouTube `Exist (Original Mix)` resolution (`src-tauri/src/ytm_aeri_resolver.rs`):**
+  - Side-by-side comparison against upstream Aeri (`searched_song()` → `search_songs_in_english()` → `same_song()`) and live YouTube Music `WEB_REMIX` searches confirmed two causes for `OVERWERK - Exist (Original Mix)` failing:
+    1. Searching `"Exist (Original Mix) OVERWERK"` can rank unrelated tracks in positions #1–#5 depending on region (`gl`), whereas the canonical query `"Exist OVERWERK"` consistently returns the official Art Track `Exist` (`GBZkNo0jfsk`, `4:57`, `MUSIC_VIDEO_TYPE_ATV`) at rank #1.
+    2. Even when `GBZkNo0jfsk` appears in the first five results, Aeri's `variants()` includes `"mix"` and `qualifiers_agree()` rejects unmatched `[original mix]`.
+  - Added a narrow direct-YouTube-only canonical equivalence rule allowing `Song (Original Mix)` / `[Original Mix]` ↔ unqualified `Song` only when normalized base titles match exactly, actual artist credits match, no other recording qualifier or variant token conflicts, the candidate is a genuine validated YouTube Music song / official Art Track, and both durations are present within `5` seconds (`ORIGINAL_MIX_CANONICAL_DURATION_TOLERANCE_SECS`). Explicitly continues to reject `Remix`, `Live`, `Club Mix`, `Extended Mix`, `Radio Mix`, `Instrumental Mix`, `[piano]`, >5s duration drift, missing durations, wrong artists, and non-song/unverified sources.
+  - Added one controlled secondary search query (`build_original_mix_alternate_query()`) strictly for direct YouTube titles containing an exact neutral `(Original Mix)` / `[Original Mix]` qualifier when the primary Aeri query finds no valid match in its first five results; evaluates only the first five results of the alternate query against the original prepared source metadata.
+
+### Added
+- **Sanitized `Exist` fixtures & strategy-separation regression suite (`src-tauri/tests/audio_strategy_separation.rs`, `src-tauri/tests/fixtures/`):**
+  - Added sanitized real YouTube Music fixtures `exist_original_mix_songs_search.json` and `exist_canonical_songs_search.json` (zero cookies, credentials, or tracking tokens).
+  - Covers immutable strategy routing across all input types and SQLite persistence/restart, `OVERWERK - Feedback [Piano]`, `URUBU - Heritage (OVERWERK Remix)`, `OVERWERK - Exist (Original Mix)` (both direct top-5 and controlled alternate query), strict `Original Mix` negative matrix, Spotify legacy matcher isolation & restored behavior (including candidates ranked past position 5), and live end-to-end verification tests.
+
 ## [4.3.3] — Fix Multi-Artist Title Prefixes & Source Artist Metadata in YTM Matching
 
 ### Fixed

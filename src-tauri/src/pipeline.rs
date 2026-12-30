@@ -26,13 +26,13 @@ use crate::folder_icon::{
     has_committed_folder_icon,
 };
 use crate::logging::ActivityBus;
-use crate::matcher::CandidateMatcher;
+use crate::matcher::{build_spotify_ytm_query, SpotifyLegacyMatcher};
 use crate::models::{
-    utc_now_iso, ActivitySummary, ArtistCredit, AuthorizationMode, BulkDuplicateMode,
-    BulkImportItem, BulkImportRecord, BulkItemStatus, BulkQueueRequest, BulkQueueResult,
-    CollectionMetadata, ConflictPolicy, DiscoveredPlaylist, DownloadMode, MatchCandidate,
-    MatchDecision, MetadataFreshness, MusicMediaClass, ParsedInput, PreviewResult, QualityMode,
-    ResourceType, SessionManifest, StageStatus, TrackJob, TrackMetadata,
+    utc_now_iso, ActivitySummary, ArtistCredit, AudioResolutionStrategy, AuthorizationMode,
+    BulkDuplicateMode, BulkImportItem, BulkImportRecord, BulkItemStatus, BulkQueueRequest,
+    BulkQueueResult, CollectionMetadata, ConflictPolicy, DiscoveredPlaylist, DownloadMode,
+    MatchCandidate, MatchDecision, MetadataFreshness, MusicMediaClass, ParsedInput, PreviewResult,
+    QualityMode, ResourceType, SessionManifest, StageStatus, TrackJob, TrackMetadata,
 };
 use crate::naming::{build_collection_folder, build_output_path};
 use crate::notifications::prepare_unique_notification;
@@ -41,9 +41,7 @@ use crate::scheduler::{ControlOutcome, JobRunner, JobScheduler, SubmitOutcome};
 use crate::settings::AppSettings;
 use crate::spotify::{import_collection_file, SpotifyResolver};
 use crate::tagger::embed_metadata_and_artwork;
-use crate::text::{
-    build_search_query, build_ytm_song_query, clean_topic_author, sanitize_filename_component,
-};
+use crate::text::{build_search_query, clean_topic_author, sanitize_filename_component};
 use crate::url_parser::{
     as_music_playlist_url, as_music_track_url, as_youtube_playlist_url, as_youtube_track_url,
     extract_playlist_id_from_url, extract_video_id_from_url, is_valid_video_id,
@@ -55,7 +53,7 @@ use crate::ytdlp::{
 };
 use crate::ytm_aeri_resolver::{
     apply_album_song_swaps, apply_resolved_song_to_job, merge_artist_credits,
-    parse_album_queue_songs, resolve_song_with_aeri,
+    parse_album_queue_songs, resolve_song_with_aeri_for_source,
 };
 use crate::ytm_scraper::{
     extract_best_channel_avatar, extract_best_release_artwork, YouTubeMusicScraper,
@@ -1455,11 +1453,15 @@ impl PipelineService {
                             job.target_dir = Some(release_dir.to_string_lossy().to_string());
                             job.folder_icon_status = rel_icon_status.clone();
                             job.stages.metadata = StageStatus::Done;
-                            job.provider = if mode == DownloadMode::Audio {
-                                "youtube_music".into()
+                            job.set_origin_context(if mode == DownloadMode::Audio {
+                                "youtube_music"
                             } else {
-                                "youtube".into()
-                            };
+                                "youtube"
+                            });
+                            job.track
+                                .original_metadata
+                                .entry("origin_source_label".to_string())
+                                .or_insert_with(|| Value::String("YouTube channel".to_string()));
                             jobs.push(job);
                         }
                     }
@@ -1635,7 +1637,15 @@ impl PipelineService {
                 } else {
                     StageStatus::Done
                 };
-                job.provider = collection.source_provider.clone();
+                job.set_origin_context(collection.source_provider.clone());
+                let origin_label = describe_origin_label(
+                    &collection.source_provider,
+                    &collection.resource_type,
+                );
+                job.track
+                    .original_metadata
+                    .entry("origin_source_label".to_string())
+                    .or_insert_with(|| Value::String(origin_label.to_string()));
                 m.jobs.push(job);
             }
 
@@ -2111,7 +2121,13 @@ impl PipelineService {
                     let mut job = TrackJob::new(ses_id.clone(), track.clone());
                     job.collection_name = Some(batch_label.clone());
                     job.target_dir = Some(output_root.to_string_lossy().to_string());
-                    job.provider = parsed.provider.clone();
+                    job.set_origin_context(parsed.provider.clone());
+                    let origin_label =
+                        describe_origin_label(&parsed.provider, &parsed.resource_type);
+                    job.track
+                        .original_metadata
+                        .entry("origin_source_label".to_string())
+                        .or_insert_with(|| Value::String(origin_label.to_string()));
                     job.stages.metadata = if track.title.is_empty() {
                         StageStatus::Failed
                     } else {
@@ -2395,10 +2411,6 @@ impl PipelineService {
         let ytdlp = self.build_ytdlp(settings);
         let ffmpeg = self.build_ffmpeg(settings);
         let enrichers = self.build_enrichers(settings);
-        let matcher = CandidateMatcher::new(
-            settings.match_auto_threshold,
-            settings.match_review_threshold,
-        );
         let art_mgr = self.build_artwork_mgr(settings);
 
         if job.media_mode == DownloadMode::Video {
@@ -2429,14 +2441,11 @@ impl PipelineService {
             return mark_control_exit(job, &control, self);
         }
 
-        // Stage 2: Official YouTube Music ATV Catalogue Resolution / Spotify Matching
+        // Stage 2: Route strictly by immutable origin resolution strategy
         job.current_stage = "matching".into();
         job.stages.matching = StageStatus::Running;
         self.emit_job(&job);
-        if !self
-            .resolve_audio_match(&mut job, settings, &ytdlp, &matcher)
-            .await
-        {
+        if !self.resolve_audio_match(&mut job, settings, &ytdlp).await {
             self.emit_job(&job);
             return job;
         }
@@ -2916,14 +2925,15 @@ impl PipelineService {
         job
     }
 
-    /// Resolve official YouTube Music Art Track (`MUSIC_VIDEO_TYPE_ATV`) for BOTH Spotify AND
-    /// YouTube-native Audio Mode workflows! Never silently substitutes an ordinary video upload.
+    /// Route Audio-mode matching strictly by the job's immutable originating resolution strategy.
+    /// - `DirectYouTubeAeri` -> `resolve_direct_youtube_aeri()` (Aeri Songs search, never SpotifyLegacy)
+    /// - `SpotifyLegacy`     -> `resolve_spotify_to_ytm()` (original Spotify matcher, never Aeri)
+    /// - `DirectUrl`         -> direct user-supplied URL passthrough
     async fn resolve_audio_match(
         &self,
         job: &mut TrackJob,
         settings: &AppSettings,
         ytdlp: &YtDlpProcessEngine,
-        matcher: &CandidateMatcher,
     ) -> bool {
         if job.selected_candidate.is_some() && job.match_decision == MatchDecision::UserApproved {
             return true;
@@ -2939,226 +2949,321 @@ impl PipelineService {
             return true;
         }
 
-        let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
+        let strategy = job.effective_audio_strategy();
+        // Lock strategy on legacy pre-4.3.4 jobs once resolved without overwriting new jobs.
+        if job.resolution_strategy.is_none() {
+            job.resolution_strategy = Some(strategy);
+        }
+        if job.origin_provider.is_none() && !job.provider.is_empty() {
+            job.origin_provider = Some(job.provider.clone());
+        }
 
-        // ── YouTube / YouTube Music URL in Audio Mode ───────────────────────
-        if let Some(ref src_url) = job.track.source_url.clone() {
-            if !src_url.contains("spotify.com") {
-                let is_yt = src_url.contains("youtube.com") || src_url.contains("youtu.be");
-                if !is_yt || !settings.prefer_youtube_music_audio {
-                    // Non-YouTube direct URL or user disabled YTM routing
+        let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
+        match strategy {
+            AudioResolutionStrategy::DirectYouTubeAeri => {
+                self.resolve_direct_youtube_aeri(job, settings, &scraper)
+                    .await
+            }
+            AudioResolutionStrategy::SpotifyLegacy => {
+                self.resolve_spotify_to_ytm(job, settings, ytdlp, &scraper)
+                    .await
+            }
+            AudioResolutionStrategy::DirectUrl => {
+                let Some(src_url) = job.track.source_url.clone() else {
+                    job.stages.matching = StageStatus::Failed;
+                    job.current_stage = "match rejected".into();
+                    job.error_message = Some("No direct audio URL available.".into());
+                    return false;
+                };
+                let cand = MatchCandidate {
+                    url: src_url,
+                    title: job.track.title.clone(),
+                    uploader: job.track.channel_name.clone().unwrap_or_default(),
+                    channel: job.track.channel_name.clone().unwrap_or_default(),
+                    duration_seconds: job.track.duration_seconds,
+                    provider: job.effective_origin_provider().to_string(),
+                    thumbnail_url: job.track.artwork_url.clone(),
+                    is_authorized_source: true,
+                    authorization_basis: "user_supplied_url".into(),
+                    confidence: 1.0,
+                    ..Default::default()
+                };
+                job.selected_candidate = Some(cand.clone());
+                job.candidates = vec![cand];
+                job.match_decision = MatchDecision::AutoApproved;
+                job.user_authorized = true;
+                job.source_kind = Some("direct".into());
+                true
+            }
+            AudioResolutionStrategy::VideoPipeline => {
+                job.stages.matching = StageStatus::Failed;
+                job.current_stage = "invalid strategy".into();
+                job.error_message =
+                    Some("Video-pipeline job cannot enter Audio-mode matching.".into());
+                false
+            }
+        }
+    }
+
+    /// Strategy A: Direct YouTube / YouTube Music Audio resolution via verified ATV shortcut
+    /// and Aeri-style YouTube Music Songs search. Never calls `SpotifyLegacyMatcher`.
+    async fn resolve_direct_youtube_aeri(
+        &self,
+        job: &mut TrackJob,
+        settings: &AppSettings,
+        scraper: &YouTubeMusicScraper,
+    ) -> bool {
+        let Some(src_url) = job.track.source_url.clone() else {
+            job.stages.matching = StageStatus::Failed;
+            job.current_stage = "match rejected".into();
+            job.error_message = Some("No YouTube source URL available.".into());
+            return false;
+        };
+        let source_label = job
+            .track
+            .original_metadata
+            .get("origin_source_label")
+            .and_then(|v| v.as_str())
+            .unwrap_or(if job.effective_origin_provider() == "youtube_music" {
+                "YouTube Music song"
+            } else {
+                "YouTube video"
+            })
+            .to_string();
+
+        if !settings.prefer_youtube_music_audio {
+            let cand = MatchCandidate {
+                url: src_url,
+                title: job.track.title.clone(),
+                uploader: job.track.channel_name.clone().unwrap_or_default(),
+                channel: job.track.channel_name.clone().unwrap_or_default(),
+                duration_seconds: job.track.duration_seconds,
+                provider: job.effective_origin_provider().to_string(),
+                thumbnail_url: job.track.artwork_url.clone(),
+                is_authorized_source: true,
+                authorization_basis: "user_supplied_url".into(),
+                confidence: 1.0,
+                ..Default::default()
+            };
+            job.selected_candidate = Some(cand.clone());
+            job.candidates = vec![cand];
+            job.match_decision = MatchDecision::AutoApproved;
+            job.user_authorized = true;
+            job.source_kind = Some("direct".into());
+            return true;
+        }
+
+        // Step 1: Check true `musicVideoType` of this video ID via YTM InnerTube `next`.
+        let orig_vid = extract_video_id_from_url(&src_url);
+        let mut orig_mvt = job.track.video_type.clone().unwrap_or_default();
+        let mut orig_thumb = job
+            .track
+            .artwork_url
+            .clone()
+            .filter(|u| !is_ordinary_video_thumbnail_url(u));
+        if let Some(ref vid) = orig_vid {
+            if let Ok(ytm_info) = scraper.inspect_music_track(vid).await {
+                if !ytm_info.music_video_type.is_empty() {
+                    orig_mvt = ytm_info.music_video_type.clone();
+                    job.track.video_type = Some(ytm_info.music_video_type.clone());
+                }
+                if ytm_info.is_atv() {
+                    if !ytm_info.title.is_empty()
+                        && (job.track.title.is_empty() || job.track.title == *vid)
+                    {
+                        job.track.title = ytm_info.title.clone();
+                    }
+                    if let Some(sq_art) = ytm_info
+                        .artwork_url
+                        .clone()
+                        .filter(|u| !is_ordinary_video_thumbnail_url(u))
+                    {
+                        let upgraded = upgrade_ytm_square_artwork_url(&sq_art);
+                        job.track.artwork_url = Some(upgraded.clone());
+                        orig_thumb = Some(upgraded);
+                    }
+                    if let Some(ref alb) = ytm_info.album {
+                        job.track.album = Some(alb.clone());
+                    }
+                    let ytm_raw_credits: Vec<ArtistCredit> =
+                        if !ytm_info.artist_credits.is_empty() {
+                            ytm_info.artist_credits.clone()
+                        } else if let Some(ref art) = ytm_info.artist {
+                            vec![ArtistCredit {
+                                name: art.clone(),
+                                id: None,
+                            }]
+                        } else {
+                            Vec::new()
+                        };
+                    let clean_credits = merge_artist_credits(&ytm_raw_credits, &[]);
+                    if !clean_credits.is_empty() {
+                        job.track.primary_artist = clean_credits[0].name.clone();
+                        job.track.artists =
+                            clean_credits.iter().map(|c| c.name.clone()).collect();
+                        job.track.artist_credits = clean_credits;
+                        job.track
+                            .provenance
+                            .insert("artists".to_string(), "ytm_next".to_string());
+                    }
+                    if job.track.duration_seconds.is_none() {
+                        job.track.duration_seconds = ytm_info.duration_seconds;
+                    }
+                    let music_url = as_music_track_url(vid);
                     let cand = MatchCandidate {
-                        url: src_url.clone(),
+                        url: music_url,
                         title: job.track.title.clone(),
-                        uploader: job.track.channel_name.clone().unwrap_or_default(),
-                        channel: job.track.channel_name.clone().unwrap_or_default(),
+                        artist: Some(job.track.primary_artist.clone()),
+                        uploader: format!("{} - Topic", job.track.primary_artist),
+                        channel: format!("{} - Topic", job.track.primary_artist),
+                        album: job.track.album.clone(),
                         duration_seconds: job.track.duration_seconds,
-                        provider: job.provider.clone(),
-                        thumbnail_url: job.track.artwork_url.clone(),
+                        provider: "ytmusic_catalogue".into(),
+                        thumbnail_url: orig_thumb,
                         is_authorized_source: true,
-                        authorization_basis: "user_supplied_url".into(),
+                        authorization_basis: "ytmusic_atv_catalogue".into(),
                         confidence: 1.0,
+                        music_video_type: Some("MUSIC_VIDEO_TYPE_ATV".into()),
+                        media_class: MusicMediaClass::OfficialArtTrack,
+                        source_provenance: "ytm_next".into(),
+                        artists: job.track.artists.clone(),
+                        artist_credits: job.track.artist_credits.clone(),
+                        album_id: ytm_info.album_id.clone(),
+                        is_explicit: ytm_info.is_explicit,
+                        matching_basis: Some(
+                            "Verified direct YouTube Music Art Track via InnerTube next".into(),
+                        ),
+                        is_fallback_source: false,
+                        selection_note: Some("Official YouTube Music Art Track (ATV)".into()),
                         ..Default::default()
                     };
+                    self.logs.info(
+                        "matcher",
+                        format!("DirectYouTubeAeri verified ATV shortcut: '{}'", job.track.title),
+                        format!(
+                            "Audio resolution strategy: DirectYouTubeAeri | Source: {source_label} | Resolver: Verified direct ATV shortcut | Selected: {} | Validation: Passed | Decision: Auto-approved",
+                            job.track.title
+                        ),
+                        Some(job.job_id.clone()),
+                    );
                     job.selected_candidate = Some(cand.clone());
                     job.candidates = vec![cand];
                     job.match_decision = MatchDecision::AutoApproved;
                     job.user_authorized = true;
-                    job.source_kind = Some("direct".into());
+                    job.source_kind = Some("ytm_atv".into());
+                    job.media_class = Some(MusicMediaClass::OfficialArtTrack);
+                    job.matching_basis = Some(
+                        "Verified direct YouTube Music Art Track via InnerTube next".into(),
+                    );
+                    job.is_fallback_source = false;
+                    job.selection_note = Some("Official YouTube Music Art Track".into());
                     return true;
                 }
 
-                // Step 1: Check true `musicVideoType` of this video ID via YTM InnerTube `next`!
-                let orig_vid = extract_video_id_from_url(src_url);
-                let mut orig_mvt = job.track.video_type.clone().unwrap_or_default();
-                let mut orig_thumb = job
-                    .track
-                    .artwork_url
-                    .clone()
-                    .filter(|u| !is_ordinary_video_thumbnail_url(u));
-                if let Some(ref vid) = orig_vid {
-                    if let Ok(ytm_info) = scraper.inspect_music_track(vid).await {
-                        if !ytm_info.music_video_type.is_empty() {
-                            orig_mvt = ytm_info.music_video_type.clone();
-                            job.track.video_type = Some(ytm_info.music_video_type.clone());
-                        }
-                        if ytm_info.is_atv() {
-                            // Already a genuine YouTube Music Art Track!
-                            if !ytm_info.title.is_empty()
-                                && (job.track.title.is_empty() || job.track.title == *vid)
-                            {
-                                job.track.title = ytm_info.title.clone();
-                            }
-                            if let Some(sq_art) = ytm_info
-                                .artwork_url
-                                .clone()
-                                .filter(|u| !is_ordinary_video_thumbnail_url(u))
-                            {
-                                let upgraded = upgrade_ytm_square_artwork_url(&sq_art);
-                                job.track.artwork_url = Some(upgraded.clone());
-                                orig_thumb = Some(upgraded);
-                            }
-                            if let Some(ref alb) = ytm_info.album {
-                                job.track.album = Some(alb.clone());
-                            }
-                            let ytm_raw_credits: Vec<ArtistCredit> =
-                                if !ytm_info.artist_credits.is_empty() {
-                                    ytm_info.artist_credits.clone()
-                                } else if let Some(ref art) = ytm_info.artist {
-                                    vec![ArtistCredit {
-                                        name: art.clone(),
-                                        id: None,
-                                    }]
-                                } else {
-                                    Vec::new()
-                                };
-                            let clean_credits = merge_artist_credits(&ytm_raw_credits, &[]);
-                            if !clean_credits.is_empty() {
-                                job.track.primary_artist = clean_credits[0].name.clone();
-                                job.track.artists =
-                                    clean_credits.iter().map(|c| c.name.clone()).collect();
-                                job.track.artist_credits = clean_credits;
-                                job.track
-                                    .provenance
-                                    .insert("artists".to_string(), "ytm_next".to_string());
-                            }
-                            if job.track.duration_seconds.is_none() {
-                                job.track.duration_seconds = ytm_info.duration_seconds;
-                            }
-                            let music_url = as_music_track_url(vid);
-                            let cand = MatchCandidate {
-                                url: music_url,
-                                title: job.track.title.clone(),
-                                artist: Some(job.track.primary_artist.clone()),
-                                uploader: format!("{} - Topic", job.track.primary_artist),
-                                channel: format!("{} - Topic", job.track.primary_artist),
-                                album: job.track.album.clone(),
-                                duration_seconds: job.track.duration_seconds,
-                                provider: "ytmusic_catalogue".into(),
-                                thumbnail_url: orig_thumb,
-                                is_authorized_source: true,
-                                authorization_basis: "ytmusic_atv_catalogue".into(),
-                                confidence: 1.0,
-                                music_video_type: Some("MUSIC_VIDEO_TYPE_ATV".into()),
-                                media_class: MusicMediaClass::OfficialArtTrack,
-                                source_provenance: "ytm_next".into(),
-                                artists: job.track.artists.clone(),
-                                artist_credits: job.track.artist_credits.clone(),
-                                album_id: ytm_info.album_id.clone(),
-                                is_explicit: ytm_info.is_explicit,
-                                matching_basis: Some(
-                                    "Verified direct YouTube Music Art Track via InnerTube next".into(),
-                                ),
-                                is_fallback_source: false,
-                                selection_note: Some(
-                                    "Official YouTube Music Art Track (ATV)".into(),
-                                ),
-                                ..Default::default()
-                            };
-                            job.selected_candidate = Some(cand.clone());
-                            job.candidates = vec![cand];
-                            job.match_decision = MatchDecision::AutoApproved;
-                            job.user_authorized = true;
-                            job.source_kind = Some("ytm_atv".into());
-                            job.media_class = Some(MusicMediaClass::OfficialArtTrack);
-                            job.matching_basis = Some(
-                                "Verified direct YouTube Music Art Track via InnerTube next".into(),
-                            );
-                            job.is_fallback_source = false;
-                            job.selection_note = Some("Official YouTube Music Art Track".into());
-                            return true;
-                        }
-
-                        // Non-ATV video (OMV/UGC/other): still extract legitimate YouTube Music
-                        // artist credits & IDs without overwriting the true source title, channel_name,
-                        // or committing non-ATV artwork!
-                        let ytm_raw_credits: Vec<ArtistCredit> =
-                            if !ytm_info.artist_credits.is_empty() {
-                                ytm_info.artist_credits.clone()
-                            } else if !ytm_info.artists.is_empty() {
-                                ytm_info
-                                    .artists
-                                    .iter()
-                                    .map(|name| ArtistCredit {
-                                        name: name.clone(),
-                                        id: None,
-                                    })
-                                    .collect()
-                            } else if let Some(ref art) = ytm_info.artist {
-                                vec![ArtistCredit {
-                                    name: art.clone(),
-                                    id: None,
-                                }]
-                            } else {
-                                Vec::new()
-                            };
-                        if !ytm_raw_credits.is_empty() {
-                            let existing_is_channel_fallback = job
-                                .track
-                                .provenance
-                                .get("artists")
-                                .is_some_and(|p| p == "channel_fallback");
-                            let has_linked_id = ytm_raw_credits
-                                .iter()
-                                .any(|c| c.id.as_deref().is_some_and(|id| !id.trim().is_empty()));
-                            let merged_credits = if existing_is_channel_fallback && has_linked_id {
-                                merge_artist_credits(&ytm_raw_credits, &[])
-                            } else {
-                                merge_artist_credits(&ytm_raw_credits, &job.track.artist_credits)
-                            };
-                            if !merged_credits.is_empty() {
-                                job.track.primary_artist = merged_credits[0].name.clone();
-                                job.track.artists =
-                                    merged_credits.iter().map(|c| c.name.clone()).collect();
-                                job.track.artist_credits = merged_credits;
-                                job.track
-                                    .provenance
-                                    .insert("artists".to_string(), "ytm_next".to_string());
-                            }
-                        }
-                        if job.track.duration_seconds.is_none() {
-                            job.track.duration_seconds = ytm_info.duration_seconds;
-                        }
-                    }
-                }
-
-                // Step 2: Entry is OMV/UGC/unknown -> run Aeri-equivalent Songs discovery
-                // (`searched_song` -> `search_songs_in_english` -> first five -> `same_song`).
-                // Never gate or reorder an accepted Aeri match behind the weighted CandidateMatcher.
-                let outcome = resolve_song_with_aeri(&scraper, &job.track, false).await;
-                for entry in &outcome.logs {
-                    if entry.is_warning {
-                        self.logs.warn(
-                            "matcher",
-                            &entry.summary,
-                            &entry.detail,
-                            Some(job.job_id.clone()),
-                        );
+                // Non-ATV video: extract legitimate YouTube Music artist credits & IDs
+                // without overwriting source title, channel_name, artwork, or origin fields.
+                let ytm_raw_credits: Vec<ArtistCredit> = if !ytm_info.artist_credits.is_empty() {
+                    ytm_info.artist_credits.clone()
+                } else if !ytm_info.artists.is_empty() {
+                    ytm_info
+                        .artists
+                        .iter()
+                        .map(|name| ArtistCredit {
+                            name: name.clone(),
+                            id: None,
+                        })
+                        .collect()
+                } else if let Some(ref art) = ytm_info.artist {
+                    vec![ArtistCredit {
+                        name: art.clone(),
+                        id: None,
+                    }]
+                } else {
+                    Vec::new()
+                };
+                if !ytm_raw_credits.is_empty() {
+                    let existing_is_channel_fallback = job
+                        .track
+                        .provenance
+                        .get("artists")
+                        .is_some_and(|p| p == "channel_fallback");
+                    let has_linked_id = ytm_raw_credits
+                        .iter()
+                        .any(|c| c.id.as_deref().is_some_and(|id| !id.trim().is_empty()));
+                    let merged_credits = if existing_is_channel_fallback && has_linked_id {
+                        merge_artist_credits(&ytm_raw_credits, &[])
                     } else {
-                        self.logs.info(
-                            "matcher",
-                            &entry.summary,
-                            &entry.detail,
-                            Some(job.job_id.clone()),
-                        );
+                        merge_artist_credits(&ytm_raw_credits, &job.track.artist_credits)
+                    };
+                    if !merged_credits.is_empty() {
+                        job.track.primary_artist = merged_credits[0].name.clone();
+                        job.track.artists =
+                            merged_credits.iter().map(|c| c.name.clone()).collect();
+                        job.track.artist_credits = merged_credits;
+                        job.track
+                            .provenance
+                            .insert("artists".to_string(), "ytm_next".to_string());
                     }
                 }
-                return apply_resolved_song_to_job(
-                    job,
-                    &outcome,
-                    orig_vid.as_deref(),
-                    &orig_mvt,
-                    orig_thumb,
-                    src_url,
-                    settings.allow_youtube_video_fallback,
-                );
+                if job.track.duration_seconds.is_none() {
+                    job.track.duration_seconds = ytm_info.duration_seconds;
+                }
             }
         }
 
-        // ── Spotify / Search discovery via YouTube Music ATV Songs search + fallback ──
+        // Step 2: Run Aeri Songs discovery (`searched_song` -> `search_songs_in_english` -> first five -> `same_song`).
+        // Accepted Aeri matches are NEVER gated or reordered by the legacy weighted CandidateMatcher.
+        let outcome =
+            resolve_song_with_aeri_for_source(scraper, &job.track, false, &source_label).await;
+        for entry in &outcome.logs {
+            if entry.is_warning {
+                self.logs.warn(
+                    "matcher",
+                    &entry.summary,
+                    &entry.detail,
+                    Some(job.job_id.clone()),
+                );
+            } else {
+                self.logs.info(
+                    "matcher",
+                    &entry.summary,
+                    &entry.detail,
+                    Some(job.job_id.clone()),
+                );
+            }
+        }
+        apply_resolved_song_to_job(
+            job,
+            &outcome,
+            orig_vid.as_deref(),
+            &orig_mvt,
+            orig_thumb,
+            &src_url,
+            settings.allow_youtube_video_fallback,
+        )
+    }
+
+    /// Strategy B: Restored original Spotify-to-YouTube Music matching workflow (from commit `3bd8d3c`).
+    /// Strictly independent of Aeri: does NOT call `resolve_song_with_aeri()`, `same_song()`,
+    /// Aeri's first-five cap, video-title cleanup, or the `Original Mix` compatibility rule.
+    /// Never overwrites `job.origin_provider`, `job.resolution_strategy`, or `job.track.source_url`.
+    async fn resolve_spotify_to_ytm(
+        &self,
+        job: &mut TrackJob,
+        settings: &AppSettings,
+        ytdlp: &YtDlpProcessEngine,
+        scraper: &YouTubeMusicScraper,
+    ) -> bool {
+        let source_label = job
+            .track
+            .original_metadata
+            .get("origin_source_label")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Spotify")
+            .to_string();
         let query = build_search_query(&job.track.artists, &job.track.title);
         let ytm_query =
-            build_ytm_song_query(&job.track.effective_primary_artist(), &job.track.title);
+            build_spotify_ytm_query(&job.track.effective_primary_artist(), &job.track.title);
         let mut raw_candidates = Vec::new();
         if settings.search_provider == "ytmsearch" {
             if let Ok(page_res) = scraper
@@ -3196,7 +3301,12 @@ impl PipelineService {
             }
         }
 
-        let (scored, selected, decision) = matcher.evaluate_candidates(&job.track, raw_candidates);
+        let spotify_matcher = SpotifyLegacyMatcher::new(
+            settings.match_auto_threshold,
+            settings.match_review_threshold,
+        );
+        let (scored, selected, decision) =
+            spotify_matcher.evaluate_candidates(&job.track, raw_candidates);
         job.candidates = scored;
         job.selected_candidate = selected.clone();
         job.match_decision = decision;
@@ -3225,16 +3335,46 @@ impl PipelineService {
 
         match decision {
             MatchDecision::NoMatch | MatchDecision::Rejected => {
+                let reason = selected
+                    .as_ref()
+                    .filter(|s| !s.rejection_reasons.is_empty())
+                    .map(|s| s.rejection_reasons.join("; "))
+                    .unwrap_or_else(|| {
+                        if decision == MatchDecision::NoMatch {
+                            "No confident matching audio source found.".into()
+                        } else {
+                            "Top candidate was rejected due to mismatch or unwanted version markers."
+                                .into()
+                        }
+                    });
+                self.logs.warn(
+                    "matcher",
+                    format!("SpotifyLegacy rejected/no match for '{}'", job.track.title),
+                    format!(
+                        "Audio resolution strategy: SpotifyLegacy | Source: {source_label} | Resolver: Original Spotify-to-YTM matcher | Track: {} | Validation: Rejected | Reason: {reason}",
+                        job.track.title
+                    ),
+                    Some(job.job_id.clone()),
+                );
                 job.stages.matching = StageStatus::Failed;
                 job.current_stage = "match rejected".into();
-                job.error_message = Some(if decision == MatchDecision::NoMatch {
-                    "No confident matching audio source found.".into()
-                } else {
-                    "Top candidate was rejected due to mismatch or unwanted version markers.".into()
-                });
+                job.error_message = Some(reason);
                 false
             }
             MatchDecision::Ambiguous => {
+                let cand_desc = selected
+                    .as_ref()
+                    .map(|s| format!("{} ({:.0}%)", s.title, s.confidence * 100.0))
+                    .unwrap_or_else(|| "none".to_string());
+                self.logs.warn(
+                    "matcher",
+                    format!("SpotifyLegacy needs review for '{}'", job.track.title),
+                    format!(
+                        "Audio resolution strategy: SpotifyLegacy | Source: {source_label} | Resolver: Original Spotify-to-YTM matcher | Track: {} | Candidate selected: {cand_desc} | Validation: Needs review",
+                        job.track.title
+                    ),
+                    Some(job.job_id.clone()),
+                );
                 job.stages.matching = StageStatus::NeedsReview;
                 job.current_stage = "needs review".into();
                 job.error_message = Some(
@@ -3243,6 +3383,10 @@ impl PipelineService {
                 false
             }
             _ => {
+                let cand_title = selected
+                    .as_ref()
+                    .map(|s| s.title.as_str())
+                    .unwrap_or("unknown");
                 if settings.authorization_mode == AuthorizationMode::AuthorizedOnly
                     && selected.as_ref().is_some_and(|c| !c.is_authorized_source)
                 {
@@ -3253,6 +3397,15 @@ impl PipelineService {
                     );
                     false
                 } else {
+                    self.logs.info(
+                        "matcher",
+                        format!("SpotifyLegacy matched '{}'", cand_title),
+                        format!(
+                            "Audio resolution strategy: SpotifyLegacy | Source: {source_label} | Resolver: Original Spotify-to-YTM matcher | Track: {} | Candidate selected: {cand_title} | Validation: Passed",
+                            job.track.title
+                        ),
+                        Some(job.job_id.clone()),
+                    );
                     true
                 }
             }
@@ -3953,6 +4106,31 @@ fn mark_control_exit(
     job.eta_text.clear();
     svc.emit_job(&job);
     job
+}
+
+fn describe_origin_label(provider: &str, resource_type: &ResourceType) -> &'static str {
+    match (provider.to_ascii_lowercase().as_str(), resource_type) {
+        ("spotify", ResourceType::Playlist) => "Spotify playlist",
+        ("spotify", ResourceType::Album) => "Spotify album",
+        ("spotify", ResourceType::Track) => "Spotify track",
+        ("spotify", _) => "Spotify",
+        (
+            "youtube" | "youtube_music",
+            ResourceType::Channel
+            | ResourceType::ChannelReleases
+            | ResourceType::ChannelPlaylists
+            | ResourceType::ChannelVideos
+            | ResourceType::ChannelShorts
+            | ResourceType::ChannelStreams,
+        ) => "YouTube channel",
+        ("youtube" | "youtube_music", ResourceType::Playlist | ResourceType::Album) => {
+            "YouTube playlist"
+        }
+        ("youtube_music", ResourceType::Track) => "YouTube Music song",
+        ("youtube", ResourceType::Track) => "YouTube video",
+        ("search", _) => "Search query",
+        _ => "Direct URL",
+    }
 }
 
 fn effective_bitrate(s: &AppSettings) -> u32 {

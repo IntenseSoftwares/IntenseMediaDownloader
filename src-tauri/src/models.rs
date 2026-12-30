@@ -23,6 +23,88 @@ pub enum DownloadMode {
     Video,
 }
 
+/// Immutable audio-matching strategy determined strictly from the original submission source.
+/// Never inferred later from a mutable download URL discovered during resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioResolutionStrategy {
+    /// Direct YouTube / YouTube Music audio inputs routed exclusively to the Aeri resolver.
+    #[serde(rename = "direct_youtube_aeri")]
+    DirectYouTubeAeri,
+    /// Spotify (and Spotify-style structured metadata) routed exclusively to the original Spotify-to-YTM matcher.
+    #[serde(rename = "spotify_legacy")]
+    SpotifyLegacy,
+    /// Direct non-YouTube, non-Spotify audio URLs (e.g. SoundCloud, Bandcamp, archive.org).
+    #[serde(rename = "direct_url")]
+    DirectUrl,
+    /// Video-mode downloads (never routed through audio matching resolvers).
+    #[serde(rename = "video_pipeline")]
+    VideoPipeline,
+}
+
+impl AudioResolutionStrategy {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::DirectYouTubeAeri => "DirectYouTubeAeri",
+            Self::SpotifyLegacy => "SpotifyLegacy",
+            Self::DirectUrl => "DirectUrl",
+            Self::VideoPipeline => "VideoPipeline",
+        }
+    }
+}
+
+/// Determine the immutable audio resolution strategy from the originating provider and media mode.
+pub fn classify_audio_resolution_strategy(
+    origin_provider: &str,
+    media_mode: DownloadMode,
+    track: &TrackMetadata,
+) -> AudioResolutionStrategy {
+    if media_mode == DownloadMode::Video {
+        return AudioResolutionStrategy::VideoPipeline;
+    }
+    let norm = origin_provider.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "spotify" | "search" => AudioResolutionStrategy::SpotifyLegacy,
+        "youtube" | "youtube_music" => AudioResolutionStrategy::DirectYouTubeAeri,
+        "local_csv" | "local_json" | "local_m3u" | "local_file" => {
+            if track.source_ids.contains_key("spotify") {
+                AudioResolutionStrategy::SpotifyLegacy
+            } else if track.source_url.as_deref().is_some_and(|u| {
+                let low = u.to_ascii_lowercase();
+                low.contains("youtube.com") || low.contains("youtu.be")
+            }) {
+                AudioResolutionStrategy::DirectYouTubeAeri
+            } else {
+                AudioResolutionStrategy::SpotifyLegacy
+            }
+        }
+        "soundcloud" | "internet_archive" | "bandcamp" | "jamendo" | "direct_url" | "direct" => {
+            AudioResolutionStrategy::DirectUrl
+        }
+        _ => {
+            // Defensive fallback only for empty/unknown providers on legacy objects.
+            if track.source_ids.contains_key("spotify")
+                || track
+                    .source_url
+                    .as_deref()
+                    .is_some_and(|u| u.to_ascii_lowercase().contains("spotify.com"))
+            {
+                AudioResolutionStrategy::SpotifyLegacy
+            } else if track.source_ids.contains_key("youtube")
+                || track.source_url.as_deref().is_some_and(|u| {
+                    let low = u.to_ascii_lowercase();
+                    low.contains("youtube.com") || low.contains("youtu.be")
+                })
+            {
+                AudioResolutionStrategy::DirectYouTubeAeri
+            } else if track.source_url.is_some() {
+                AudioResolutionStrategy::DirectUrl
+            } else {
+                AudioResolutionStrategy::SpotifyLegacy
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceType {
@@ -945,6 +1027,13 @@ pub struct TrackJob {
     pub media_mode: DownloadMode,
     #[serde(default)]
     pub provider: String,
+    /// Immutable originating provider recorded when the job is first created.
+    /// Never overwritten when YouTube Music URLs are later discovered for Spotify jobs.
+    #[serde(default)]
+    pub origin_provider: Option<String>,
+    /// Immutable audio resolution strategy persisted across retries, restarts, and review approvals.
+    #[serde(default)]
+    pub resolution_strategy: Option<AudioResolutionStrategy>,
     pub collection_name: Option<String>,
     pub target_dir: Option<String>,
     pub folder_icon_status: Option<String>,
@@ -999,6 +1088,8 @@ impl TrackJob {
         } else {
             "direct".to_string()
         };
+        let resolution_strategy = classify_audio_resolution_strategy(&provider, mode, &track);
+        let origin_provider = Some(provider.clone());
         Self {
             job_id: default_job_id(),
             session_id,
@@ -1024,6 +1115,8 @@ impl TrackJob {
             updated_at: utc_now_iso(),
             media_mode: mode,
             provider,
+            origin_provider,
+            resolution_strategy: Some(resolution_strategy),
             collection_name: None,
             target_dir: None,
             folder_icon_status: None,
@@ -1034,6 +1127,41 @@ impl TrackJob {
             is_fallback_source: false,
             selection_note: None,
         }
+    }
+
+    /// Set the immutable originating provider and resolution strategy at job creation time.
+    pub fn set_origin_context(&mut self, origin_provider: impl Into<String>) {
+        let origin = origin_provider.into();
+        let strategy = classify_audio_resolution_strategy(&origin, self.media_mode, &self.track);
+        self.provider = origin.clone();
+        self.origin_provider = Some(origin);
+        self.resolution_strategy = Some(strategy);
+    }
+
+    /// Return the originating provider recorded at job creation (falling back to `provider` only
+    /// for pre-4.3.4 persisted rows).
+    pub fn effective_origin_provider(&self) -> &str {
+        self.origin_provider
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(self.provider.as_str())
+    }
+
+    /// Return the job's authoritative audio resolution strategy.
+    /// Uses the persisted `resolution_strategy` directly whenever present; falls back to
+    /// originating-provider classification only for legacy pre-4.3.4 rows lacking the field.
+    pub fn effective_audio_strategy(&self) -> AudioResolutionStrategy {
+        if self.media_mode == DownloadMode::Video {
+            return AudioResolutionStrategy::VideoPipeline;
+        }
+        if let Some(strategy) = self.resolution_strategy {
+            return strategy;
+        }
+        classify_audio_resolution_strategy(
+            self.effective_origin_provider(),
+            self.media_mode,
+            &self.track,
+        )
     }
 
     pub fn overall_status(&self) -> &'static str {

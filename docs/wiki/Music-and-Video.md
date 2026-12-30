@@ -20,7 +20,18 @@ Use the segmented **Audio / Video** switch in the header:
 - **Import List:** `.json`, `.csv`, `.m3u`, and `.m3u8` files (for larger mixed exports, use [Bulk Import](Bulk-Import)).
 - **Paste button:** Uses native Windows clipboard access (no browser permission prompt) and never auto-starts downloads.
 
-## Official Art Tracks, Catalogue Songs & Aeri-Style Matching (v4.3.3)
+## Separated Audio Resolution Strategies (v4.3.4)
+
+Audio-mode matching uses two completely independent strategies determined **immutably at job creation** from the original submitted source (`origin_provider` + `resolution_strategy` persisted in SQLite across queue transitions, retries, restarts, and review approvals — never inferred later from mutable download URLs):
+
+| Original input | Mode | Strategy | Resolver |
+| :--- | :--- | :--- | :--- |
+| YouTube channel / releases / playlist / video | Audio | `DirectYouTubeAeri` | Aeri-style English Songs resolver (`ytm_aeri_resolver.rs`) |
+| YouTube Music song | Audio | `DirectYouTubeAeri` | Verified direct ATV shortcut via InnerTube `next`, or Aeri resolver |
+| Spotify track / album / playlist | Audio | `SpotifyLegacy` | Restored original `3bd8d3c` Spotify-to-YTM matcher (`matcher.rs`) |
+| YouTube video | Video | `VideoPipeline` | Existing `yt-dlp` + FFmpeg video pipeline |
+
+### Strategy A: Direct YouTube Audio (`DirectYouTubeAeri`)
 
 Intense Media Downloader uses an independent Rust implementation (`src-tauri/src/ytm_aeri_resolver.rs`) paired with its dynamic YouTube Music InnerTube `WEB_REMIX` and Android VR client (`src-tauri/src/ytm_scraper.rs`) — zero GPL-3.0-only code is copied from Aeri:
 
@@ -37,8 +48,18 @@ Intense Media Downloader uses an independent Rust implementation (`src-tauri/src
    - Bracketed qualifiers agree (`Feedback [Piano]` ≡ `Feedback (piano)`), permitting unmatched qualifiers only for harmless credits (`feat`/`ft`/`featuring`/`with`/`from`/`avec`/`con`/`mit`/`com`), `remaster*` tags, or pure numeric years.
    - Artist identity prefers matching YouTube Music artist page IDs when both carry one, or exact normalized names across compound separators (` | `, ` & `, `, `, ` x `, ` × `, ` feat. `, ` ft. `, ` and `, ` with `), requiring every source artist to appear and blocking featured-only primary-artist collisions (both bracketed and unbracketed).
    - Duration satisfies `s + max(30, v / 5) >= v && s <= v * 2` with both durations present and positive.
-8. **Android VR album song-list substitution (`OLAK*` only):** When an official `OLAK*` album playlist contains explicit video rows, IMD requests the album queue anonymously via the public `ANDROID_VR` (`1.73.21`) client and substitutes matching rows only when the queue title starts with `Album`, every entry parses cleanly, total track counts match exactly, and titles agree (ignoring trailing guest tags), saving `original_video_id` in `original_metadata`.
-9. **Honest media classification & explicit diagnostic transparency:** Every candidate records `media_class`, `source_provenance`, supplemental display `confidence` (`Score`), and structured `CatalogueValidationDiagnostics` (`known_source_artists`, `inferred_title_prefix`, `inferred_prefix_evidence`, `title`/`artist`/`variant`/`qualifier`/`duration` outcomes, and `final_decision`) in logs and Candidate Review. Missing-MVT Songs-filter rows remain `ytm_catalogue_song` (never falsely labeled ATV). If no match exists in the first five results, items remain in **Needs Review** (unless **Allow YouTube video fallback** is explicitly enabled) without committing provisional video artwork.
+8. **Canonical `Original Mix` equivalence & controlled alternate query (direct YouTube only):** For `Song (Original Mix)` / `[Original Mix]` ↔ unqualified `Song` (e.g., `OVERWERK - Exist (Original Mix)` → `Exist`, `GBZkNo0jfsk`, `4:57`), `evaluate_same_song()` permits the match only when normalized base titles match exactly, actual artist credits match, no other recording qualifier or variant token conflicts, the candidate is a genuine validated YouTube Music song / official Art Track, and both durations are present within `5` seconds. `Remix`, `Live`, `Club Mix`, `Extended Mix`, `Radio Mix`, `Instrumental Mix`, `[piano]`, and >5s mismatches remain strictly rejected. If the primary Aeri query returns no valid match in its first five results and the title contains an exact neutral `(Original Mix)` / `[Original Mix]` qualifier, IMD issues one controlled secondary Songs query omitting that label and validates only its first five results against the original prepared metadata.
+9. **Android VR album song-list substitution (`OLAK*` only):** When an official `OLAK*` album playlist contains explicit video rows, IMD requests the album queue anonymously via the public `ANDROID_VR` (`1.73.21`) client and substitutes matching rows only when the queue title starts with `Album`, every entry parses cleanly, total track counts match exactly, and titles agree (ignoring trailing guest tags), saving `original_video_id` in `original_metadata`.
+10. **Honest media classification & explicit diagnostic transparency:** Every candidate records `media_class`, `source_provenance`, supplemental display `confidence` (`Score`), and structured `CatalogueValidationDiagnostics` (`known_source_artists`, `inferred_title_prefix`, `inferred_prefix_evidence`, `title`/`artist`/`variant`/`qualifier`/`duration` outcomes, and `final_decision`) in logs and Candidate Review. Missing-MVT Songs-filter rows remain `ytm_catalogue_song` (never falsely labeled ATV). If no match exists in the first five results, items remain in **Needs Review** (unless **Allow YouTube video fallback** is explicitly enabled) without committing provisional video artwork. Direct YouTube jobs never pass accepted Aeri matches through `SpotifyLegacyMatcher` or `CandidateMatcher` for another approval decision.
+
+### Strategy B: Spotify-to-YouTube Music (`SpotifyLegacy`)
+
+Spotify tracks, albums, and playlists already provide structured title, artist, album, and duration metadata. `resolve_spotify_to_ytm()` restores the proven original Spotify-to-YTM matching workflow (`SpotifyLegacyMatcher` + `build_spotify_ytm_query()` from commit `3bd8d3c`):
+
+- Builds queries directly from structured Spotify artist and title metadata (no Aeri video-title cleanup or `Original Mix` stripping).
+- Evaluates the full returned Songs candidate list (no Aeri first-five cap) with the original title/artist/duration/album/qualifier/negative-term weights and decision thresholds, plus `yt-dlp` duration/album inspection on leading incomplete items and `yt-dlp` search fallback when Songs search is empty.
+- Never calls `resolve_song_with_aeri()`, `same_song()`, `qualifiers_agree()`, `VARIANT_TOKENS`, or the direct-YouTube `Original Mix` rule.
+- Retains post-`3bd8d3c` reliability improvements including honest `OfficialArtTrack` vs `YtmCatalogueSong` classification and preserving the original Spotify `origin_provider`, `resolution_strategy`, and `source_url` through completion and retries.
 
 ### Limitations
 
