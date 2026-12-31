@@ -1,6 +1,7 @@
 package com.intensesoftwares.intensemediadownloader.playstore.engine
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class LinkClassifierTest {
@@ -17,13 +18,14 @@ class LinkClassifierTest {
     }
 
     @Test
-    fun httpLinkRoutesToWindowsOnly() {
+    fun httpLinkUsesNeutralUnsupportedLabelAndOptionalDesktopForward() {
         val result = LinkClassifier.analyze("http://example.org/archive.zip")
         assertEquals(LocalSupportStatus.SEND_TO_WINDOWS_ONLY, result.status)
+        assertEquals("Unsupported link", result.label)
     }
 
     @Test
-    fun platformHostsRouteToWindowsOnly() {
+    fun desktopOnlyHostsAreReportedNeutrallyAsUnsupportedForDirectDownload() {
         val urls = listOf(
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             "https://youtu.be/dQw4w9WgXcQ",
@@ -32,15 +34,31 @@ class LinkClassifierTest {
             "https://www.facebook.com/watch/?v=123",
         )
         for (url in urls) {
-            assertEquals(url, LocalSupportStatus.SEND_TO_WINDOWS_ONLY, LinkClassifier.analyze(url).status)
+            val res = LinkClassifier.analyze(url)
+            assertEquals(url, LocalSupportStatus.SEND_TO_WINDOWS_ONLY, res.status)
+            assertEquals("Unsupported link", res.label)
+            assertFalse(res.explanation.contains("YouTube", ignoreCase = true))
+            assertFalse(res.explanation.contains("Spotify", ignoreCase = true))
         }
     }
 
     @Test
-    fun invalidAndControlCharUrlsAreRejected() {
+    fun embeddedCredentialsAndInvalidUrlsAreRejected() {
         assertEquals(LocalSupportStatus.UNSUPPORTED, LinkClassifier.analyze("").status)
         assertEquals(LocalSupportStatus.UNSUPPORTED, LinkClassifier.analyze("ftp://example.org/file").status)
         assertEquals(LocalSupportStatus.UNSUPPORTED, LinkClassifier.analyze("https://example.org/a\nb").status)
         assertEquals(LocalSupportStatus.UNSUPPORTED, LinkClassifier.analyze("https://").status)
+        assertEquals(LocalSupportStatus.UNSUPPORTED, LinkClassifier.analyze("https://user:pass@example.org/file.mp4").status)
+    }
+
+    @Test
+    fun extractUrlsFindsMultipleLinksAndTrimsPunctuation() {
+        val found = BulkImportParser.extractFromText(
+            "Files: https://example.org/a.pdf, (https://example.org/b.mp4); and https://example.org/a.pdf!",
+        )
+        assertEquals(
+            listOf("https://example.org/a.pdf", "https://example.org/b.mp4"),
+            found,
+        )
     }
 }

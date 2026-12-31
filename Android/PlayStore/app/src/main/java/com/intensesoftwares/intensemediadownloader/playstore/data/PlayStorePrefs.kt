@@ -1,27 +1,31 @@
 package com.intensesoftwares.intensemediadownloader.playstore.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
+import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.intensesoftwares.intensemediadownloader.playstore.deviceconnect.DcValidation
+import com.intensesoftwares.intensemediadownloader.playstore.deviceconnect.TrustedDevice
+import com.intensesoftwares.intensemediadownloader.playstore.model.NotificationPreferences
+import com.intensesoftwares.intensemediadownloader.playstore.model.NotificationSoundChoice
+import com.intensesoftwares.intensemediadownloader.playstore.model.SaveLocationMode
 import org.json.JSONArray
 import org.json.JSONObject
-
-data class PairedWindowsDevice(
-    val deviceId: String,
-    val deviceName: String,
-    val deviceType: String,
-    val ed25519PubB64: String,
-    val fingerprint: String,
-    val sharedSecretB64: String,
-    val host: String?,
-    val port: Int?,
-)
+import java.util.Base64
 
 class PlayStorePrefs(context: Context) {
-    private val prefs = context.getSharedPreferences("imd_playstore_prefs", Context.MODE_PRIVATE)
-    private val securePrefs = runCatching {
-        val mk = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("imd_playstore_prefs", Context.MODE_PRIVATE)
+    private val pairedLock = Any()
+
+    // Device Connect cryptographic identity, Argon2id PIN hash, PIN secret, and paired shared secrets
+    // live strictly in Android Keystore-backed EncryptedSharedPreferences.
+    private val securePrefs: SharedPreferences = runCatching {
+        val mk = MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
         EncryptedSharedPreferences.create(
             context,
             "imd_playstore_dc_secure",
@@ -37,6 +41,18 @@ class PlayStorePrefs(context: Context) {
         get() = prefs.getString("theme_mode", "system") ?: "system"
         set(value) = prefs.edit().putString("theme_mode", value).apply()
 
+    var saveLocationMode: SaveLocationMode
+        get() = SaveLocationMode.fromKey(prefs.getString("save_location_mode", SaveLocationMode.PUBLIC_DOWNLOADS.key))
+        set(value) = prefs.edit().putString("save_location_mode", value.key).apply()
+
+    var maxConcurrentDownloads: Int
+        get() = prefs.getInt("max_concurrent", 2).coerceIn(1, 3)
+        set(value) = prefs.edit().putInt("max_concurrent", value.coerceIn(1, 3)).apply()
+
+    var skipDuplicateUrls: Boolean
+        get() = prefs.getBoolean("skip_duplicate_urls", true)
+        set(value) = prefs.edit().putBoolean("skip_duplicate_urls", value).apply()
+
     var deviceConnectEnabled: Boolean
         get() = prefs.getBoolean("dc_enabled", false)
         set(value) = prefs.edit().putBoolean("dc_enabled", value).apply()
@@ -45,26 +61,66 @@ class PlayStorePrefs(context: Context) {
         get() = prefs.getString("dc_name", defaultName()) ?: defaultName()
         set(value) = prefs.edit().putString("dc_name", value.trim().take(48)).apply()
 
-    var soundChoice: String
-        get() = prefs.getString("s_choice", "soft_chime") ?: "soft_chime"
-        set(value) = prefs.edit().putString("s_choice", value).apply()
+    var deviceConnectPort: Int
+        get() = prefs.getInt("dc_port", 47831)
+        set(value) = prefs.edit().putInt("dc_port", value).apply()
 
-    var soundEnabled: Boolean
-        get() = prefs.getBoolean("s_enabled", true)
-        set(value) = prefs.edit().putBoolean("s_enabled", value).apply()
+    var autoAcceptPairing: Boolean
+        get() = prefs.getBoolean("dc_auto_accept_pairing", false)
+        set(value) { prefs.edit().putBoolean("dc_auto_accept_pairing", value).commit() }
 
-    var soundVolumePercent: Int
-        get() = prefs.getInt("s_volume", 70).coerceIn(0, 100)
-        set(value) = prefs.edit().putInt("s_volume", value.coerceIn(0, 100)).apply()
+    var notificationPromptShown: Boolean
+        get() = prefs.getBoolean("notif_startup_prompt_shown", false)
+        set(value) = prefs.edit().putBoolean("notif_startup_prompt_shown", value).apply()
 
-    var notifyComplete: Boolean
-        get() = prefs.getBoolean("n_complete", true)
-        set(value) = prefs.edit().putBoolean("n_complete", value).apply()
+    var notificationPermissionRequestedOnce: Boolean
+        get() = prefs.getBoolean("notif_perm_requested_once", false)
+        set(value) = prefs.edit().putBoolean("notif_perm_requested_once", value).apply()
 
-    var notifyFailed: Boolean
-        get() = prefs.getBoolean("n_failed", true)
-        set(value) = prefs.edit().putBoolean("n_failed", value).apply()
+    var channelEpoch: Int
+        get() = prefs.getInt("notif_channel_epoch", 1)
+        set(value) = prefs.edit().putInt("notif_channel_epoch", value).apply()
 
+    // Legacy simple accessors kept in sync with NotificationPreferences
+    fun getNotificationPrefs(): NotificationPreferences = NotificationPreferences(
+        notifyIndividualComplete = prefs.getBoolean("n_complete", true),
+        notifyIndividualFailed = prefs.getBoolean("n_failed", true),
+        notifyQueueComplete = prefs.getBoolean("n_queue_ok", true),
+        notifyAttention = prefs.getBoolean("n_attention", true),
+        notifyDeviceConnect = prefs.getBoolean("n_dc", true),
+        soundEnabled = prefs.getBoolean("s_enabled", true),
+        soundIndividualComplete = prefs.getBoolean("s_ind_ok", true),
+        soundIndividualFailed = prefs.getBoolean("s_ind_fail", true),
+        soundQueueComplete = prefs.getBoolean("s_queue_ok", true),
+        soundAttention = prefs.getBoolean("s_attention", true),
+        soundDeviceConnect = prefs.getBoolean("s_dc", true),
+        soundChoice = NotificationSoundChoice.fromKey(prefs.getString("s_choice", "soft_chime")),
+        soundVolumePercent = prefs.getInt("s_volume", 70).coerceIn(0, 100),
+        customSoundUri = prefs.getString("s_custom_uri", null),
+        customSoundName = prefs.getString("s_custom_name", null),
+    )
+
+    fun saveNotificationPrefs(np: NotificationPreferences) {
+        prefs.edit()
+            .putBoolean("n_complete", np.notifyIndividualComplete)
+            .putBoolean("n_failed", np.notifyIndividualFailed)
+            .putBoolean("n_queue_ok", np.notifyQueueComplete)
+            .putBoolean("n_attention", np.notifyAttention)
+            .putBoolean("n_dc", np.notifyDeviceConnect)
+            .putBoolean("s_enabled", np.soundEnabled)
+            .putBoolean("s_ind_ok", np.soundIndividualComplete)
+            .putBoolean("s_ind_fail", np.soundIndividualFailed)
+            .putBoolean("s_queue_ok", np.soundQueueComplete)
+            .putBoolean("s_attention", np.soundAttention)
+            .putBoolean("s_dc", np.soundDeviceConnect)
+            .putString("s_choice", np.soundChoice.key)
+            .putInt("s_volume", np.soundVolumePercent.coerceIn(0, 100))
+            .putString("s_custom_uri", np.customSoundUri)
+            .putString("s_custom_name", np.customSoundName)
+            .apply()
+    }
+
+    // Secure Device Connect storage
     var deviceId: String?
         get() = securePrefs.getString("dc_id", null)
         set(value) = securePrefs.edit().putString("dc_id", value).apply()
@@ -77,27 +133,76 @@ class PlayStorePrefs(context: Context) {
         get() = securePrefs.getString("dc_priv", null)
         set(value) = securePrefs.edit().putString("dc_priv", value).apply()
 
-    fun loadPaired(): List<PairedWindowsDevice> {
-        val raw = securePrefs.getString("paired_json", "[]") ?: "[]"
+    var pinHash: String?
+        get() = securePrefs.getString("dc_pin_hash", null)
+        set(value) = securePrefs.edit().putString("dc_pin_hash", value).apply()
+
+    var pinSaltB64: String?
+        get() = securePrefs.getString("dc_pin_salt", null)
+        set(value) = securePrefs.edit().putString("dc_pin_salt", value).apply()
+
+    var pinSecretB64: String?
+        get() = securePrefs.getString("dc_pin_secret", null)
+        set(value) = securePrefs.edit().putString("dc_pin_secret", value).apply()
+
+    fun loadPairedDevices(): List<TrustedDevice> = synchronized(pairedLock) {
+        val raw = runCatching { securePrefs.getString("paired_json", "[]") ?: "[]" }
+            .onFailure { Log.w(TAG, "Failed reading paired devices (${it.javaClass.simpleName}).") }
+            .getOrDefault("[]")
         val arr = runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
-        return (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            PairedWindowsDevice(
-                deviceId = o.optString("device_id"),
-                deviceName = o.optString("device_name"),
-                deviceType = o.optString("device_type"),
-                ed25519PubB64 = o.optString("ed25519_pub_b64"),
-                fingerprint = o.optString("fingerprint"),
-                sharedSecretB64 = o.optString("shared_secret_b64"),
-                host = if (o.isNull("host")) null else o.optString("host"),
-                port = if (o.isNull("port")) null else o.optInt("port"),
+        val byId = linkedMapOf<String, TrustedDevice>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val validId = runCatching { DcValidation.validateDeviceId(o.optString("device_id")) }.getOrNull() ?: continue
+            val edPub = o.optString("ed25519_pub_b64")
+            val edValid = runCatching { Base64.getDecoder().decode(edPub.trim()).size == 32 }.getOrDefault(false)
+            if (!edValid) continue
+            val requiresRepair = o.optBoolean("requires_repair", false)
+            val secretB64 = o.optString("shared_secret_b64")
+            val secretValid = secretB64.isNotBlank() &&
+                runCatching { Base64.getDecoder().decode(secretB64.trim()).size == 32 }.getOrDefault(false)
+            val safeRequiresRepair = requiresRepair || !secretValid
+            val cleanName = o.optString("device_name", validId)
+                .filter { !it.isISOControl() }
+                .trim()
+                .take(48)
+                .ifEmpty { validId }
+            val lastHostRaw = when {
+                !o.isNull("last_host") -> o.optString("last_host")
+                !o.isNull("host") -> o.optString("host")
+                else -> ""
+            }
+            val lastPortRaw = when {
+                !o.isNull("last_port") -> o.optInt("last_port")
+                !o.isNull("port") -> o.optInt("port")
+                else -> -1
+            }
+            byId[validId] = TrustedDevice(
+                deviceId = validId,
+                deviceName = cleanName,
+                deviceType = o.optString("device_type", "windows").take(24),
+                ed25519PubB64 = edPub.trim(),
+                fingerprint = o.optString("fingerprint", "").take(16),
+                sharedSecretB64 = if (safeRequiresRepair) "" else secretB64.trim(),
+                lastHost = lastHostRaw.takeIf { it.isNotBlank() },
+                lastPort = lastPortRaw.takeIf { it in 1024..65535 },
+                pairedAt = o.optString("paired_at"),
+                lastConnectedAt = if (o.isNull("last_connected_at")) null else o.optString("last_connected_at"),
+                requiresRepair = safeRequiresRepair,
+                autoAcceptDownloads = if (safeRequiresRepair) false else o.optBoolean("auto_accept_downloads", false),
             )
         }
+        byId.values.toList()
     }
 
-    fun savePaired(list: List<PairedWindowsDevice>) {
+    fun savePairedDevices(list: List<TrustedDevice>) = synchronized(pairedLock) {
+        val deduped = linkedMapOf<String, TrustedDevice>()
+        for (d in list) {
+            val validId = runCatching { DcValidation.validateDeviceId(d.deviceId) }.getOrNull() ?: continue
+            deduped[validId] = d.copy(deviceId = validId)
+        }
         val arr = JSONArray()
-        list.forEach { d ->
+        for (d in deduped.values) {
             arr.put(
                 JSONObject().apply {
                     put("device_id", d.deviceId)
@@ -106,13 +211,32 @@ class PlayStorePrefs(context: Context) {
                     put("ed25519_pub_b64", d.ed25519PubB64)
                     put("fingerprint", d.fingerprint)
                     put("shared_secret_b64", d.sharedSecretB64)
-                    put("host", d.host ?: JSONObject.NULL)
-                    put("port", d.port ?: JSONObject.NULL)
+                    put("last_host", d.lastHost ?: JSONObject.NULL)
+                    put("last_port", d.lastPort ?: JSONObject.NULL)
+                    put("paired_at", d.pairedAt)
+                    put("last_connected_at", d.lastConnectedAt ?: JSONObject.NULL)
+                    put("requires_repair", d.requiresRepair)
+                    put("auto_accept_downloads", d.autoAcceptDownloads)
                 },
             )
         }
-        securePrefs.edit().putString("paired_json", arr.toString()).apply()
+        runCatching {
+            securePrefs.edit().putString("paired_json", arr.toString()).commit()
+        }.onFailure {
+            Log.e(TAG, "Failed saving paired devices (${it.javaClass.simpleName}).")
+        }
     }
 
-    private fun defaultName(): String = (Build.MODEL?.trim().orEmpty()).ifEmpty { "Android Device" }.take(48)
+    fun updatePairedDevices(transform: (List<TrustedDevice>) -> List<TrustedDevice>): List<TrustedDevice> =
+        synchronized(pairedLock) {
+            val next = transform(loadPairedDevices())
+            savePairedDevices(next)
+            next
+        }
+
+    companion object {
+        private const val TAG = "ImdPlayPrefs"
+
+        private fun defaultName(): String = (Build.MODEL?.trim().orEmpty()).ifEmpty { "Android Device" }.take(48)
+    }
 }

@@ -9,99 +9,65 @@
 - SDK levels: minimum 26, compile 36, target 36
 - This is the manual Play Store project. Do not build or publish the Uncensored edition in its place.
 
-Google Play's current target API page says new apps and updates must target API 36 or higher from August 31, 2026. This project targets API 36. See [Target API level requirements](https://support.google.com/googleplay/android-developer/answer/11926878).
+Google Play's target API level requirement requires new apps and updates to target API 36 or higher from August 31, 2026. This project targets API 36. See [Target API level requirements](https://support.google.com/googleplay/android-developer/answer/11926878).
 
 ## Release outputs and checks
 
 - AAB: `app/build/outputs/bundle/release/app-release.aab`
-- APK: `app/build/outputs/apk/release/app-release-unsigned.apk` when no keystore is configured. A signed APK may have a different filename in the same directory.
+- APK: `app/build/outputs/apk/release/app-release-unsigned.apk` when no keystore is configured.
 - Checksums: `app/build/outputs/release-artifacts.sha256`
-- Run `.\build-release.ps1` for an unsigned build when no key is configured.
-- Run `.\build-release.ps1 -RequireSigning` to stop unless valid local signing configuration is available.
-- The release bundle is optimized with R8 and resource shrinking. The release APK passed the 16 KB zip alignment check, and all bundled native library ELF load segments inspected in the AAB use 16 KB alignment.
-- The AAB was validated with Google's bundletool 1.18.3. Update verification targets package ID above, version 5.1.0, code 50100.
-- Current release outputs are unsigned until you provide your own upload key. Do not upload the current unsigned artifacts to Play Console.
+- Run `.\build-release.ps1` for an unsigned verification build, or `.\build-release.ps1 -RequireSigning` when your local upload keystore is configured.
+- No keystore is committed or created automatically. Do not upload unsigned artifacts to Play Console.
 
 ## Signing setup
 
-No keystore was created. There is no local `keystore.properties` and no signing environment variable is configured.
-
-### Create and sign with Android Studio
-
-1. Open this directory directly as the Android Studio project.
-2. Select **Build > Generate Signed App Bundle / APK**.
-3. Choose **Android App Bundle**, then select the `app` module and **release** variant.
-4. Choose **Create new...** for the upload key. Save the keystore in a secure location outside this repository. Use an alias you can retain; `upload` matches the supplied example.
-5. Set your own passwords, complete the wizard, and keep a secure offline backup of the upload keystore and its credentials.
-6. Select the release destination and finish the wizard. Verify the generated AAB before uploading.
-7. Enroll/use Play App Signing in Play Console and retain the upload key for future updates.
-
-Do not send the keystore or passwords to anyone, put them in source files, or commit them.
-
-### Sign Gradle release tasks locally
-
-Copy `keystore.properties.example` to `keystore.properties` in this project root, then set:
-
-```properties
-storeFile=C:/path/to/imd-playstore-upload.jks
-storePassword=YOUR_KEYSTORE_PASSWORD
-keyAlias=upload
-keyPassword=YOUR_KEY_PASSWORD
-```
-
-Use the values you chose in Android Studio. The root `.gitignore` excludes `keystore.properties`, `.jks`, `.keystore`, APKs, AABs, and Android build output. The Gradle build also accepts the four documented `IMD_PLAYSTORE_*` environment variables.
+Create and store your own upload keystore outside this repository (via Android Studio **Build > Generate Signed App Bundle / APK** or local `keystore.properties` / `IMD_PLAYSTORE_*` env vars). Enable Play App Signing in Play Console.
 
 ## Manifest permissions
 
-- `INTERNET`: makes user-requested HTTPS download requests and supports optional Device Connect over the local network.
-- `POST_NOTIFICATIONS`: optional runtime permission for download completion and failure notifications. The user can deny it.
-- `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_DATA_SYNC`: user-started, long-running downloads with visible progress.
-- AndroidX also contributes a generated signature-level `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`; it is not a runtime permission.
-- `ACCESS_NETWORK_STATE` was removed because the current app does not use it.
-- No storage, all-files, location, contacts, media-library, or account permission is declared.
-- `FileProvider` (`${applicationId}.fileprovider`, `exported="false"`) allows zero-permission Open and Share actions for files saved inside app-specific storage (internal folder name `Download/IntenseLinkDownloader/`, retained for storage compatibility with existing installs).
+- `INTERNET`: user-requested HTTPS downloads and optional local Wi-Fi Device Connect transfers.
+- `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`: normal (install-time, non-runtime) permissions for optional local Wi-Fi mDNS/UDP discovery in Device Connect.
+- `POST_NOTIFICATIONS`: optional runtime permission (Android 13+) for download progress, completion, failure, and pairing notifications.
+- `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_DATA_SYNC`: used strictly by `DownloadService` for user-initiated active downloads with visible progress and Cancel action. Stops immediately when work completes, cancels, pauses, or hits Android 15/16's `onTimeout()` limit.
+- No storage, all-files, location, contacts, camera, microphone, or media-library permissions (`READ_MEDIA_*` / `READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE`) are declared.
+- Local file tools (Image Converter, Media Converter, Archive Extract/ZIP, Bulk Link Import, Custom Notification Sound) use the Android Storage Access Framework (`OpenDocument` / `OpenMultipleDocuments`).
+- Downloads save to `Download/IntenseMediaDownloader/` via `MediaStore.Downloads` (API 29+) or app-specific storage (`Download/IntenseLinkDownloader/` retained for legacy compatibility).
 
-For target API 34+, declare the correct foreground-service type and permission. The manifest declares `dataSync`. `DirectDownloadService` starts from a user action and implements `onTimeout` to cancel work and stop itself. Android 15+ limits background `dataSync` to six hours per rolling 24-hour window. Play Console needs the FGS declaration for user-started downloads, including the use-case explanation, interruption impact, and a demonstration video. Check whether this use case qualifies under [foreground-service policy and declaration requirements](https://support.google.com/googleplay/android-developer/answer/13392821) and [Device and Network Abuse](https://support.google.com/googleplay/android-developer/answer/16559646).
+## Foreground service declaration & demo video plan
+
+Complete **App content > Foreground service permissions** in Play Console for `dataSync` (user-initiated file/media download):
+1. Start a screen recording on an Android 15/16 device.
+2. Open **Intense Media Downloader** and paste a public legal HTTPS file URL (e.g., W3C sample PDF or an open-license large MP4).
+3. Tap **Download**.
+4. Pull down the notification shade to show the ongoing progress notification with **Cancel**.
+5. Minimize the app to the home screen to show the download continues while user-perceptible.
+6. Show either completion notification (with **Open** action) or tapping **Cancel** to immediately stop the service and remove the notification.
+7. Explain user impact honestly: deferring or killing active transfers causes incomplete downloads and forces users to restart or manually resume large files.
+
+Note: Device Connect runs **only in-process while the app is open** and does NOT run an idle background foreground service.
 
 ## Data safety and privacy policy
 
-Review the Data safety form against the final release and actual implementation:
-
-- No app account, ads, analytics, or developer-operated download backend is present.
-- Direct download requests go to the user-entered HTTPS origin.
-- Optional Device Connect sends a user-selected link to a paired Windows IMD device over local Wi-Fi using the paired protocol. No cloud account or cloud relay is used.
-- Pairing identifiers, keys, and the shared secret are stored on the device. Confirm the final policy and secure-storage behavior before describing them in Play Console.
-- Do not select declarations until the Play Console form has been reviewed against all SDK behavior and the policy definition of collection and sharing.
-
-**Privacy policy & Terms URLs are configured and linked inside Settings:**
+- No app accounts, ads, analytics, crash reporting SDKs, telemetry, or developer-operated backend servers exist in this build.
+- Direct download requests go straight from the user's device to the user-entered HTTPS origin.
+- Optional Device Connect sends user-selected links over encrypted local Wi-Fi (`IMD-DC-v1`: Ed25519 + X25519 + HKDF-SHA256 + ChaCha20-Poly1305) directly to a paired device on the same LAN. No cloud relay is used.
+- Device Connect identity keys, Argon2id PIN hash/secret, and paired shared secrets are stored locally in `EncryptedSharedPreferences`.
 - Privacy Policy: `https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/`
 - Terms of Use: `https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms/`
 
-Enter the exact Privacy Policy URL above in Play Console's App content → Privacy policy section. Both pages are publicly accessible over HTTPS without signing in. See [User Data](https://support.google.com/googleplay/android-developer/answer/10144311) and [Prepare your app for review](https://support.google.com/googleplay/android-developer/answer/9859455).
+## Functionality, UI, and transparency disclosures
 
-## Functionality and content disclosures
+- The home screen uses a minimalist universal one-input workflow ("Paste or enter a link" + single "Download" action) with automatic detection and routing. No provider-specific grid, tabs, or logos are shown on the home screen.
+- **Supported locally:** Direct publicly accessible HTTPS files (with Range pause/resume, Content-Disposition filenames, MIME extensions, retry/backoff, and size verification) and finite non-DRM HTTPS HLS (`.m3u8`) playlists (including `#EXT-X-MAP`, `#EXT-X-BYTERANGE`, quality variants, and separate non-DRM audio rendition muxing via built-in Android `MediaExtractor`/`MediaMuxer`).
+- **Rejected honestly:** Live HLS streams, encrypted/DRM streams (AES-128, SAMPLE-AES, Widevine, FairPlay, PlayReady), `#EXT-X-DISCONTINUITY`, LL-HLS parts, cleartext HTTP local downloads, embedded URL credentials, private/local-network SSRF URLs, and third-party streaming platforms requiring platform extraction.
+- **Local tools:** Image converter (`PNG`, `JPG`, `WEBP`), native Android media converter/remux (`M4A`, `WAV`, `MP4`), and pure-Java archive tools (`ZIP`, `TAR.GZ` / `TGZ` extract with path-traversal and size guards + Create `ZIP`).
+- Store listing metadata must accurately describe the above capabilities (and note that users may only download content they have permission to save). Never claim "downloads any link".
+- **Review instructions:** The downloader works without signing in or pairing. Optional Device Connect requires a second Intense Media Downloader instance on the same local Wi-Fi network.
 
-- The Play Store edition supports publicly accessible HTTPS direct resources and finite non-DRM HLS playlists with HTTPS media segments.
-- HLS support rejects encrypted playlists, live playlists, byte ranges, discontinuities, low-latency segments, and separate audio renditions. Do not describe it as universal HLS support.
-- Android does not include platform extractors, DRM circumvention, CAPTCHA handling, or anti-bot bypasses. Platform links are routed to the optional paired Windows app.
-- Store copy should say downloads require permission from the content owner and that third-party sites may have their own terms.
-- The main download screen works without Device Connect. For review, explain that pairing requires an Intense Media Downloader Windows instance on the same local Wi-Fi; do not invent reviewer credentials.
-- Confirm the app label, icon, screenshots, short and full descriptions, category, support contact, content rating, target audience, ads declaration, and store graphics in Play Console.
+## Excluded from Play Store (retained in `Android/Uncensored/`)
 
-## Testing before production
-
-- Project verification performed here: Gradle sync, 14 debug and 14 release unit tests, debug build, minified release AAB/APK, app launch and direct HTTPS download on the existing Android 35 emulator, notification posting, and Device Connect UI display.
-- HLS parser behavior has unit coverage. A live HLS media download was not run against an external content source.
-- Run Play internal testing and the Play pre-launch report with the signed AAB. Test notification denial/allow, background download behavior, and the Device Connect pairing flow with your Windows installation.
-- Google Play's current technical guidance says Android 15+ target apps must support 16 KB pages for updates starting February 1, 2027. Static AAB and APK alignment checks passed, including bundled native libraries; still run on a 16 KB page-size emulator/device before release. See [Android 16 KB page-size guidance](https://developer.android.com/guide/practices/page-sizes).
-- If the developer account is a personal account created after November 13, 2023, Play currently requires a closed test with at least 12 opted-in testers for 14 continuous days before production access. Confirm account-specific status in Play Console. See [App testing requirements](https://support.google.com/googleplay/android-developer/answer/14151465).
-
-## Remaining manual work
-
-- Create and securely store your own upload keystore.
-- Sign the release AAB and APK using Android Studio or local `keystore.properties`.
-- Provide and add the public privacy policy URL to both the app and Play listing.
-- Complete Play Console Data safety, foreground-service, content rating, audience, ads, app-access, and store-listing declarations.
-- Run the signed bundle through Play internal testing and complete any account-specific closed-testing gate.
-- Confirm `versionCode 50100` is greater than the latest code already present in Play Console before submitting an update.
-- Upload only after reviewing the signed AAB; no submission or publication has been performed.
+- `youtubedl-android` (`yt-dlp` + bundled Python/FFmpeg native binaries)
+- Platform-specific extractors (YouTube, YouTube Music, Spotify oEmbed-to-YouTube-Music matching, Instagram, Threads, Facebook)
+- `READ_MEDIA_AUDIO` device music library scanning (not needed when using SAF document pickers)
+- Persistent background `DeviceConnectHostService` foreground listener
+- Cleartext HTTP local downloads (`usesCleartextTraffic="false"`)

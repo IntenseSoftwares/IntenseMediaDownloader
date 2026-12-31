@@ -86,5 +86,5 @@ Open `Android/PlayStore/` directly in Android Studio (`compileSdk = 36`, `target
 
 To configure release signing:
 1. Generate your upload keystore (`keytool -genkeypair -v -keystore imd-playstore-upload.jks -keyalg RSA -keysize 4096 -validity 10000 -alias upload`).
-2. Copy `Android/PlayStore/keystore.properties.example` to `Android/PlayStore/keystore.properties` (gitignored) and enter `storeFile`, `storePassword`, `keyAlias`, and `keyPassword` — or set the `IMD_PLAYSTORE_*` environment variables.
+2. Create `Android/PlayStore/keystore.properties` (gitignored; store the keystore outside the repo) with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword` — or set the `IMD_PLAYSTORE_*` environment variables.
 3. Run `.\gradlew.bat bundleRelease assembleRelease` (or **Build → Generate Signed App Bundle / APK** in Android Studio).

@@ -40,18 +40,23 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-        }
     }
 
     signingConfigs {
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
         if (hasReleaseSigning) {
             create("release") {
                 storeFile = file(keystorePath!!)
                 storePassword = keystorePassword
                 keyAlias = signingKeyAlias
                 keyPassword = signingKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -110,6 +115,8 @@ android {
         }
         jniLibs {
             useLegacyPackaging = true
+            // Exclude unused 32-bit x86 native binaries from the universal APK without conflicting with splits.abi.
+            excludes += listOf("lib/x86/**")
         }
     }
 }

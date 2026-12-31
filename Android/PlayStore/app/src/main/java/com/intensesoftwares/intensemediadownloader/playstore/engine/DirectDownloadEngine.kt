@@ -1,65 +1,121 @@
 package com.intensesoftwares.intensemediadownloader.playstore.engine
 
-import android.app.Service
 import android.content.Context
-import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.os.Build
-import android.os.Environment
-import android.os.IBinder
-import androidx.core.content.ContextCompat
-import com.intensesoftwares.intensemediadownloader.playstore.PlayStoreApp
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import com.intensesoftwares.intensemediadownloader.playstore.data.PlayStoreStorage
+import com.intensesoftwares.intensemediadownloader.playstore.data.PublishedMedia
+import com.intensesoftwares.intensemediadownloader.playstore.model.DownloadJob
+import com.intensesoftwares.intensemediadownloader.playstore.model.SaveLocationMode
+import kotlinx.coroutines.CancellationException
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.ResponseBody
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
+import java.net.URLDecoder
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+data class DirectVariantOption(
+    val url: String,
+    val label: String,
+    val audioPlaylistUrl: String? = null,
+)
 
 data class DirectPreview(
     val url: String,
     val fileName: String,
     val contentType: String,
     val contentLength: Long,
+    val isHls: Boolean = false,
     val isDrmHls: Boolean = false,
+    val supportsRange: Boolean = false,
+    val variants: List<DirectVariantOption> = emptyList(),
+)
+
+data class TransferProgress(
+    val percent: Int,
+    val bytesDownloaded: Long,
+    val totalBytes: Long,
+    val speedBps: Long,
+    val etag: String? = null,
+    val lastModified: String? = null,
+    val partPath: String? = null,
 )
 
 class DirectDownloadEngine(private val context: Context) {
+    private val activeCalls = ConcurrentHashMap<String, Call>()
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .addNetworkInterceptor { chain ->
             val req = chain.request()
             require(req.url.scheme.equals("https", ignoreCase = true)) {
-                "Only HTTPS URLs are allowed for local downloads."
+                "Only HTTPS links are allowed for direct downloads."
+            }
+            require(req.url.username.isEmpty() && req.url.password.isEmpty()) {
+                "Links containing embedded credentials are not supported."
             }
             rejectPrivateHost(req.url.host)
             chain.proceed(req)
         }
         .build()
 
+    fun cancelActiveCall(jobId: String) {
+        activeCalls.remove(jobId)?.cancel()
+    }
+
     private fun rejectPrivateHost(host: String) {
         require(host.isNotBlank()) { "Missing host." }
         val addresses = InetAddress.getAllByName(host)
         for (addr in addresses) {
-            if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress || addr.isMulticastAddress) {
-                error("Private or local network URLs cannot be downloaded directly.")
+            if (addr.isLoopbackAddress ||
+                addr.isSiteLocalAddress ||
+                addr.isLinkLocalAddress ||
+                addr.isAnyLocalAddress ||
+                addr.isMulticastAddress ||
+                isCarrierGradeNatOrUla(addr)
+            ) {
+                error("Private or local network links cannot be downloaded directly.")
             }
         }
     }
 
+    private fun isCarrierGradeNatOrUla(addr: InetAddress): Boolean = when (addr) {
+        is Inet4Address -> {
+            val b0 = addr.address[0].toInt() and 0xff
+            val b1 = addr.address[1].toInt() and 0xff
+            b0 == 100 && b1 in 64..127 // RFC 6598 CGNAT
+        }
+        is Inet6Address -> (addr.address[0].toInt() and 0xfe) == 0xfc // fc00::/7 ULA
+        else -> false
+    }
+
     private fun validateHttpsUrl(url: String): URI {
-        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: error("Invalid URL.")
+        val clean = url.trim()
+        require(clean.length in 8..2048 && clean.none { it.isISOControl() }) { "Invalid link." }
+        val uri = runCatching { URI(clean) }.getOrNull() ?: error("Invalid link.")
         require(uri.scheme?.equals("https", ignoreCase = true) == true) {
-            "Only HTTPS URLs are allowed for local downloads."
+            "Only HTTPS links are allowed for direct downloads."
+        }
+        require(uri.userInfo.isNullOrEmpty()) {
+            "Links containing embedded credentials are not supported."
         }
         rejectPrivateHost(uri.host.orEmpty())
         return uri
@@ -73,16 +129,35 @@ class DirectDownloadEngine(private val context: Context) {
             lowerType.contains("mpegurl")
     }
 
-    private fun isEncryptedHlsPlaylist(text: String): Boolean = HlsPlaylistParser.isEncrypted(text)
-
-    private fun safeFileName(uri: URI): String {
-        val raw = uri.path.orEmpty().substringAfterLast('/')
-        val cleaned = raw.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().take(100)
-        return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") {
-            "file_${System.currentTimeMillis()}"
-        } else {
-            cleaned
+    internal fun parseContentDispositionFileName(header: String?): String? {
+        if (header.isNullOrBlank()) return null
+        // RFC 5987 filename*=UTF-8''...
+        Regex("""filename\*\s*=\s*([^;\s]+)""", RegexOption.IGNORE_CASE).find(header)?.let { match ->
+            val raw = match.groupValues[1].trim().removeSurrounding("\"")
+            val encoded = raw.substringAfter("''", raw)
+            val decoded = runCatching {
+                URLDecoder.decode(encoded, StandardCharsets.UTF_8.name())
+            }.getOrDefault(encoded)
+            if (decoded.isNotBlank()) return PlayStoreStorage.sanitizeFileName(decoded)
         }
+        Regex("""filename\s*=\s*("([^"]+)"|[^;]+)""", RegexOption.IGNORE_CASE).find(header)?.let { match ->
+            val raw = (match.groupValues[2].ifEmpty { match.groupValues[1] }).trim().removeSurrounding("\"")
+            if (raw.isNotBlank()) return PlayStoreStorage.sanitizeFileName(raw)
+        }
+        return null
+    }
+
+    private fun deriveFileName(uri: URI, contentDisposition: String?, contentType: String?): String {
+        parseContentDispositionFileName(contentDisposition)?.let { return it }
+        val leaf = uri.path.orEmpty().substringAfterLast('/')
+        val decodedLeaf = runCatching {
+            URLDecoder.decode(leaf, StandardCharsets.UTF_8.name())
+        }.getOrDefault(leaf)
+        val extHint = PlayStoreStorage.extensionFromMime(contentType)
+        return PlayStoreStorage.sanitizeFileName(
+            decodedLeaf.ifBlank { "download_${System.currentTimeMillis()}" },
+            extHint,
+        )
     }
 
     private fun readPlaylistText(body: ResponseBody): String {
@@ -95,215 +170,547 @@ class DirectDownloadEngine(private val context: Context) {
             if (count < 0) break
             total += count
             require(total <= HlsPlaylistParser.MAX_PLAYLIST_BYTES) {
-                "The HLS playlist is larger than the supported 1 MB limit."
+                "The media playlist exceeds the supported 1 MB limit."
             }
             output.write(buffer, 0, count)
         }
         return String(output.toByteArray(), Charsets.UTF_8)
     }
 
-    private fun fetchPlaylistText(url: String): String {
-        return client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-            if (!response.isSuccessful) error("HTTP " + response.code + ": " + response.message)
-            val body = response.body ?: error("Empty HLS playlist response.")
+    private fun executeWithRetry(
+        jobId: String?,
+        request: Request,
+        isCancelled: () -> Boolean,
+        maxAttempts: Int = 3,
+    ): okhttp3.Response {
+        var lastError: Exception? = null
+        for (attempt in 1..maxAttempts) {
+            if (isCancelled()) throw CancellationException("Cancelled.")
+            val call = client.newCall(request)
+            if (jobId != null) activeCalls[jobId] = call
+            try {
+                val resp = call.execute()
+                if (resp.code in setOf(429, 502, 503, 504) && attempt < maxAttempts) {
+                    resp.close()
+                    sleepBackoff(attempt, isCancelled)
+                    continue
+                }
+                return resp
+            } catch (e: IOException) {
+                if (isCancelled() || call.isCanceled()) throw CancellationException("Cancelled.")
+                lastError = e
+                if (attempt < maxAttempts) {
+                    sleepBackoff(attempt, isCancelled)
+                }
+            } finally {
+                if (jobId != null) activeCalls.remove(jobId, call)
+            }
+        }
+        throw lastError ?: IOException("Network request failed.")
+    }
+
+    private fun sleepBackoff(attempt: Int, isCancelled: () -> Boolean) {
+        val delayMs = 500L * (1L shl (attempt - 1))
+        var slept = 0L
+        while (slept < delayMs) {
+            if (isCancelled()) throw CancellationException("Cancelled.")
+            val chunk = minOf(100L, delayMs - slept)
+            Thread.sleep(chunk)
+            slept += chunk
+        }
+    }
+
+    private fun fetchPlaylistText(url: String, jobId: String? = null, isCancelled: () -> Boolean = { false }): String {
+        validateHttpsUrl(url)
+        val req = Request.Builder().url(url).build()
+        return executeWithRetry(jobId, req, isCancelled).use { response ->
+            if (!response.isSuccessful) error("HTTP ${response.code}: ${response.message}")
+            val body = response.body ?: error("Empty stream playlist response.")
             readPlaylistText(body)
         }
     }
 
-    private fun inspectHlsPlaylist(url: String, depth: Int = 0): Boolean {
-        require(depth < 5) { "The HLS playlist has too many nested variants." }
+    private data class HlsInspection(
+        val isEncrypted: Boolean,
+        val variants: List<DirectVariantOption>,
+    )
+
+    private fun inspectHlsPlaylist(url: String, depth: Int = 0): HlsInspection {
+        require(depth < 5) { "The stream playlist has too many nested variants." }
         val text = fetchPlaylistText(url)
-        if (isEncryptedHlsPlaylist(text)) return true
+        if (HlsPlaylistParser.isEncrypted(text)) {
+            return HlsInspection(isEncrypted = true, variants = emptyList())
+        }
         return when (val playlist = HlsPlaylistParser.parse(url, text)) {
-            is ParsedHlsPlaylist.Master -> inspectHlsPlaylist(playlist.selectedVariantUrl, depth + 1)
-            is ParsedHlsPlaylist.Media -> false
-        }
-    }
-
-    private fun resolveMediaPlaylist(
-        initialUrl: String,
-        initialText: String,
-    ): Pair<String, ParsedHlsPlaylist.Media> {
-        var playlistUrl = initialUrl
-        var playlistText = initialText
-        repeat(5) {
-            if (isEncryptedHlsPlaylist(playlistText)) {
-                error("Encrypted or DRM-protected HLS streams are not supported.")
-            }
-            when (val playlist = HlsPlaylistParser.parse(playlistUrl, playlistText)) {
-                is ParsedHlsPlaylist.Master -> {
-                    playlistUrl = playlist.selectedVariantUrl
-                    playlistText = fetchPlaylistText(playlistUrl)
+            is ParsedHlsPlaylist.Master -> {
+                val options = playlist.variants.map {
+                    DirectVariantOption(
+                        url = it.url,
+                        label = it.displayLabel,
+                        audioPlaylistUrl = it.audioPlaylistUrl,
+                    )
                 }
-                is ParsedHlsPlaylist.Media -> return playlistUrl to playlist
+                val nested = inspectHlsPlaylist(playlist.selectedVariantUrl, depth + 1)
+                val audioEncrypted = playlist.selectedAudioPlaylistUrl?.let { aUrl ->
+                    inspectHlsPlaylist(aUrl, depth + 1).isEncrypted
+                } == true
+                HlsInspection(
+                    isEncrypted = nested.isEncrypted || audioEncrypted,
+                    variants = if (options.size > 1) options else nested.variants,
+                )
             }
-        }
-        error("The HLS playlist has too many nested variants.")
-    }
-
-    private fun downloadHls(
-        initialUrl: String,
-        initialText: String,
-        directory: File,
-        onProgress: (Int) -> Unit,
-    ): File {
-        val (_, playlist) = resolveMediaPlaylist(initialUrl, initialText)
-        val originalName = safeFileName(URI(initialUrl))
-        val baseName = originalName.substringBeforeLast('.', originalName).ifBlank { "download" }
-        val destination = File(directory, baseName + "." + playlist.outputExtension)
-        val temporary = File(directory, destination.name + ".part")
-        val resources = buildList {
-            playlist.initSegmentUrl?.let(::add)
-            addAll(playlist.segmentUrls)
-        }
-
-        try {
-            FileOutputStream(temporary).use { output ->
-                resources.forEachIndexed { index, resourceUrl ->
-                    client.newCall(Request.Builder().url(resourceUrl).build()).execute().use { response ->
-                        if (!response.isSuccessful) error("HTTP " + response.code + ": " + response.message)
-                        val body = response.body ?: error("Empty HLS media segment.")
-                        body.byteStream().use { input -> input.copyTo(output, 64 * 1024) }
-                    }
-                    onProgress((2 + ((index + 1) * 96 / resources.size)).coerceAtMost(99))
-                }
-            }
-
-            if (destination.exists() && !destination.delete()) {
-                error("Could not replace the existing download.")
-            }
-            if (!temporary.renameTo(destination)) {
-                error("Could not finalize the HLS download.")
-            }
-            onProgress(100)
-            return destination
-        } catch (error: Exception) {
-            temporary.delete()
-            throw error
+            is ParsedHlsPlaylist.Media -> HlsInspection(isEncrypted = false, variants = emptyList())
         }
     }
 
     fun inspect(url: String): Result<DirectPreview> = runCatching {
         val uri = validateHttpsUrl(url)
         val headReq = Request.Builder().url(url).head().build()
-        val (type, len, code) = client.newCall(headReq).execute().use { resp ->
-            Triple(
-                resp.header("Content-Type").orEmpty(),
-                resp.header("Content-Length")?.toLongOrNull() ?: -1L,
-                resp.code,
-            )
+        var contentType = ""
+        var contentLength = -1L
+        var contentDisposition: String? = null
+        var acceptRanges = false
+        var finalUrl = url
+
+        client.newCall(headReq).execute().use { resp ->
+            finalUrl = resp.request.url.toString()
+            if (resp.isSuccessful) {
+                contentType = resp.header("Content-Type").orEmpty()
+                contentLength = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                contentDisposition = resp.header("Content-Disposition")
+                acceptRanges = resp.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
+            } else if (resp.code == 405 || resp.code == 403) {
+                // Fall back to a 1-byte ranged GET without downloading the body.
+                val probeReq = Request.Builder().url(url).header("Range", "bytes=0-0").build()
+                client.newCall(probeReq).execute().use { probe ->
+                    finalUrl = probe.request.url.toString()
+                    if (!probe.isSuccessful && probe.code != 206) {
+                        error("HTTP ${probe.code}: ${probe.message}")
+                    }
+                    contentType = probe.header("Content-Type").orEmpty()
+                    contentDisposition = probe.header("Content-Disposition")
+                    acceptRanges = probe.code == 206 ||
+                        probe.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
+                    val cr = probe.header("Content-Range")
+                    contentLength = cr?.substringAfter('/', "")?.toLongOrNull()
+                        ?: probe.header("Content-Length")?.toLongOrNull()
+                        ?: -1L
+                }
+            } else {
+                error("HTTP ${resp.code}: ${resp.message}")
+            }
         }
-        val finalType = if (code == 405 && type.isBlank()) "" else type
-        val isDrmHls = if (isHlsUrlOrType(url, finalType)) {
-            inspectHlsPlaylist(url)
-        } else {
-            false
-        }
-        DirectPreview(url, safeFileName(uri), finalType, len, isDrmHls)
+
+        val hls = isHlsUrlOrType(finalUrl, contentType)
+        val hlsInfo = if (hls) inspectHlsPlaylist(finalUrl) else HlsInspection(false, emptyList())
+        val finalUri = runCatching { URI(finalUrl) }.getOrDefault(uri)
+        val name = deriveFileName(finalUri, contentDisposition, contentType)
+        DirectPreview(
+            url = url,
+            fileName = name,
+            contentType = contentType,
+            contentLength = contentLength,
+            isHls = hls,
+            isDrmHls = hlsInfo.isEncrypted,
+            supportsRange = acceptRanges,
+            variants = hlsInfo.variants,
+        )
     }
 
-    fun download(url: String, onProgress: (Int) -> Unit): File {
-        val uri = validateHttpsUrl(url)
-        val directory = File(
-            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
-            "IntenseLinkDownloader",
-        ).apply { mkdirs() }
-        val destination = File(directory, safeFileName(uri))
+    fun downloadDirect(
+        job: DownloadJob,
+        saveMode: SaveLocationMode,
+        isCancelled: () -> Boolean,
+        isPaused: () -> Boolean,
+        onProgress: (TransferProgress) -> Unit,
+    ): PublishedMedia {
+        val initialUri = validateHttpsUrl(job.url)
+        val tempDir = PlayStoreStorage.tempWorkDir(context, job.id)
+        val partFile = job.partPath?.let(::File)?.takeIf {
+            it.exists() && runCatching { it.canonicalPath.startsWith(PlayStoreStorage.tempRoot(context).canonicalPath) }.getOrDefault(false)
+        } ?: File(tempDir, "${job.id}.part")
 
-        client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-            if (!response.isSuccessful) error("HTTP " + response.code + ": " + response.message)
-            val contentType = response.header("Content-Type").orEmpty()
-            val body = response.body ?: error("Empty response.")
-            if (isHlsUrlOrType(url, contentType)) {
-                val playlistText = readPlaylistText(body)
-                return downloadHls(url, playlistText, directory, onProgress)
-            }
+        var existingBytes = if (partFile.exists()) partFile.length() else 0L
+        val reqBuilder = Request.Builder().url(job.url)
+        if (existingBytes > 0L) {
+            reqBuilder.header("Range", "bytes=$existingBytes-")
+            val ifRange = job.etag?.takeIf { it.isNotBlank() } ?: job.lastModified?.takeIf { it.isNotBlank() }
+            if (ifRange != null) reqBuilder.header("If-Range", ifRange)
+        }
 
-            val total = body.contentLength()
-            var written = 0L
-            body.byteStream().use { input ->
-                FileOutputStream(destination).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        written += count
-                        if (total > 0) {
-                            onProgress(((written * 100L) / total).toInt().coerceIn(0, 99))
+        var response = executeWithRetry(job.id, reqBuilder.build(), { isCancelled() || isPaused() })
+        if (response.code == 416 && existingBytes > 0L) {
+            // Range no longer valid (file may have changed or completed); restart cleanly.
+            response.close()
+            partFile.delete()
+            existingBytes = 0L
+            response = executeWithRetry(job.id, Request.Builder().url(job.url).build(), { isCancelled() || isPaused() })
+        }
+
+        var completedNormally = false
+        try {
+            response.use { resp ->
+                if (!resp.isSuccessful && resp.code != 206) {
+                    error("HTTP ${resp.code}: ${resp.message}")
+                }
+                val contentType = resp.header("Content-Type").orEmpty()
+                val finalUrl = resp.request.url.toString()
+                if (isHlsUrlOrType(finalUrl, contentType)) {
+                    val body = resp.body ?: error("Empty stream playlist response.")
+                    val playlistText = readPlaylistText(body)
+                    val published = downloadHlsFromText(
+                        job = job,
+                        initialUrl = finalUrl,
+                        initialText = playlistText,
+                        saveMode = saveMode,
+                        isCancelled = isCancelled,
+                        isPaused = isPaused,
+                        onProgress = onProgress,
+                    )
+                    completedNormally = true
+                    return published
+                }
+
+                val append = resp.code == 206 && existingBytes > 0L
+                if (!append && existingBytes > 0L) {
+                    partFile.delete()
+                    existingBytes = 0L
+                }
+                val body = resp.body ?: error("Empty response body.")
+                val bodyLen = body.contentLength()
+                val totalBytes = when {
+                    append -> {
+                        val crTotal = resp.header("Content-Range")?.substringAfter('/', "")?.toLongOrNull()
+                        crTotal ?: if (bodyLen > 0L) existingBytes + bodyLen else -1L
+                    }
+                    else -> bodyLen
+                }
+                if (totalBytes > 0L) {
+                    val needed = (totalBytes - existingBytes).coerceAtLeast(0L)
+                    require(PlayStoreStorage.hasSufficientSpace(context, needed)) {
+                        "Insufficient storage space for this download."
+                    }
+                }
+
+                val etag = resp.header("ETag")
+                val lastMod = resp.header("Last-Modified")
+                val finalUri = runCatching { URI(finalUrl) }.getOrDefault(initialUri)
+                val resolvedName = deriveFileName(
+                    finalUri,
+                    resp.header("Content-Disposition"),
+                    contentType,
+                )
+
+                var written = existingBytes
+                val startTimeMs = System.currentTimeMillis()
+                var lastReportMs = 0L
+                var bytesAtWindowStart = written
+                var windowStartMs = startTimeMs
+
+                body.byteStream().use { input ->
+                    FileOutputStream(partFile, append).use { output ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            if (isCancelled() || isPaused()) throw CancellationException("Stopped.")
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            written += count
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportMs >= 250L) {
+                                val elapsedMs = (now - windowStartMs).coerceAtLeast(1L)
+                                val speed = ((written - bytesAtWindowStart) * 1000L) / elapsedMs
+                                if (elapsedMs >= 2000L) {
+                                    bytesAtWindowStart = written
+                                    windowStartMs = now
+                                }
+                                lastReportMs = now
+                                val pct = if (totalBytes > 0L) {
+                                    ((written * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                                } else {
+                                    -1
+                                }
+                                onProgress(
+                                    TransferProgress(
+                                        percent = pct,
+                                        bytesDownloaded = written,
+                                        totalBytes = totalBytes,
+                                        speedBps = speed.coerceAtLeast(0L),
+                                        etag = etag,
+                                        lastModified = lastMod,
+                                        partPath = partFile.absolutePath,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
-            }
-        }
-        onProgress(100)
-        return destination
-    }
-}
 
-class DirectDownloadService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val app = application as PlayStoreApp
-        val url = intent?.getStringExtra("url")?.trim().orEmpty()
-        val notif = app.notifications.progressNotification("Downloading…", url.ifBlank { "Preparing…" }, 0)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, notif)
-        }
-        if (url.isBlank() || !url.startsWith("https://", ignoreCase = true)) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
-        scope.launch {
-            var lastNotifiedPct = -1
-            app.setDownloadProgress(url, 2, "Downloading…")
-            runCatching {
-                app.engine.download(url) { pct ->
-                    app.setDownloadProgress(url, pct, "$pct%")
-                    if (pct == 100 || pct - lastNotifiedPct >= 5) {
-                        lastNotifiedPct = pct
-                        app.notifications.updateProgress(NOTIF_ID, "Downloading…", "$pct%", pct)
-                    }
+                if (isCancelled() || isPaused()) throw CancellationException("Stopped.")
+                // Never mark an incomplete or truncated transfer as completed.
+                if (totalBytes > 0L && written != totalBytes) {
+                    error("Download incomplete ($written of $totalBytes bytes received).")
                 }
-            }.onSuccess { file ->
-                app.setDownloadProgress(url, 100, "Saved: ${file.name}")
-                app.notifications.notifyDone("Download completed", file.name, false)
-            }.onFailure { err ->
-                app.setDownloadProgress(url, 0, "Failed: ${err.message}")
-                app.notifications.notifyDone("Download failed", err.message ?: "Error", true)
+                require(written > 0L) { "Server returned an empty file." }
+
+                val published = PlayStoreStorage.publishFile(
+                    context = context,
+                    sourceFile = partFile,
+                    mode = saveMode,
+                    subfolder = null,
+                    preferredName = job.title.takeIf { it.isNotBlank() && it.contains('.') && !it.endsWith("item") }
+                        ?: resolvedName,
+                    mimeHint = contentType,
+                )
+                completedNormally = true
+                onProgress(
+                    TransferProgress(
+                        percent = 100,
+                        bytesDownloaded = written,
+                        totalBytes = written,
+                        speedBps = 0L,
+                    ),
+                )
+                return published
             }
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf(startId)
+        } finally {
+            if (completedNormally || isCancelled()) {
+                runCatching { tempDir.deleteRecursively() }
+            }
         }
-        return START_NOT_STICKY
     }
 
-    override fun onTimeout(startId: Int, fgsType: Int) {
-        scope.cancel()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf(startId)
+    fun downloadHls(
+        job: DownloadJob,
+        saveMode: SaveLocationMode,
+        isCancelled: () -> Boolean,
+        isPaused: () -> Boolean,
+        onProgress: (TransferProgress) -> Unit,
+    ): PublishedMedia {
+        val targetUrl = job.selectedVariantUrl?.takeIf { it.isNotBlank() } ?: job.url
+        val text = fetchPlaylistText(targetUrl, job.id) { isCancelled() || isPaused() }
+        return downloadHlsFromText(job, targetUrl, text, saveMode, isCancelled, isPaused, onProgress)
     }
 
-    override fun onDestroy() {
-        scope.cancel()
-        super.onDestroy()
+    private fun resolveMediaPlaylist(
+        jobId: String,
+        initialUrl: String,
+        initialText: String,
+        preferredVariantUrl: String?,
+        isCancelled: () -> Boolean,
+    ): Triple<String, ParsedHlsPlaylist.Media, String?> {
+        var playlistUrl = initialUrl
+        var playlistText = initialText
+        var audioPlaylistUrl: String? = null
+        repeat(5) {
+            if (HlsPlaylistParser.isEncrypted(playlistText)) {
+                error("Encrypted or DRM-protected streams are not supported.")
+            }
+            when (val playlist = HlsPlaylistParser.parse(playlistUrl, playlistText)) {
+                is ParsedHlsPlaylist.Master -> {
+                    val chosen = preferredVariantUrl?.let { pref ->
+                        playlist.variants.firstOrNull { it.url == pref }
+                    } ?: playlist.variants.first()
+                    playlistUrl = chosen.url
+                    audioPlaylistUrl = chosen.audioPlaylistUrl
+                    playlistText = fetchPlaylistText(playlistUrl, jobId, isCancelled)
+                }
+                is ParsedHlsPlaylist.Media -> return Triple(playlistUrl, playlist, audioPlaylistUrl)
+            }
+        }
+        error("The stream playlist has too many nested variants.")
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    private fun downloadHlsFromText(
+        job: DownloadJob,
+        initialUrl: String,
+        initialText: String,
+        saveMode: SaveLocationMode,
+        isCancelled: () -> Boolean,
+        isPaused: () -> Boolean,
+        onProgress: (TransferProgress) -> Unit,
+    ): PublishedMedia {
+        val stopCheck = { isCancelled() || isPaused() }
+        val (_, videoMedia, audioPlaylistUrl) = resolveMediaPlaylist(
+            jobId = job.id,
+            initialUrl = initialUrl,
+            initialText = initialText,
+            preferredVariantUrl = job.selectedVariantUrl,
+            isCancelled = stopCheck,
+        )
 
-    companion object {
-        private const val NOTIF_ID = 5201
-        fun start(context: Context, url: String) {
-            val clean = url.trim()
-            if (!clean.startsWith("https://", ignoreCase = true)) return
-            ContextCompat.startForegroundService(
-                context,
-                Intent(context, DirectDownloadService::class.java).putExtra("url", clean),
+        val tempDir = PlayStoreStorage.tempWorkDir(context, job.id)
+        try {
+            val videoFile = File(tempDir, "video.${videoMedia.outputExtension}")
+            var bytesWritten = 0L
+            val audioMedia = audioPlaylistUrl?.let { aUrl ->
+                val aText = fetchPlaylistText(aUrl, job.id, stopCheck)
+                val (_, media, _) = resolveMediaPlaylist(job.id, aUrl, aText, null, stopCheck)
+                media
+            }
+            val totalSegments = (if (videoMedia.initSegment != null) 1 else 0) +
+                videoMedia.segments.size +
+                (if (audioMedia != null) (if (audioMedia.initSegment != null) 1 else 0) + audioMedia.segments.size else 0)
+            var doneSegments = 0
+
+            val reportSeg: (Long) -> Unit = { delta ->
+                bytesWritten += delta
+                doneSegments++
+                val pct = ((doneSegments * 94) / totalSegments.coerceAtLeast(1)).coerceIn(1, 94)
+                onProgress(
+                    TransferProgress(
+                        percent = pct,
+                        bytesDownloaded = bytesWritten,
+                        totalBytes = -1L,
+                        speedBps = 0L,
+                    ),
+                )
+            }
+
+            downloadHlsSegmentsToFile(job.id, videoMedia, videoFile, stopCheck, reportSeg)
+
+            val outputFile: File
+            val finalExt: String
+            val finalMime: String
+            if (audioMedia != null) {
+                val audioFile = File(tempDir, "audio.${audioMedia.outputExtension}")
+                downloadHlsSegmentsToFile(job.id, audioMedia, audioFile, stopCheck, reportSeg)
+                val muxed = File(tempDir, "muxed.mp4")
+                muxVideoAndAudioToMp4(videoFile, audioFile, muxed)
+                outputFile = muxed
+                finalExt = "mp4"
+                finalMime = "video/mp4"
+            } else {
+                outputFile = videoFile
+                finalExt = videoMedia.outputExtension
+                finalMime = PlayStoreStorage.inferMimeType("stream.$finalExt")
+            }
+
+            if (stopCheck()) throw CancellationException("Stopped.")
+            val originalLeaf = runCatching { URI(job.url).path.orEmpty().substringAfterLast('/') }.getOrDefault("")
+            val stem = originalLeaf.substringBeforeLast('.', originalLeaf)
+                .takeIf { it.isNotBlank() } ?: "stream_${System.currentTimeMillis()}"
+            val fileName = PlayStoreStorage.sanitizeFileName("$stem.$finalExt")
+            val published = PlayStoreStorage.publishFile(
+                context = context,
+                sourceFile = outputFile,
+                mode = saveMode,
+                subfolder = null,
+                preferredName = fileName,
+                mimeHint = finalMime,
             )
+            onProgress(
+                TransferProgress(
+                    percent = 100,
+                    bytesDownloaded = published.sizeBytes,
+                    totalBytes = published.sizeBytes,
+                    speedBps = 0L,
+                ),
+            )
+            return published
+        } finally {
+            runCatching { tempDir.deleteRecursively() }
+        }
+    }
+
+    private fun downloadHlsSegmentsToFile(
+        jobId: String,
+        media: ParsedHlsPlaylist.Media,
+        dest: File,
+        isStopped: () -> Boolean,
+        onSegmentDone: (Long) -> Unit,
+    ) {
+        val segments = buildList {
+            media.initSegment?.let(::add)
+            addAll(media.segments)
+        }
+        FileOutputStream(dest).use { output ->
+            segments.forEachIndexed { idx, seg ->
+                if (isStopped()) throw CancellationException("Stopped.")
+                val reqBuilder = Request.Builder().url(seg.url)
+                seg.byteRange?.let { r ->
+                    reqBuilder.header("Range", "bytes=${r.start}-${r.endInclusive}")
+                }
+                executeWithRetry(jobId, reqBuilder.build(), isStopped).use { response ->
+                    if (!response.isSuccessful && response.code != 206) {
+                        error("Segment ${idx + 1} failed (HTTP ${response.code}).")
+                    }
+                    if (seg.byteRange != null && response.code != 206) {
+                        error("Server ignored byte-range request for segment ${idx + 1}.")
+                    }
+                    val body = response.body ?: error("Empty stream segment ${idx + 1}.")
+                    var segBytes = 0L
+                    body.byteStream().use { input ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            if (isStopped()) throw CancellationException("Stopped.")
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            segBytes += n
+                        }
+                    }
+                    if (seg.byteRange != null && segBytes != seg.byteRange.length) {
+                        error("Incomplete byte-range segment ${idx + 1}.")
+                    }
+                    onSegmentDone(segBytes)
+                }
+            }
+        }
+    }
+
+    private fun muxVideoAndAudioToMp4(videoFile: File, audioFile: File, outFile: File) {
+        val videoEx = MediaExtractor()
+        val audioEx = MediaExtractor()
+        val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var muxerStarted = false
+        try {
+            videoEx.setDataSource(videoFile.absolutePath)
+            audioEx.setDataSource(audioFile.absolutePath)
+
+            val vTrackIdx = (0 until videoEx.trackCount).firstOrNull {
+                videoEx.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            } ?: error("Video track missing from stream.")
+            val aTrackIdx = (0 until audioEx.trackCount).firstOrNull {
+                audioEx.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            } ?: error("Audio track missing from stream.")
+
+            videoEx.selectTrack(vTrackIdx)
+            audioEx.selectTrack(aTrackIdx)
+            val vOutTrack = muxer.addTrack(videoEx.getTrackFormat(vTrackIdx))
+            val aOutTrack = muxer.addTrack(audioEx.getTrackFormat(aTrackIdx))
+            muxer.start()
+            muxerStarted = true
+
+            val buffer = ByteBuffer.allocate(1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+            copyExtractorTrack(videoEx, muxer, vOutTrack, buffer, info)
+            copyExtractorTrack(audioEx, muxer, aOutTrack, buffer, info)
+        } finally {
+            runCatching { videoEx.release() }
+            runCatching { audioEx.release() }
+            if (muxerStarted) runCatching { muxer.stop() }
+            runCatching { muxer.release() }
+        }
+    }
+
+    private fun copyExtractorTrack(
+        extractor: MediaExtractor,
+        muxer: MediaMuxer,
+        trackIndex: Int,
+        buffer: ByteBuffer,
+        info: MediaCodec.BufferInfo,
+    ) {
+        while (true) {
+            buffer.clear()
+            val size = extractor.readSampleData(buffer, 0)
+            if (size < 0) break
+            info.offset = 0
+            info.size = size
+            info.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0L)
+            info.flags = extractor.sampleFlags
+            muxer.writeSampleData(trackIndex, buffer, info)
+            extractor.advance()
         }
     }
 }

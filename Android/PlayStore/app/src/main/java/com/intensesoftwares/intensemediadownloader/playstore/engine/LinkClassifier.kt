@@ -17,13 +17,17 @@ data class LinkAnalysis(
 )
 
 /**
- * Classifies links honestly for the Google Play edition:
- * - Only direct publicly accessible HTTPS files and non-DRM HLS playlists are saved locally.
- * - Platform links requiring desktop workflows are NOT extracted here and may instead be forwarded
- *   by the user to a paired Windows Intense Media Downloader instance over local Wi-Fi.
+ * Classifies links honestly for the Google Play edition using neutral UI labels:
+ * - Only direct publicly accessible HTTPS files and finite non-DRM HLS playlists are downloaded locally.
+ * - Cleartext HTTP links and desktop-only streaming platforms are NOT extracted on this device;
+ *   they are reported as unsupported for direct download (and may optionally be sent by the user
+ *   to a paired desktop installation over local Wi-Fi via `IMD-DC-v1`).
  */
 object LinkClassifier {
-    private val WINDOWS_ROUTABLE_HOSTS = listOf(
+    private val URL_REGEX = Regex("""https?://[^\s<>"'`]+""", RegexOption.IGNORE_CASE)
+
+    // Internal host list kept strictly for honest routing & policy compliance (not shown as a provider catalog in the UI).
+    private val DESKTOP_ONLY_HOSTS = listOf(
         "youtube.com",
         "youtu.be",
         "music.youtube.com",
@@ -34,51 +38,86 @@ object LinkClassifier {
         "threads.com",
         "facebook.com",
         "fb.watch",
+        "fb.com",
     )
+
+    fun extractUrls(text: String): List<String> =
+        URL_REGEX.findAll(text)
+            .map { it.value.trimEnd('.', ',', ';', ':', '!', ')', ']', '}', '>', '\'', '"') }
+            .filter { it.length <= 2048 && it.none { ch -> ch.isISOControl() } }
+            .distinct()
+            .toList()
 
     fun analyze(rawInput: String): LinkAnalysis {
         val url = rawInput.trim()
         if (url.isEmpty() || url.length > 2048 || url.any { it.isISOControl() }) {
-            return LinkAnalysis(url, LocalSupportStatus.UNSUPPORTED, "Invalid link", "Enter a valid HTTPS URL.")
+            return LinkAnalysis(
+                url,
+                LocalSupportStatus.UNSUPPORTED,
+                "Unsupported link",
+                "Enter a valid link.",
+            )
         }
         val uri = runCatching { URI(url) }.getOrNull()
-            ?: return LinkAnalysis(url, LocalSupportStatus.UNSUPPORTED, "Invalid link", "Enter a valid HTTPS URL.")
+            ?: return LinkAnalysis(
+                url,
+                LocalSupportStatus.UNSUPPORTED,
+                "Unsupported link",
+                "Enter a valid HTTPS link.",
+            )
+        if (!uri.userInfo.isNullOrEmpty()) {
+            return LinkAnalysis(
+                url,
+                LocalSupportStatus.UNSUPPORTED,
+                "Unsupported link",
+                "Links containing embedded credentials are not supported.",
+            )
+        }
         val scheme = uri.scheme?.lowercase()
         if (scheme != "https") {
             return LinkAnalysis(
                 url,
                 if (scheme == "http") LocalSupportStatus.SEND_TO_WINDOWS_ONLY else LocalSupportStatus.UNSUPPORTED,
-                if (scheme == "http") "HTTP link" else "Unsupported scheme",
-                if (scheme == "http") "Play Store build uses HTTPS for local downloads. You can send this link to a paired Windows device." else "Only HTTPS links are supported.",
+                "Unsupported link",
+                if (scheme == "http") {
+                    "Only encrypted HTTPS links can be downloaded directly on this device."
+                } else {
+                    "Only HTTPS links are supported."
+                },
             )
         }
-        val host = uri.host?.lowercase()?.removePrefix("www.") ?: ""
+        val host = uri.host?.lowercase()?.removePrefix("www.")?.removePrefix("m.") ?: ""
         if (host.isEmpty()) {
-            return LinkAnalysis(url, LocalSupportStatus.UNSUPPORTED, "Invalid link", "Enter a valid HTTPS URL.")
+            return LinkAnalysis(
+                url,
+                LocalSupportStatus.UNSUPPORTED,
+                "Unsupported link",
+                "Enter a valid HTTPS link.",
+            )
         }
         val path = uri.path?.lowercase().orEmpty()
 
-        if (WINDOWS_ROUTABLE_HOSTS.any { host == it || host.endsWith(".$it") }) {
+        if (DESKTOP_ONLY_HOSTS.any { host == it || host.endsWith(".$it") }) {
             return LinkAnalysis(
                 url,
                 LocalSupportStatus.SEND_TO_WINDOWS_ONLY,
-                "Windows pairing recommended",
-                "This service is not downloaded directly by the Play Store edition. If you have a paired Windows PC running Intense Media Downloader on the same Wi-Fi, you can send the link there.",
+                "Unsupported link",
+                "This link cannot be downloaded directly on this device.",
             )
         }
         if (path.endsWith(".m3u8") || url.contains(".m3u8?", ignoreCase = true)) {
             return LinkAnalysis(
                 url,
                 LocalSupportStatus.OPEN_HLS_STREAM,
-                "Open HLS playlist",
-                "Finite non-DRM HLS streams with HTTPS media segments can be saved locally. Live, encrypted, byte-range, and separate-audio playlists are not supported.",
+                "Media stream",
+                "Compatible stream ready to inspect and download.",
             )
         }
         return LinkAnalysis(
             url,
             LocalSupportStatus.DIRECT_FILE,
-            "Direct HTTPS resource",
-            "Ready to inspect metadata and download if publicly accessible.",
+            "Direct link",
+            "Ready to download if publicly accessible.",
         )
     }
 }

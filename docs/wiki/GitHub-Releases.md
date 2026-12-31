@@ -12,8 +12,8 @@ Automated releases are built and published from `.github/workflows/release.yml` 
 - `SHA256SUMS.txt`
 
 ### Android Uncensored (`Intense Media Downloader +`)
-- `Intense-Media-Downloader-Plus-Android-Uncensored.apk` (stable alias)
-- `Intense-Media-Downloader-Plus-<version>-Android-Uncensored*.apk` (universal + `arm64-v8a` split; labeled `-dev` if debug-signed when release keystore secrets are not configured)
+- `Intense-Media-Downloader-Plus-Android-Uncensored.apk` (stable alias, universal APK)
+- `Intense-Media-Downloader-Plus-<version>-Android-Uncensored*.apk` (universal + `arm64-v8a` split; labeled `-dev` if debug-signed when release keystore secrets are not configured; verified with `zipalign -c 4` and `apksigner verify`)
 - `Intense-Media-Downloader-Plus-<version>-Android-Uncensored.aab` (only when production release signing secrets are configured)
 - `SHA256SUMS-Android-Uncensored-Plus.txt`
 

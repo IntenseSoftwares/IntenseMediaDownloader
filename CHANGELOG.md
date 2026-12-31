@@ -4,6 +4,31 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+### Added
+- **Clean edition brand marks & Android Uncensored `+` adaptive icon:**
+  - Removed the green dot completely from `Android/PlayStore/` (`ic_launcher_foreground.xml` and all density square/round mipmaps) and fixed round-icon border clipping.
+  - Added integrated **`IMD+`** vector master (`docs/assets/imd-plus-icon.svg`), Android adaptive icon (`ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`, `colors.xml`, `mipmap-anydpi-v26/`), and all density mipmaps for `Android/Uncensored/` (**Intense Media Downloader +**).
+  - Verified Windows, Play Store, and website base icons remain dot-free and `+`-free.
+- **Android Play Store legitimate feature-parity restoration & universal one-input UX (`Android/PlayStore/`):**
+  - Minimal 5-tab layout (**Home**, **Queue**, **Tools**, **Connect**, **Settings**) with neutral one-input link workflow (`Paste or enter a link` + `Download`).
+  - Local SQLite database (`imd_playstore.db`), persistent queue/history recovery, HTTP `Range` + `If-Range` pause/resume, retry/cancel, configurable concurrency (1–3), and duplicate skipping.
+  - Finite non-DRM HTTPS HLS downloading including `#EXT-X-MAP`, `#EXT-X-BYTERANGE`, variant selection, and separate non-DRM audio muxing via built-in Android `MediaExtractor`/`MediaMuxer`.
+  - Bulk link file import (`.txt`, `.csv`, `.md`, `.html`, `.json`, `.zip`) via SAF with strict entry/size guards.
+  - On-device zero-binary **Tools**: image conversion (`PNG`, `JPG`, `WebP`), Android codec media conversion/remux (`M4A`, `WAV`, `MP4`), and pure-Java archive extraction/creation (`ZIP`, `TAR.GZ` via `commons-compress`).
+  - Public `Download/IntenseMediaDownloader/` saving via `MediaStore.Downloads` (API 29+) with optional app storage mode, versioned notification channels/custom sounds, and in-process `IMD-DC-v1` Device Connect (no idle background foreground service).
+  - Remains strictly compliant: zero `yt-dlp`, zero `youtubedl-android`, zero bundled FFmpeg binaries, zero YouTube/Spotify/Meta extractors, zero cookie extraction, and zero DRM bypasses.
+
+### Changed
+- **Documentation, README, Wiki, and website refresh:**
+  - Centered and streamlined `README.md` with balanced SVG download buttons, clean hero monogram, and side-by-side edition marks.
+  - Removed stale references to deleted `Android/PlayStore/keystore.properties.example` in `README.md`, `BUILDING.md`, and `docs/wiki/Android-Play-Store.md`.
+  - Synced `docs/wiki/Android-Play-Store.md`, `docs/wiki/Android-Uncensored.md`, `docs/wiki/Privacy-and-Security.md`, and `TROUBLESHOOTING.md` with actual v5.1.0+ code.
+
+### Fixed
+- **Android Uncensored APK packaging & CI verification (`Android/Uncensored/app/build.gradle.kts`, `.github/workflows/release.yml`):**
+  - Removed conflicting `ndk.abiFilters` alongside `splits.abi`, excluded unused 32-bit `lib/x86/**` via `packaging.jniLibs.excludes`, enabled V1/V2/V3 signing config flags, increased Gradle JVM heap to `4096m`, and added `zipalign -c 4` + `apksigner verify` gates refusing to substitute split APKs for the universal APK.
+- Removed visible legacy `IntenseLinkDownloader` label from Play Store `SaveLocationMode.APP_STORAGE` description (while keeping internal directory compatibility).
+
 ## [5.1.0] — Liquid Glass Theme, Distinct Android IDs, Play Store Upgrade & Legal Pages
 
 ### Added

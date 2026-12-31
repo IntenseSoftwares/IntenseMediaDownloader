@@ -334,18 +334,23 @@ jobs:
 
           UNIV=$(find "$APK_DIR" -maxdepth 1 -name "*universal*.apk" | head -n 1)
           if [ -z "$UNIV" ]; then
-            UNIV=$(find "$APK_DIR" -maxdepth 1 -name "*.apk" | head -n 1)
-          fi
-          if [ -z "$UNIV" ]; then
-            echo "::error::No Android Uncensored APK found in $APK_DIR"
+            echo "::error::Universal APK missing in $APK_DIR; refusing to substitute an architecture-specific split APK."
+            ls -la "$APK_DIR" || true
             exit 1
           fi
+
+          # Verify APK archive alignment and signature before publishing.
+          BT_DIR=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          "$BT_DIR/zipalign" -c 4 "$UNIV"
+          "$BT_DIR/apksigner" verify --verbose "$UNIV"
 
           cp "$UNIV" "$OUT/Intense-Media-Downloader-Plus-${REL_VERSION}-Android-Uncensored${SUFFIX}.apk"
           cp "$UNIV" "$OUT/Intense-Media-Downloader-Plus-Android-Uncensored.apk"
 
           ARM64=$(find "$APK_DIR" -maxdepth 1 -name "*arm64-v8a*.apk" | head -n 1)
           if [ -n "$ARM64" ]; then
+            "$BT_DIR/zipalign" -c 4 "$ARM64"
+            "$BT_DIR/apksigner" verify --verbose "$ARM64"
             cp "$ARM64" "$OUT/Intense-Media-Downloader-Plus-${REL_VERSION}-Android-Uncensored-arm64-v8a${SUFFIX}.apk"
           fi
 

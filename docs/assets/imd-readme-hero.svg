@@ -75,12 +75,17 @@
     <path d="M-40,420 C240,330 460,500 760,390 C940,325 1090,360 1240,295 L1240,560 L-40,560 Z" fill="#5d78ff" fill-opacity="0.06"/>
     <path d="M-40,470 C280,410 520,520 820,440 C990,395 1110,425 1240,375 L1240,560 L-40,560 Z" fill="#38bdf8" fill-opacity="0.05"/>
 
-    <!-- Top Brand Header Badge -->
-    <g transform="translate(56, 36)">
-      <rect x="0" y="0" width="38" height="38" rx="11" fill="url(#accent-btn)"/>
-      <path d="M19 10 v13 m-5.5 -5.5 L19 23 l5.5 -5.5 M12 27.5 h14" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-      <text x="52" y="19" fill="#f3f6fd" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="16" font-weight="700" letter-spacing="-0.2">INTENSE SOFTWARES</text>
-      <text x="52" y="34" fill="#9fb2d4" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="500">Intense Media Downloader · v5.1.0</text>
+    <!-- Top Brand Header Badge (clean base IMD monogram) -->
+    <g transform="translate(56, 34)">
+      <g transform="scale(0.041)">
+        <rect x="32" y="32" width="960" height="960" rx="208" ry="208" fill="#111827" />
+        <rect x="44" y="44" width="936" height="936" rx="196" ry="196" fill="none" stroke="#364E80" stroke-width="28" />
+        <polygon points="142,344 226,344 226,502 322,608 418,502 418,344 502,344 502,542 322,746 142,542" fill="#F5F7FC" />
+        <polygon points="282,258 362,258 362,514 322,558 282,514" fill="#4F76FF" />
+        <path d="M 558 258 L 650 258 A 249 249 0 0 1 650 756 L 558 756 Z M 644 346 L 644 668 L 650 668 A 161 161 0 0 0 650 346 Z" fill="#F5F7FC" fill-rule="evenodd" />
+      </g>
+      <text x="54" y="19" fill="#f3f6fd" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="16" font-weight="700" letter-spacing="-0.2">INTENSE SOFTWARES</text>
+      <text x="54" y="34" fill="#9fb2d4" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="500">Intense Media Downloader · v5.1.0</text>
     </g>
 
     <!-- Status Pills (Top Right) -->

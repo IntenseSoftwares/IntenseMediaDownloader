@@ -4,11 +4,12 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Clean base Intense Media Downloader mark (no green dot, no plus badge) -->
     <group
-        android:scaleX="0.062"
-        android:scaleY="0.062"
-        android:translateX="22.3"
-        android:translateY="22.3">
+        android:scaleX="0.064"
+        android:scaleY="0.064"
+        android:translateX="20.69"
+        android:translateY="21.55">
         <!-- M silhouette with trimmed lower shoulders creating a sharp arrowhead -->
         <path
             android:fillColor="#F5F7FC"
@@ -22,12 +23,5 @@
             android:fillColor="#F5F7FC"
             android:fillType="evenOdd"
             android:pathData="M558,258 L650,258 A249,249 0 0,1 650,756 L558,756 Z M644,346 L644,668 L650,668 A161,161 0 0,0 650,346 Z" />
-        <!-- Play Store edition emerald badge dot -->
-        <path
-            android:fillColor="#F5F7FC"
-            android:pathData="M825,650 A110,110 0 1,0 825,870 A110,110 0 1,0 825,650 Z" />
-        <path
-            android:fillColor="#157347"
-            android:pathData="M825,678 A82,82 0 1,0 825,842 A82,82 0 1,0 825,678 Z" />
     </group>
 </vector>

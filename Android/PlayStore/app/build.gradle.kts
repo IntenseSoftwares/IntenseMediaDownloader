@@ -129,5 +129,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.1")
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
 
+    // Pure-Java local archive support (ZIP / TAR.GZ / TGZ) — zero native binaries
+    implementation("org.apache.commons:commons-compress:1.27.1")
+
     testImplementation("junit:junit:4.13.2")
 }

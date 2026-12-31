@@ -1,9 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <external-files-path
-        name="external_downloads"
+        name="external_downloads_legacy"
         path="Download/IntenseLinkDownloader/" />
+    <external-files-path
+        name="external_downloads_imd"
+        path="Download/IntenseMediaDownloader/" />
     <files-path
-        name="internal_downloads"
+        name="internal_downloads_legacy"
         path="IntenseLinkDownloader/" />
+    <files-path
+        name="internal_downloads_imd"
+        path="IntenseMediaDownloader/" />
+    <cache-path
+        name="temp_work"
+        path="imd_ps_work/" />
 </paths>

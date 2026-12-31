@@ -57,6 +57,12 @@ Intense Media Downloader uses native Windows clipboard commands rather than WebV
 
 - If a source stream is lossy (for example 128 kbps AAC or Opus) and you export as 320 kbps MP3 or FLAC/WAV, FFprobe reports this honestly. Re-encoding cannot restore audio fidelity absent from the source stream.
 
+## Android Uncensored APK Installation Issues
+
+- **App not installed / signature conflict (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`):** When GitHub Actions builds `Android/Uncensored/` without persistent `ANDROID_KEYSTORE_*` signing secrets, each CI run signs with an ephemeral debug keystore. Upgrading directly over an earlier build with a different key fails on Android. Uninstall the previous **Intense Media Downloader +** APK first, then install the new APK (or configure persistent release signing secrets in CI).
+- **ABI / split mismatch (`INSTALL_FAILED_NO_MATCHING_ABIS`):** Always prefer the universal APK (`Intense-Media-Downloader-Plus-Android-Uncensored.apk`, covering `arm64-v8a`, `armeabi-v7a`, and `x86_64`) or match your device architecture (almost all modern phones are `arm64-v8a`).
+- **Side-by-side install with Play Store edition:** v5.1.0+ gives Uncensored the `.uncensored` package ID, so both Android editions install independently without conflict.
+
 ## Logs & Diagnostics
 
 - Open **Settings → Advanced & Logs** to filter live logs by keyword.
