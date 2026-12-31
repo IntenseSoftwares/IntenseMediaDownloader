@@ -12,6 +12,7 @@ import com.intensesoftwares.intensemediadownloader.playstore.PlayStoreApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -33,37 +34,102 @@ class DirectDownloadEngine(private val context: Context) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .addNetworkInterceptor { chain ->
+            val req = chain.request()
+            require(req.url.scheme.equals("https", ignoreCase = true)) {
+                "Only HTTPS URLs are allowed for local downloads."
+            }
+            rejectPrivateHost(req.url.host)
+            chain.proceed(req)
+        }
         .build()
 
-    private fun rejectPrivateHost(url: String) {
-        val host = URI(url).host ?: error("Missing host.")
-        val addr = InetAddress.getByName(host)
-        if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress) {
-            error("Private/local network URLs cannot be downloaded directly.")
+    private fun rejectPrivateHost(host: String) {
+        require(host.isNotBlank()) { "Missing host." }
+        val addresses = InetAddress.getAllByName(host)
+        for (addr in addresses) {
+            if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress || addr.isMulticastAddress) {
+                error("Private or local network URLs cannot be downloaded directly.")
+            }
+        }
+    }
+
+    private fun validateHttpsUrl(url: String): URI {
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: error("Invalid URL.")
+        require(uri.scheme?.equals("https", ignoreCase = true) == true) {
+            "Only HTTPS URLs are allowed for local downloads."
+        }
+        rejectPrivateHost(uri.host.orEmpty())
+        return uri
+    }
+
+    private fun isHlsUrlOrType(url: String, contentType: String): Boolean {
+        val lowerUrl = url.lowercase()
+        val lowerType = contentType.lowercase()
+        return lowerUrl.substringBefore('?').endsWith(".m3u8") ||
+            lowerUrl.contains(".m3u8?") ||
+            lowerType.contains("mpegurl")
+    }
+
+    private fun isEncryptedHlsPlaylist(text: String): Boolean =
+        text.lineSequence().any { line ->
+            val trimmed = line.trim()
+            trimmed.startsWith("#EXT-X-KEY:", ignoreCase = true) && !trimmed.contains("METHOD=NONE", ignoreCase = true) ||
+                trimmed.startsWith("#EXT-X-SESSION-KEY:", ignoreCase = true) && !trimmed.contains("METHOD=NONE", ignoreCase = true)
+        }
+
+    private fun safeFileName(uri: URI): String {
+        val raw = uri.path.orEmpty().substringAfterLast('/')
+        val cleaned = raw.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().take(100)
+        return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") {
+            "file_${System.currentTimeMillis()}"
+        } else {
+            cleaned
         }
     }
 
     fun inspect(url: String): Result<DirectPreview> = runCatching {
-        rejectPrivateHost(url)
-        val req = Request.Builder().url(url).head().build()
-        client.newCall(req).execute().use { resp ->
-            val type = resp.header("Content-Type").orEmpty()
-            val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-            val name = URI(url).path.substringAfterLast('/').ifBlank { "download_${System.currentTimeMillis()}" }
-            DirectPreview(url, name, type, len)
+        val uri = validateHttpsUrl(url)
+        val headReq = Request.Builder().url(url).head().build()
+        val (type, len, code) = client.newCall(headReq).execute().use { resp ->
+            Triple(
+                resp.header("Content-Type").orEmpty(),
+                resp.header("Content-Length")?.toLongOrNull() ?: -1L,
+                resp.code,
+            )
         }
+        val finalType = if (code == 405 && type.isBlank()) "" else type
+        val isDrmHls = if (isHlsUrlOrType(url, finalType)) {
+            client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}: ${resp.message}")
+                val body = resp.body ?: error("Empty playlist response.")
+                val text = body.string().take(1_048_576)
+                isEncryptedHlsPlaylist(text)
+            }
+        } else {
+            false
+        }
+        DirectPreview(url, safeFileName(uri), finalType, len, isDrmHls)
     }
 
     fun download(url: String, onProgress: (Int) -> Unit): File {
-        rejectPrivateHost(url)
+        val uri = validateHttpsUrl(url)
         val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "IntenseLinkDownloader")
             .apply { mkdirs() }
-        val safeName = URI(url).path.substringAfterLast('/').replace(Regex("""[\\/:*?"<>|]"""), "_").take(100)
-            .ifBlank { "file_${System.currentTimeMillis()}" }
-        val dest = File(dir, safeName)
+        val dest = File(dir, safeFileName(uri))
         client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
             if (!resp.isSuccessful) error("HTTP ${resp.code}: ${resp.message}")
+            val contentType = resp.header("Content-Type").orEmpty()
             val body = resp.body ?: error("Empty response.")
+            if (isHlsUrlOrType(url, contentType)) {
+                val text = body.string()
+                if (isEncryptedHlsPlaylist(text)) {
+                    error("Encrypted or DRM-protected HLS streams are not supported.")
+                }
+                dest.writeText(text, Charsets.UTF_8)
+                onProgress(100)
+                return dest
+            }
             val total = body.contentLength()
             var written = 0L
             body.byteStream().use { ins ->
@@ -89,18 +155,28 @@ class DirectDownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as PlayStoreApp
-        val url = intent?.getStringExtra("url") ?: return START_NOT_STICKY
-        val notif = app.notifications.progressNotification("Downloading…", url, 0)
+        val url = intent?.getStringExtra("url")?.trim().orEmpty()
+        val notif = app.notifications.progressNotification("Downloading…", url.ifBlank { "Preparing…" }, 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIF_ID, notif)
         }
+        if (url.isBlank() || !url.startsWith("https://", ignoreCase = true)) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         scope.launch {
+            var lastNotifiedPct = -1
             app.setDownloadProgress(url, 2, "Downloading…")
             runCatching {
                 app.engine.download(url) { pct ->
                     app.setDownloadProgress(url, pct, "$pct%")
+                    if (pct == 100 || pct - lastNotifiedPct >= 5) {
+                        lastNotifiedPct = pct
+                        app.notifications.updateProgress(NOTIF_ID, "Downloading…", "$pct%", pct)
+                    }
                 }
             }.onSuccess { file ->
                 app.setDownloadProgress(url, 100, "Saved: ${file.name}")
@@ -110,9 +186,20 @@ class DirectDownloadService : Service() {
                 app.notifications.notifyDone("Download failed", err.message ?: "Error", true)
             }
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopSelf(startId)
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        scope.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -120,9 +207,11 @@ class DirectDownloadService : Service() {
     companion object {
         private const val NOTIF_ID = 5201
         fun start(context: Context, url: String) {
+            val clean = url.trim()
+            if (!clean.startsWith("https://", ignoreCase = true)) return
             ContextCompat.startForegroundService(
                 context,
-                Intent(context, DirectDownloadService::class.java).putExtra("url", url),
+                Intent(context, DirectDownloadService::class.java).putExtra("url", clean),
             )
         }
     }

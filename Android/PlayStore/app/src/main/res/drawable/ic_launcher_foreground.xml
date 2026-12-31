@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.062"
+        android:scaleY="0.062"
+        android:translateX="22.3"
+        android:translateY="22.3">
+        <!-- M silhouette with trimmed lower shoulders creating a sharp arrowhead -->
+        <path
+            android:fillColor="#F5F7FC"
+            android:pathData="M142,344 L226,344 L226,502 L322,608 L418,502 L418,344 L502,344 L502,542 L322,746 L142,542 Z" />
+        <!-- I vertical download shaft descending into the M valley -->
+        <path
+            android:fillColor="#4F76FF"
+            android:pathData="M282,258 L362,258 L362,514 L322,558 L282,514 Z" />
+        <!-- D balanced beside the I+M monogram -->
+        <path
+            android:fillColor="#F5F7FC"
+            android:fillType="evenOdd"
+            android:pathData="M558,258 L650,258 A249,249 0 0,1 650,756 L558,756 Z M644,346 L644,668 L650,668 A161,161 0 0,0 650,346 Z" />
+        <!-- Play Store edition emerald badge dot -->
+        <path
+            android:fillColor="#F5F7FC"
+            android:pathData="M825,650 A110,110 0 1,0 825,870 A110,110 0 1,0 825,650 Z" />
+        <path
+            android:fillColor="#157347"
+            android:pathData="M825,678 A82,82 0 1,0 825,842 A82,82 0 1,0 825,678 Z" />
+    </group>
+</vector>

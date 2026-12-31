@@ -72,8 +72,13 @@ class PlayStoreNotifier(
             .setContentText(body)
             .setProgress(100, pct.coerceIn(0, 100), pct == 0)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(pi)
             .build()
+    }
+
+    fun updateProgress(notifId: Int, title: String, body: String, pct: Int) {
+        mgr.notify(notifId, progressNotification(title, body, pct))
     }
 
     fun notifyDone(title: String, body: String, failed: Boolean) {

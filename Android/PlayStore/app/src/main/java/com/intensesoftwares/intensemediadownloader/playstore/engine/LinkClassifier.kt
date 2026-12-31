@@ -18,7 +18,7 @@ data class LinkAnalysis(
 
 /**
  * Classifies links honestly for the Google Play edition:
- * - Only direct publicly accessible HTTPS/HTTP files and non-DRM HLS playlists are downloaded locally.
+ * - Only direct publicly accessible HTTPS files and non-DRM HLS playlists are saved locally.
  * - Platform links requiring desktop workflows are NOT extracted here and may instead be forwarded
  *   by the user to a paired Windows Intense Media Downloader instance over local Wi-Fi.
  */
@@ -38,6 +38,9 @@ object LinkClassifier {
 
     fun analyze(rawInput: String): LinkAnalysis {
         val url = rawInput.trim()
+        if (url.isEmpty() || url.length > 2048 || url.any { it.isISOControl() }) {
+            return LinkAnalysis(url, LocalSupportStatus.UNSUPPORTED, "Invalid link", "Enter a valid HTTPS URL.")
+        }
         val uri = runCatching { URI(url) }.getOrNull()
             ?: return LinkAnalysis(url, LocalSupportStatus.UNSUPPORTED, "Invalid link", "Enter a valid HTTPS URL.")
         val scheme = uri.scheme?.lowercase()
@@ -50,6 +53,9 @@ object LinkClassifier {
             )
         }
         val host = uri.host?.lowercase()?.removePrefix("www.") ?: ""
+        if (host.isEmpty()) {
+            return LinkAnalysis(url, LocalSupportStatus.UNSUPPORTED, "Invalid link", "Enter a valid HTTPS URL.")
+        }
         val path = uri.path?.lowercase().orEmpty()
 
         if (WINDOWS_ROUTABLE_HOSTS.any { host == it || host.endsWith(".$it") }) {
@@ -64,8 +70,8 @@ object LinkClassifier {
             return LinkAnalysis(
                 url,
                 LocalSupportStatus.OPEN_HLS_STREAM,
-                "Open HLS stream",
-                "Non-DRM .m3u8 playlists can be inspected and saved locally.",
+                "Open HLS playlist",
+                "Non-DRM .m3u8 playlists can be inspected and saved locally; encrypted streams are refused.",
             )
         }
         return LinkAnalysis(

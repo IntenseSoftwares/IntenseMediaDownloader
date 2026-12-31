@@ -7,8 +7,10 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -40,6 +42,7 @@ class MainActivity : ComponentActivity() {
     private val sharedUrl = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         readShare(intent)
         val app = application as PlayStoreApp
@@ -49,6 +52,17 @@ class MainActivity : ComponentActivity() {
                 "dark" -> true
                 "light" -> false
                 else -> isSystemInDarkTheme()
+            }
+            SideEffect {
+                val barStyle = if (dark) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT,
+                    )
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
             val colors = if (dark) {
                 darkColorScheme(
@@ -130,6 +144,7 @@ private fun PlayStoreMainScreen(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -138,7 +153,7 @@ private fun PlayStoreMainScreen(
                 0 -> {
                     Text("Intense Link Downloader", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Save publicly accessible HTTPS files and non-DRM streams you have permission to download, or send links over local Wi-Fi to your paired Windows PC.",
+                        "Save publicly accessible HTTPS files and non-DRM playlists you have permission to download, or send links over local Wi-Fi to your paired Windows PC.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -164,7 +179,7 @@ private fun PlayStoreMainScreen(
                                 analysis = res
                                 preview = null
                                 message = null
-                                if (res.status == LocalSupportStatus.DIRECT_FILE) {
+                                if (res.status == LocalSupportStatus.DIRECT_FILE || res.status == LocalSupportStatus.OPEN_HLS_STREAM) {
                                     scope.launch {
                                         val prev = withContext(Dispatchers.IO) { app.engine.inspect(res.url) }
                                         prev.onSuccess { preview = it }.onFailure { message = it.message }
@@ -182,8 +197,15 @@ private fun PlayStoreMainScreen(
                                 Text(a.explanation, style = MaterialTheme.typography.bodySmall)
                                 preview?.let { p ->
                                     Text("File: ${p.fileName} (${p.contentType.ifBlank { "unknown type" }})", style = MaterialTheme.typography.labelSmall)
+                                    if (p.isDrmHls) {
+                                        Text(
+                                            "Encrypted or DRM-protected HLS streams cannot be downloaded by this app.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
                                 }
-                                if (a.status == LocalSupportStatus.DIRECT_FILE || a.status == LocalSupportStatus.OPEN_HLS_STREAM) {
+                                if ((a.status == LocalSupportStatus.DIRECT_FILE || a.status == LocalSupportStatus.OPEN_HLS_STREAM) && preview?.isDrmHls != true) {
                                     Button(onClick = { DirectDownloadService.start(context, a.url) }, modifier = Modifier.fillMaxWidth()) {
                                         Text("Download Locally")
                                     }
@@ -292,9 +314,9 @@ private fun PlayStoreMainScreen(
                             Text("Privacy & Play Store Disclosure", style = MaterialTheme.typography.titleSmall)
                             Text("• Version: ${BuildConfig.VERSION_NAME} (Play Store Edition)", style = MaterialTheme.typography.bodySmall)
                             Text("• Application ID: ${BuildConfig.APPLICATION_ID}", style = MaterialTheme.typography.bodySmall)
-                            Text("• What it downloads locally: Direct publicly accessible HTTPS files and non-DRM HLS playlists you have permission to save.", style = MaterialTheme.typography.bodySmall)
+                            Text("• What it saves locally: Direct publicly accessible HTTPS files and non-DRM HLS playlists you have permission to save.", style = MaterialTheme.typography.bodySmall)
                             Text("• Data safety: No ads, no analytics, no accounts, no cloud servers. Optional Device Connect sends links directly to your paired Windows PC over local Wi-Fi.", style = MaterialTheme.typography.bodySmall)
-                            Text("• Permissions: Internet, Wi-Fi state (for optional LAN pairing), Foreground Service (active downloads), Notifications (optional).", style = MaterialTheme.typography.bodySmall)
+                            Text("• Permissions: Internet, Network State, Foreground Service (active downloads), Notifications (optional).", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
