@@ -6,7 +6,7 @@ Welcome to the documentation wiki for **Intense Media Downloader v5.1.0** — a 
 
 - **[[Windows Application]]** — Windows 10 & 11 (x64), NSIS installer (`.exe`) and Portable `.zip` with signed auto-updates.
 - **[[Android Uncensored]]** — **Intense Media Downloader +** (`com.intensesoftwares.intensemediadownloader.uncensored`), saving to public `Download/IMD/` and automatically built by GitHub Actions.
-- **[[Android Play Store]]** — **Intense Link Downloader** (`com.intensesoftwares.intensemediadownloader`), separate source-only Android Studio project — not yet published on Google Play, never built by CI.
+- **[[Android Play Store]]** — **Intense Media Downloader** *(Google Play edition)* (`com.intensesoftwares.intensemediadownloader`), separate source-only Android Studio project — not yet published on Google Play, never built by CI.
 - **[[GitHub Releases]]** — Automated Windows and Android Uncensored release artifacts and checksums.
 
 ## Device Connect (Local Wi-Fi Pairing)

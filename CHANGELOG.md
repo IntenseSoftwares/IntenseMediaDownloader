@@ -11,7 +11,7 @@ All notable changes to **Intense Media Downloader** are documented here.
   - Preserves **System**, **Light**, and **Dark** theme modes and adds **Liquid Glass** as a persisted selectable option in Settings.
   - **Windows (`src/app.css`, `src/App.svelte`, `src/views/SettingsView.svelte`, `src-tauri/src/settings.rs`):** Layered translucent surfaces with subtle radial backdrop gradients across all 3 accents (**Intense Indigo**, **Neutral Slate**, **Emerald**), specular inner highlights, low-contrast hairline borders, restrained `backdrop-filter` blur strictly on structural chrome/panels/modals/toasts, and automatic `@supports` + `prefers-reduced-transparency` high-contrast fallbacks.
   - **Android Uncensored + & Play Store (`Theme.kt`, `PlayStoreTheme.kt`):** Seamless layered radial `Canvas` backdrop with translucent specular-bordered surfaces, frosted bottom navigation bar and dialogs, higher translucency on Android 12+ (`API 31+`), and an automatic higher-opacity fallback on Android 8–11. Fixed state reset when switching between Liquid Glass and Light/Dark/System by keeping a single stable backdrop container.
-- **Android Play Store (`Intense Link Downloader`) UI & feature upgrades:**
+- **Android Play Store (`Intense Media Downloader`) UI & feature upgrades:**
   - Polished 4-tab Jetpack Compose layout (**Link**, **Downloads**, **Connect**, **Settings**) while preserving all Android Studio AI local improvements (API 36 target, finite non-DRM HLS downloading & parser tests, `build-release.ps1`, `PLAY_STORE_RELEASE_CHECKLIST.md`).
   - Added **Downloads** tab listing real saved files from app-specific storage with **Details** dialog, zero-permission `FileProvider` **Open** / **Share**, and **Delete** with confirmation.
   - Added **Appearance** theme picker (System, Light, Dark, **Liquid Glass**), notification toggles/sound/volume controls, and clickable **Privacy Policy** & **Terms and Conditions** links in Settings opening the public pages in the user's browser.
@@ -27,7 +27,7 @@ All notable changes to **Intense Media Downloader** are documented here.
 - **Version bumped to `5.1.0` across all editions** (`versionCode 50100` for both Android editions; `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, `constants.rs`, Svelte fallbacks, `SpotifyResolver.kt`, and both Gradle builds).
 - **Distinct Android application IDs:**
   - Android Uncensored (`+`): `com.intensesoftwares.intensemediadownloader.uncensored` (keeps `+` branding and existing Kotlin namespace).
-  - Android Play Store (`Intense Link Downloader`): `com.intensesoftwares.intensemediadownloader` (keeps standard non-`+` branding, `compileSdk/targetSdk 36`, manual signing, and CI exclusion).
+  - Android Play Store (`Intense Media Downloader`): `com.intensesoftwares.intensemediadownloader` (keeps standard non-`+` branding, `compileSdk/targetSdk 36`, manual signing, and CI exclusion).
 - **Updated documentation, website, and Play Store release checklist** for v5.1.0, Liquid Glass, legal links, and edition separation.
 
 ### Fixed

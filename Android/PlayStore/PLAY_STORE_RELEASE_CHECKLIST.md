@@ -4,7 +4,7 @@
 
 - Package ID: `com.intensesoftwares.intensemediadownloader`
 - Kotlin and resource namespace: `com.intensesoftwares.intensemediadownloader.playstore`
-- Display label: `Intense Link Downloader`
+- Display label: `Intense Media Downloader`
 - Version: `5.1.0` (`versionCode 50100`)
 - SDK levels: minimum 26, compile 36, target 36
 - This is the manual Play Store project. Do not build or publish the Uncensored edition in its place.
@@ -59,7 +59,7 @@ Use the values you chose in Android Studio. The root `.gitignore` excludes `keys
 - AndroidX also contributes a generated signature-level `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`; it is not a runtime permission.
 - `ACCESS_NETWORK_STATE` was removed because the current app does not use it.
 - No storage, all-files, location, contacts, media-library, or account permission is declared.
-- `FileProvider` (`${applicationId}.fileprovider`, `exported="false"`) allows zero-permission Open and Share actions for files saved inside app-specific storage (`Download/IntenseLinkDownloader/`).
+- `FileProvider` (`${applicationId}.fileprovider`, `exported="false"`) allows zero-permission Open and Share actions for files saved inside app-specific storage (internal folder name `Download/IntenseLinkDownloader/`, retained for storage compatibility with existing installs).
 
 For target API 34+, declare the correct foreground-service type and permission. The manifest declares `dataSync`. `DirectDownloadService` starts from a user action and implements `onTimeout` to cancel work and stop itself. Android 15+ limits background `dataSync` to six hours per rolling 24-hour window. Play Console needs the FGS declaration for user-started downloads, including the use-case explanation, interruption impact, and a demonstration video. Check whether this use case qualifies under [foreground-service policy and declaration requirements](https://support.google.com/googleplay/android-developer/answer/13392821) and [Device and Network Abuse](https://support.google.com/googleplay/android-developer/answer/16559646).
 

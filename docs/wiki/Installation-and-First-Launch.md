@@ -1,6 +1,6 @@
 # Installation and First Launch
 
-Intense Media Downloader targets **Windows 10 and Windows 11 (64-bit)**. No Python, Node.js, GitHub account, or command-line setup is required.
+Intense Media Downloader targets **Windows 10 and Windows 11 (64-bit)** and **Android 8.0+ (API 26+)**. On Windows, no Python, Node.js, GitHub account, or command-line setup is required.
 
 ## Download Options
 
@@ -10,7 +10,9 @@ Download from the [official website downloads section](https://intensesoftwares.
 | :--- | :--- | :--- |
 | **Recommended Installer** | `Intense-Media-Downloader-Windows-x64-setup.exe` | Per-user NSIS installer, no admin prompt, creates Start Menu shortcut, supports signed in-app updates. |
 | **Portable ZIP** | `Intense-Media-Downloader-Windows-x64-Portable.zip` | Extract to any writable folder and run `intense-media-downloader.exe`. Data still lives in `%APPDATA%\Intense Media Downloader`. |
-| **Checksums** | `SHA256SUMS.txt` | SHA-256 verification hashes for release artifacts. |
+| **Android Uncensored + APK** | `Intense-Media-Downloader-Plus-Android-Uncensored.apk` | Full-featured **Intense Media Downloader +** (`com.intensesoftwares.intensemediadownloader.uncensored`), CI-built on GitHub Releases. See [Android Uncensored](Android-Uncensored). |
+| **Android Play Store** | Source-only (`Android/PlayStore/`) | **Intense Media Downloader** (`com.intensesoftwares.intensemediadownloader`), not yet published on Google Play and never built by CI. See [Android Play Store](Android-Play-Store). |
+| **Checksums** | `SHA256SUMS.txt` · `SHA256SUMS-Android-Uncensored-Plus.txt` | SHA-256 verification hashes for Windows and Android Uncensored + release artifacts. |
 
 You do **not** need to download `Source code (zip)` unless building from source (see [Development and Building](Development-and-Building)).
 

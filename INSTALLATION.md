@@ -1,6 +1,6 @@
 # Installation Guide — Intense Media Downloader
 
-**Platform:** Windows 10 and Windows 11 (x64)
+**Platforms:** Windows 10 and Windows 11 (x64) · Android 8.0+ (API 26+)
 
 ## Option 1: Windows Installer (Recommended)
 
@@ -22,7 +22,23 @@ You do **not** need Python, `pip`, or manual PATH configuration. On startup, the
 3. `ffmpeg.exe`
 4. `ffprobe.exe`
 
-Existing installations in custom folders, managed tools, `PATH`, or WinGet packages are detected automatically. Any missing tool can be installed directly from **Settings → Dependencies & Updates** with SHA-256 verification.
+Existing installations in custom folders, managed tools, `PATH`, or WinGet packages are detected automatically. Any missing tool can be installed directly from **Settings → Updates & Dependencies** with SHA-256 verification.
+
+## Android Editions
+
+### Android Uncensored (`Intense Media Downloader +`)
+
+- Package ID: `com.intensesoftwares.intensemediadownloader.uncensored`
+- Download `Intense-Media-Downloader-Plus-Android-Uncensored.apk` (or the versioned/`arm64-v8a` APK and `SHA256SUMS-Android-Uncensored-Plus.txt`) from [GitHub Releases](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest).
+- Install on Android 8.0+ (allow unknown-app installation from your browser or file manager if prompted).
+- Completed files are saved to **`Internal Storage/Download/IMD/`** (`YouTube`, `YouTube Music`, `Spotify`, `Instagram`, `Threads`, `Facebook`, `Universal`, `M3U8`, and `Converted`).
+
+### Android Play Store (`Intense Media Downloader`)
+
+- Package ID: `com.intensesoftwares.intensemediadownloader`
+- Not yet published on Google Play. Maintained as a separate source-only Android Studio project under `Android/PlayStore/` (never compiled by GitHub Actions).
+- Installs side-by-side cleanly with **Intense Media Downloader +** because both editions use distinct package IDs.
+- Public [Privacy Policy](https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy-policy/) and [Terms & Conditions](https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms-and-conditions/).
 
 ## Migrating Previous Local Data
 

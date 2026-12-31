@@ -51,11 +51,14 @@ npm run tauri dev
 
 ## Automated Release Builds (GitHub Actions)
 
-You do **not** need to compile or package releases locally. All testing, linting, and quality assurance are performed locally before pushing. Every push or merged pull request to `main` triggers `.github/workflows/release.yml`, which:
+You do **not** need to compile or package releases locally. All testing, linting, and quality assurance are performed locally before pushing. Every push or merged pull request to `main` (unless the commit message contains `[skip ci]`, `[ci skip]`, or `[no ci]`) triggers `.github/workflows/release.yml`, which:
 
-1. Automatically computes and synchronizes the next semantic version across repository metadata.
+1. Automatically computes and synchronizes the next semantic version across repository metadata (including both Android Gradle builds).
 2. Compiles and signs the Windows x64 Tauri application (frontend and Rust in a single production build) on a GitHub-hosted runner using `tauri-apps/tauri-action` and `src-tauri/tauri.release.conf.json`.
 3. Packages the portable ZIP, generates `latest.json`, and uploads the NSIS installer, portable ZIP, `.sig` signature, `latest.json`, release notes, and `SHA256SUMS.txt` directly to a published GitHub Release.
+4. Runs `android_uncensored` to compile `Android/Uncensored/` (**Intense Media Downloader +**) only and attach its APKs (and AAB when signed) plus `SHA256SUMS-Android-Uncensored-Plus.txt`. `Android/PlayStore/` is never compiled in CI.
+
+Use `[skip ci]` in the commit message for documentation-only or non-release maintenance commits pushed to `main`.
 
 Check **GitHub → Actions → Release Windows** to inspect build logs and **GitHub → Releases** for published downloads. See [docs/RELEASING.md](docs/RELEASING.md) for the one-time updater signing setup.
 
@@ -78,7 +81,7 @@ cd Android\Uncensored
 .\gradlew.bat assembleDebug
 ```
 
-### Android Play Store Edition (Manual Only — Never Built in CI)
+### Android Play Store Edition — `Intense Media Downloader` (Manual Only — Never Built in CI)
 
 Open `Android/PlayStore/` directly in Android Studio (`compileSdk = 36`, `targetSdk = 36`, JDK 17/21, Gradle 8.14.3).
 

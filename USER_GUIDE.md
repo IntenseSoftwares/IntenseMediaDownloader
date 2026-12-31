@@ -105,6 +105,31 @@ Open **Universal** in the sidebar for general-purpose file downloads and local f
 - Filter by lifecycle view, provider, media category (`Music`, `Video`, `Image`, `Document`, `Archive`, `Other`), operation, status, or date. Removing activity records never deletes files on disk.
 - **Failed** aggregates errors across every subsystem, separates ordinary failures from **Needs Review / Auth**, and dispatches retries directly back to each job's original backend engine.
 
+## Appearance & Liquid Glass Theme
+
+Open **Settings → Appearance** on Windows (or **Settings** on Android) to switch between:
+
+- **System**, **Light**, and **Dark** themes.
+- **Liquid Glass** — layered translucent surfaces with specular hairline borders, restrained `backdrop-filter` blur on structural chrome/panels/modals/toasts on Windows (with automatic `@supports` and `prefers-reduced-transparency` high-contrast fallbacks), and a radial `Canvas` backdrop with higher-opacity fallback below Android 12.
+- On Windows, all three accents (**Intense Indigo**, **Neutral Slate**, **Emerald**) work across every theme mode.
+
+## Device Connect (Local Wi-Fi Pairing & Transfers)
+
+Device Connect (`IMD-DC-v1`) lets you pair Windows and Android installations over your local Wi-Fi network with no cloud server or account required:
+
+1. Device Connect is **OFF by default** with zero open sockets or broadcasts while disabled.
+2. Open **Settings → Device Connect** (Windows), **Devices** (`Intense Media Downloader +`), or **Connect** (Play Store edition).
+3. Enable Device Connect, set a 6–12 digit PIN (hashed with Argon2id), discover or enter your peer's local IP, and verify the matching **6-digit SAS code** on both screens.
+4. Send supported links or batches from Music & Video, Social Media, Universal Downloader, M3U8 & Direct, or Bulk Import. Receivers always re-classify URLs locally before queuing.
+5. Both **Automatically accept incoming pairing requests** and per-device **Automatically accept incoming download requests** default to **OFF** and require explicit opt-in while keeping all cryptographic, replay, rate-limit, and local-network safeguards enforced.
+
+See [docs/device-connect-protocol.md](docs/device-connect-protocol.md) and the [Device Connect Wiki](https://github.com/IntenseSoftwares/IntenseMediaDownloader/wiki/Device-Connect) for details.
+
+## Android Editions
+
+- **Intense Media Downloader + (`Android/Uncensored/`):** Full-featured native Jetpack Compose app (`com.intensesoftwares.intensemediadownloader.uncensored`) saving to public `Internal Storage/Download/IMD/`, CI-built and published on GitHub Releases.
+- **Intense Media Downloader (`Android/PlayStore/`):** Google Play compliant edition (`com.intensesoftwares.intensemediadownloader`) for direct publicly accessible HTTPS files, finite non-DRM HLS playlists, and local Wi-Fi link forwarding to Windows. Not yet published on Google Play; never compiled by GitHub Actions.
+
 ## Guided Tutorials & Help
 
 - On first launch, choose **Start Tutorial** for a complete 9-section top-to-bottom guided tour or **Skip for Now** (remembered persistently in SQLite).

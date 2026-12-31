@@ -1,6 +1,6 @@
 # Android/PlayStore - Google Play compliant universal link edition
 
-One job: provide an independent, Google Play compliant Android Studio project (`com.intensesoftwares.intensemediadownloader`, display name `Intense Link Downloader`, v5.1.0 / `50100`) for saving supported direct open-web HTTPS files and finite non-DRM HLS streams, viewing/opening/sharing saved files, and sending links to a paired Windows Intense Media Downloader instance over local Wi-Fi (`IMD-DC-v1`).
+One job: provide an independent, Google Play compliant Android Studio project (`com.intensesoftwares.intensemediadownloader`, display name `Intense Media Downloader`, v5.1.0 / `50100`) for saving supported direct open-web HTTPS files and finite non-DRM HLS streams, viewing/opening/sharing saved files, and sending links to a paired Windows Intense Media Downloader instance over local Wi-Fi (`IMD-DC-v1`).
 
 ## Separation, Legal & CI Policy
 - Strictly separated from `Android/Uncensored/` (own Gradle root, package ID, signing, icons, and storage).

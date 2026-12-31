@@ -6,7 +6,9 @@ Updater endpoint:
 
 `https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/latest.json`
 
-After the one-time signing setup below, every push or merged pull request to `main` automatically bumps the semantic version, compiles the Windows x64 application on GitHub-hosted runners, signs the installer, attaches all release assets, and publishes a new GitHub Release immediately. All testing, linting, and quality assurance are performed locally prior to pushing.
+After the one-time signing setup below, every push or merged pull request to `main` (without `[skip ci]` / `[ci skip]` / `[no ci]`) automatically bumps the semantic version, compiles the Windows x64 application and **Android Uncensored +** (`Intense Media Downloader +`) APKs on GitHub-hosted runners, signs the Windows installer, attaches all release assets, and publishes a new GitHub Release immediately. All testing, linting, and quality assurance are performed locally prior to pushing.
+
+Include `[skip ci]` in the commit message for documentation-only or branding-only updates that should **not** trigger a release build.
 
 You do **not** need to create version tags, compile locally, package installers, upload files, or publish drafts manually.
 
@@ -64,7 +66,7 @@ Never paste private keys or passwords into source files, pull requests, issues, 
 
 ### 4. Commit and Push to `main`
 
-Once the secrets are saved and `src-tauri/tauri.conf.json` contains your real public key, commit and push `src-tauri/tauri.conf.json` to `main`. GitHub Actions will immediately build, sign, and publish your first automated release (`v2.0.0`).
+Once the secrets are saved and `src-tauri/tauri.conf.json` contains your real public key, commit and push `src-tauri/tauri.conf.json` to `main`. GitHub Actions will build, sign, and publish the release automatically (skipping commits whose message contains `[skip ci]`, `[ci skip]`, or `[no ci]`).
 
 ---
 
@@ -73,20 +75,20 @@ Once the secrets are saved and `src-tauri/tauri.conf.json` contains your real pu
 ### Workflow Architecture
 
 - **`.github/workflows/release.yml`** (`Release Windows`) — the sole GitHub Actions workflow (build and release only; no CI/testing workflows or PR checks run on GitHub).
-  - Runs automatically on every push to `main` (including merged PRs).
+  - Runs automatically on pushes to `main` (including merged PRs) unless the head commit message includes `[skip ci]`, `[ci skip]`, or `[no ci]`.
   - Serializes runs with `concurrency: release-main` (`cancel-in-progress: false`) so simultaneous pushes never race or cancel an active release.
   - Never triggers on pull requests, feature branches, or tag pushes (no duplicate builds or test runs).
-  - Uses `GITHUB_TOKEN` with `contents: write` scoped to the `release` job (top-level workflow permissions remain `contents: read`).
+  - Uses `GITHUB_TOKEN` with `contents: write` scoped to the `release` and `android_uncensored` jobs (top-level workflow permissions remain `contents: read`).
   - Supports safe manual reruns via **Actions → Release Windows → Run workflow** (only runs on `main` and skips already-completed commits).
-  - Uses Tauri's standard production build (`tauri-apps/tauri-action` with `src-tauri/tauri.release.conf.json`), which compiles the frontend and Rust application once.
+  - Uses Tauri's standard production build (`tauri-apps/tauri-action` with `src-tauri/tauri.release.conf.json`) for Windows x64, then runs `android_uncensored` to build `Android/Uncensored/` **only** (`Android/PlayStore/` is never compiled in CI).
 
 ### Automatic Semantic Versioning
 
 The latest published **stable** GitHub Release (non-draft, non-prerelease) is used as the baseline:
 
-- **Initial release:** uses the repository version (currently `2.0.0`).
-- **Normal `main` updates:** increments the patch version automatically (`2.0.1`, `2.0.2`, `2.0.3`, …).
-- **Major / minor bumps:** if a developer intentionally raises the major or minor version (for example, `2.1.0` or `3.0.0`) or explicitly sets a higher patch version, the workflow respects it.
+- **Initial release:** uses the repository version (currently `5.1.0` / Android `versionCode 50100`).
+- **Normal `main` updates:** increments the patch version automatically (e.g., `5.1.0` → `5.1.1`).
+- **Major / minor bumps:** if a developer intentionally raises the major or minor version (for example, `5.2.0` or `6.0.0`) or explicitly sets a higher patch version, the workflow respects it.
 - **Collision prevention:** checks all existing GitHub Releases (including drafts and prereleases) and all Git tags so no tag or version is ever reused.
 - **Synchronized metadata:** automatically updates and commits back to `main` (with `[skip ci]` and `Source-Commit: <sha>`):
   - `package.json`
@@ -96,6 +98,8 @@ The latest published **stable** GitHub Release (non-draft, non-prerelease) is us
   - `src-tauri/tauri.conf.json`
   - `src-tauri/src/constants.rs` (`APP_VERSION` and `USER_AGENT`, leaving `MIN_DENO_VERSION` unchanged)
   - UI fallback strings in `src/App.svelte`, `src/components/UpdaterPanel.svelte`, and `src/views/SettingsView.svelte`
+  - `Android/Uncensored/app/build.gradle.kts` (`versionName` & `versionCode`)
+  - `Android/PlayStore/app/build.gradle.kts` (`versionName` & `versionCode`, metadata sync only — never compiled in CI)
 - **Loop prevention:** automated version-bump commits are ignored by GitHub's `GITHUB_TOKEN` push rules, carry `[skip ci]`, and are also excluded by an explicit workflow `if:` guard.
 - **Idempotency & recovery:** every release body embeds `<!-- imd-source-commit: <sha> -->` and every version-bump commit records `Source-Commit: <sha>`. Rerunning a completed commit skips duplicate publishing; rerunning after an incomplete draft/release/upload failure resumes and repairs that release safely.
 
@@ -103,12 +107,18 @@ The latest published **stable** GitHub Release (non-draft, non-prerelease) is us
 
 Every published release (`draft: false`, `prerelease: false`) is staged privately during upload, verified for asset completeness and `latest.json` correctness, and then published immediately with:
 
-- `Intense-Media-Downloader-<version>-Windows-x64-setup.exe` — Windows x64 per-user NSIS installer (also used as the Tauri v2 updater installation bundle)
+- `Intense-Media-Downloader-<version>-Windows-x64-setup.exe` and versionless alias `Intense-Media-Downloader-Windows-x64-setup.exe` — Windows x64 per-user NSIS installer (also used as the Tauri v2 updater installation bundle)
 - `Intense-Media-Downloader-<version>-Windows-x64-setup.exe.sig` — Ed25519 signature for the installer
-- `Intense-Media-Downloader-<version>-Windows-x64-Portable.zip` — portable Windows x64 bundle (`intense-media-downloader.exe`, any companion runtime DLLs if emitted, `README.md`, `INSTALLATION.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`)
+- `Intense-Media-Downloader-<version>-Windows-x64-Portable.zip` and versionless alias `Intense-Media-Downloader-Windows-x64-Portable.zip` — portable Windows x64 bundle (`intense-media-downloader.exe`, any companion runtime DLLs if emitted, `README.md`, `INSTALLATION.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`)
 - `latest.json` — Tauri updater manifest pointing to the public `releases/download/v<version>/...` URL with version, notes, UTC timestamp, and cryptographic signature for `windows-x86_64` and `windows-x86_64-nsis`
 - `Intense-Media-Downloader-<version>-Release-Notes.md` — release notes matching the GitHub Release page
-- `SHA256SUMS.txt` — SHA-256 checksums for all distributed files
+- `SHA256SUMS.txt` — SHA-256 checksums for Windows distributed files
+- **Android Uncensored + (`Intense Media Downloader +`):** attached by the `android_uncensored` job after the Windows release publishes:
+  - `Intense-Media-Downloader-Plus-Android-Uncensored.apk` (stable alias)
+  - `Intense-Media-Downloader-Plus-<version>-Android-Uncensored*.apk` (universal + `arm64-v8a` split; labeled `-dev` if debug-signed when `ANDROID_KEYSTORE_*` secrets are not configured)
+  - `Intense-Media-Downloader-Plus-<version>-Android-Uncensored.aab` (only when production Android signing secrets are configured)
+  - `SHA256SUMS-Android-Uncensored-Plus.txt`
+- **Android Play Store (`Intense Media Downloader`):** never built or uploaded by GitHub Actions; open `Android/PlayStore/` in Android Studio for manual signed builds.
 
 Application updates remain completely separate from `yt-dlp`, `FFmpeg`, and `Deno` dependency updates in **Settings**.
 

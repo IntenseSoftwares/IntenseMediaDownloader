@@ -361,7 +361,7 @@ private fun PlayStoreMainScreen(
                         }
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "Intense Link Downloader",
+                                "Intense Media Downloader",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.SemiBold,
                             )

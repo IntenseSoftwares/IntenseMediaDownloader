@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="224" height="64" viewBox="0 0 224 64" role="img" aria-label="Android Play Store — Coming Soon · Info and Policy">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2D3566"/>
+      <stop offset="100%" stop-color="#191F40"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#A5B4FC" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#3C457D" stop-opacity="0.88"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="220" height="60" rx="14" fill="url(#bg)" stroke="url(#rim)" stroke-width="1.5"/>
+  <rect x="3" y="3" width="218" height="28" rx="13" fill="url(#sheen)"/>
+  <!-- Icon badge -->
+  <rect x="13" y="14" width="36" height="36" rx="10" fill="#818CF8" fill-opacity="0.22"/>
+  <!-- Clean smartphone + info icon (avoids mimicking an official store badge) -->
+  <g fill="none" stroke="#C7D2FE" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" transform="translate(22, 22)">
+    <rect x="2" y="1" width="14" height="18" rx="3"/>
+    <line x1="7" y1="15.5" x2="11" y2="15.5"/>
+    <path d="M9 5.5 v5 M6.8 8.3 L9 10.6 L11.2 8.3"/>
+  </g>
+  <!-- Typography -->
+  <text x="59" y="29" fill="#F5F7FF" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" letter-spacing="-0.1">Android Play Store</text>
+  <text x="59" y="45" fill="#C7D2FE" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.4" font-weight="500">Coming Soon · Info &amp; Policy</text>
+</svg>

@@ -855,12 +855,12 @@ export function buildReleaseNotes({
       `- **Updater Manifest & Signature:** \`${names.updaterManifest}\` and \`${names.signature}\` — used automatically by installed copies of ${APP_NAME}.`,
       `- **Release Notes & Checksums:** \`${names.releaseNotes}\` and \`${names.checksums}\`.`,
       '',
-      '## Downloads (Android Uncensored)',
+      '## Downloads (Android Uncensored +)',
       '',
-      `- **Universal APK:** \`Intense-Media-Downloader-Android-Uncensored.apk\` (or versioned \`Intense-Media-Downloader-${clean}-Android-Uncensored*.apk\`) — attached automatically by GitHub Actions after the Windows release publishes.`,
-      '- **Play Store Edition:** Maintained as a separate source-only Android Studio project under `Android/PlayStore/` (not compiled by CI).',
+      `- **Universal APK (\`Intense Media Downloader +\`):** \`Intense-Media-Downloader-Plus-Android-Uncensored.apk\` (or versioned \`Intense-Media-Downloader-Plus-${clean}-Android-Uncensored*.apk\`) — attached automatically by GitHub Actions after the Windows release publishes.`,
+      '- **Play Store Edition (`Intense Media Downloader`):** Maintained as a separate source-only Android Studio project under `Android/PlayStore/` (not compiled by CI).',
       '',
-      'Verify downloaded files against `SHA256SUMS.txt` / `SHA256SUMS-Android-Uncensored.txt` if desired. Application updates are completely separate from `yt-dlp`, `FFmpeg`, and `Deno` dependency updates inside Settings.',
+      'Verify downloaded files against `SHA256SUMS.txt` / `SHA256SUMS-Android-Uncensored-Plus.txt` if desired. Application updates are completely separate from `yt-dlp`, `FFmpeg`, and `Deno` dependency updates inside Settings.',
     ].join('\n'),
   );
 

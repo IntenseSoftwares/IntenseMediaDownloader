@@ -1,6 +1,6 @@
 # Android Play Store Edition
 
-**Display Name:** `Intense Link Downloader`  
+**Display Name:** `Intense Media Downloader`  
 **Package ID:** `com.intensesoftwares.intensemediadownloader`  
 **Version:** `5.1.0` (`versionCode 50100`)  
 **Minimum Android:** Android 8.0 (API 26) · **Target SDK:** Android 16 (API 36)  
@@ -16,7 +16,7 @@ This edition is strictly separated from `Android/Uncensored/` (own Gradle projec
 - **Never** compiled by GitHub Actions.
 - Contains **no** `yt-dlp`, **no** `youtubedl-android`, **no** FFmpeg bundle, **no** YouTube/Spotify/Meta platform extraction logic, and **no** DRM or anti-bot bypasses.
 - Polished 4-tab Jetpack Compose interface (**Link**, **Downloads**, **Connect**, **Settings**) with **System**, **Light**, **Dark**, and **Liquid Glass** themes (seamless layered radial backdrop with translucent specular-bordered surfaces and higher-opacity fallback below Android 12).
-- **Direct HTTPS & finite non-DRM HLS downloads:** Inspects metadata, downloads publicly accessible HTTPS files and supported finite non-DRM HTTPS HLS streams (rejects live, encrypted/DRM, byte-range, and external-audio playlists), and lists saved files in **Downloads** with zero-permission `FileProvider` **Open / Share / Delete**.
+- **Direct HTTPS & finite non-DRM HLS downloads:** Inspects metadata, downloads publicly accessible HTTPS files and supported finite non-DRM HTTPS HLS streams (rejects live, encrypted/DRM, byte-range, and external-audio playlists), and lists saved files in **Downloads** (internal app-specific folder `Download/IntenseLinkDownloader/`, preserved for storage compatibility) with zero-permission `FileProvider` **Open / Share / Delete**.
 - **In-app legal links:** Settings links directly to the public **Privacy Policy** and **Terms and Conditions** pages.
 - **Device Connect integration:** Can pair with a Windows Intense Media Downloader installation on the same local Wi-Fi network and forward links. The Windows application always re-classifies received links using its own provider router.
 - Minimal permissions disclosed honestly inside the app: Internet, Foreground Service (`dataSync`), and optional Notifications (Android 13+). `ACCESS_NETWORK_STATE` and storage permissions are not declared.
@@ -33,4 +33,4 @@ This edition is strictly separated from `Android/Uncensored/` (own Gradle projec
 5. Build signed release artifacts with **Build → Generate Signed App Bundle / APK** or `./gradlew bundleRelease assembleRelease`.
 6. Do **not** commit keystores, `keystore.properties`, `local.properties`, or signing passwords to Git.
 
-> The Play Store edition retains standard non-`+` branding (`Intense Link Downloader`) and stays strictly separate from **Intense Media Downloader +** (`Android/Uncensored/`).
+> The Play Store edition uses the standard non-`+` name (**Intense Media Downloader**) and stays strictly separate from **Intense Media Downloader +** (`Android/Uncensored/`).
