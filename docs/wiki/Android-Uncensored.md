@@ -1,14 +1,15 @@
 # Android Uncensored (`Intense Media Downloader +`)
 
 **Display Name:** `Intense Media Downloader +`  
-**Package ID:** `com.intensesoftwares.intensemediadownloader`  
+**Package ID:** `com.intensesoftwares.intensemediadownloader.uncensored`  
+**Version:** `5.1.0` (`versionCode 50100`)  
 **Minimum Android:** Android 8.0 (API 26)  
 **Source Directory:** `Android/Uncensored/`  
 **Distribution:** Automatically compiled by GitHub Actions and attached to GitHub Releases.
 
 ## Key Capabilities
 
-- Mobile-first Material 3 Jetpack Compose UI with Dark, Light, and System themes and bottom navigation.
+- Mobile-first Material 3 Jetpack Compose UI with **System**, **Light**, **Dark**, and **Liquid Glass** themes (seamless layered radial backdrop with translucent specular-bordered surfaces and higher-opacity fallback below Android 12) and bottom navigation.
 - Saves downloads and converted files into the phone's public **`Internal Storage/Download/IMD/`** folder via Scoped Storage (`MediaStore.Downloads` on Android 10+; `FileProvider` fallback on Android 8–9) organized into `YouTube`, `YouTube Music`, `Spotify`, `Instagram`, `Threads`, `Facebook`, `Universal`, `M3U8`, and `Converted`.
 - Completed downloads in **Queue → History** provide **Open File**, **Open Location** (with a helpful folder fallback dialog if no compatible file manager exists), and **Share** actions using secure content URIs, plus a per-job **Open** action in completion notifications.
 - YouTube, YouTube Music, Instagram, Threads, and Facebook downloads via bundled `youtubedl-android` (`yt-dlp` + FFmpeg).

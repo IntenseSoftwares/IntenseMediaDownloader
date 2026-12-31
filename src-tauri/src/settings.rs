@@ -134,7 +134,7 @@ pub struct AppSettings {
     pub recent_output_dirs: Vec<String>,
 
     // Appearance
-    pub theme: String,  // "system" | "light" | "dark"
+    pub theme: String,  // "system" | "light" | "dark" | "liquid_glass"
     pub accent: String, // "intense" | "slate" | "emerald"
 
     // Advanced
@@ -383,7 +383,7 @@ impl AppSettings {
         if self.video_filename_template.trim().is_empty() {
             self.video_filename_template = DEFAULT_VIDEO_FILENAME_TEMPLATE.to_string();
         }
-        if !["system", "light", "dark"].contains(&self.theme.as_str()) {
+        if !["system", "light", "dark", "liquid_glass"].contains(&self.theme.as_str()) {
             self.theme = "system".to_string();
         }
         if !["intense", "slate", "emerald"].contains(&self.accent.as_str()) {
@@ -547,7 +547,7 @@ impl AppSettings {
             self.active_cookie_profile_id = Some(v.to_string());
         }
         if let Some(v) = obj.get("theme").and_then(|x| x.as_str()) {
-            if ["light", "dark", "system"].contains(&v) {
+            if ["light", "dark", "system", "liquid_glass"].contains(&v) {
                 self.theme = v.to_string();
             }
         }

@@ -197,7 +197,7 @@
     }
   }
 
-  async function applyAppearanceImmediately(theme: 'system' | 'light' | 'dark', accent: string) {
+  async function applyAppearanceImmediately(theme: 'system' | 'light' | 'dark' | 'liquid_glass', accent: string) {
     draft.theme = theme;
     draft.accent = accent;
     onThemePreview(theme, accent);
@@ -1549,13 +1549,14 @@
       <div class="panel" style="display: flex; flex-direction: column; gap: 14px;">
         <div class="setting-row" style="padding-top: 0;">
           <div class="setting-meta">
-            <div class="name">Brightness Mode</div>
-            <div class="desc">Every theme includes dedicated Light and Dark color palettes — switches immediately without restarting.</div>
+            <div class="name">Theme Mode</div>
+            <div class="desc">Choose System, Light, Dark, or translucent Liquid Glass across all accents — switches immediately with high-contrast fallbacks.</div>
           </div>
           <div class="segmented" role="group" aria-label="Theme mode">
             <button class:active={draft.theme === 'system'} onclick={() => applyAppearanceImmediately('system', draft.accent)}>System</button>
             <button class:active={draft.theme === 'light'} onclick={() => applyAppearanceImmediately('light', draft.accent)}>Light</button>
             <button class:active={draft.theme === 'dark'} onclick={() => applyAppearanceImmediately('dark', draft.accent)}>Dark</button>
+            <button class:active={draft.theme === 'liquid_glass'} onclick={() => applyAppearanceImmediately('liquid_glass', draft.accent)}>Liquid Glass</button>
           </div>
         </div>
 
@@ -1767,7 +1768,7 @@
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '5.0.2'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '5.1.0'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>

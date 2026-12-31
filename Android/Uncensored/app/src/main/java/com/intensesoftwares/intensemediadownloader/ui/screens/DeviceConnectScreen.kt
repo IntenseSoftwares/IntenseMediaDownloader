@@ -22,6 +22,8 @@ import com.intensesoftwares.intensemediadownloader.ImdApplication
 import com.intensesoftwares.intensemediadownloader.R
 import com.intensesoftwares.intensemediadownloader.deviceconnect.DeviceConnectSnapshot
 import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferStatus
+import com.intensesoftwares.intensemediadownloader.ui.theme.ImdCard
+import com.intensesoftwares.intensemediadownloader.ui.theme.imdDialogContainerColor
 import kotlinx.coroutines.launch
 
 @Composable
@@ -45,6 +47,7 @@ fun DeviceConnectScreen(
 
     if (showAutoPairWarning) {
         AlertDialog(
+            containerColor = imdDialogContainerColor(),
             onDismissRequest = { showAutoPairWarning = false },
             title = { Text("Enable automatic pairing?") },
             text = {
@@ -84,7 +87,7 @@ fun DeviceConnectScreen(
         }
 
         item {
-            ElevatedCard(Modifier.fillMaxWidth()) {
+            ImdCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column {
@@ -208,7 +211,7 @@ fun DeviceConnectScreen(
                 }
             } else {
                 items(snapshot.discoveredDevices.distinctBy { it.deviceId }, key = { "disc:${it.deviceId}" }) { dev ->
-                    ElevatedCard(Modifier.fillMaxWidth()) {
+                    ImdCard(Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(dev.deviceName, fontWeight = FontWeight.Medium)
@@ -225,7 +228,7 @@ fun DeviceConnectScreen(
             }
 
             item {
-                ElevatedCard(Modifier.fillMaxWidth()) {
+                ImdCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Connect to Device", style = MaterialTheme.typography.titleSmall)
                         OutlinedTextField(value = pairId, onValueChange = { pairId = it }, label = { Text("Device ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -272,7 +275,7 @@ fun DeviceConnectScreen(
             item { Text("No paired devices saved.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         } else {
             items(snapshot.pairedDevices.distinctBy { it.deviceId }, key = { "paired:${it.deviceId}" }) { dev ->
-                ElevatedCard(Modifier.fillMaxWidth()) {
+                ImdCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(dev.deviceName, fontWeight = FontWeight.Medium)
@@ -331,7 +334,7 @@ fun DeviceConnectScreen(
                 }
             }
             items(allTransfers.distinctBy { it.transferId }.take(20), key = { "tx:${it.transferId}" }) { tr ->
-                ElevatedCard(Modifier.fillMaxWidth()) {
+                ImdCard(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("${if (tr.direction == "incoming") "Received from" else "Sent to"} ${tr.peerDeviceName}", fontWeight = FontWeight.Medium)

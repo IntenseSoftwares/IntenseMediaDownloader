@@ -17,6 +17,9 @@ import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferQueueIt
 import com.intensesoftwares.intensemediadownloader.engine.MediaStorageHelper
 import com.intensesoftwares.intensemediadownloader.model.DownloadJob
 import com.intensesoftwares.intensemediadownloader.model.JobStatus
+import com.intensesoftwares.intensemediadownloader.ui.theme.ImdCard
+import com.intensesoftwares.intensemediadownloader.ui.theme.LocalIsLiquidGlass
+import com.intensesoftwares.intensemediadownloader.ui.theme.imdDialogContainerColor
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -40,6 +43,7 @@ fun QueueScreen(
     folderFallbackJob?.let { fj ->
         val folderText = fj.relativePath ?: "Download/IMD"
         AlertDialog(
+            containerColor = imdDialogContainerColor(),
             onDismissRequest = { folderFallbackJob = null },
             title = { Text("Saved file location") },
             text = {
@@ -100,7 +104,10 @@ fun QueueScreen(
             }
         }
 
-        TabRow(selectedTabIndex = tab) {
+        TabRow(
+            selectedTabIndex = tab,
+            containerColor = if (LocalIsLiquidGlass.current) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surface,
+        ) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Active") })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Failed") })
             Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("History") })
@@ -140,7 +147,7 @@ fun QueueScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(filtered, key = { it.id }) { job ->
-                    ElevatedCard(Modifier.fillMaxWidth()) {
+                    ImdCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(job.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, modifier = Modifier.weight(1f))

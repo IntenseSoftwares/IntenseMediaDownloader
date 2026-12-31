@@ -37,8 +37,8 @@
 Use the bundled release script so every version reference stays aligned without altering dependency versions or `MIN_DENO_VERSION`:
 
 ```powershell
-node scripts/release/cli.mjs sync-version --version 5.0.0
-node scripts/release/cli.mjs verify-version --version 5.0.0
+node scripts/release/cli.mjs sync-version --version 5.1.0
+node scripts/release/cli.mjs verify-version --version 5.1.0
 ```
 
 Files kept in sync include `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src-tauri/src/constants.rs`, `src/App.svelte`, `src/components/UpdaterPanel.svelte`, `src/views/SettingsView.svelte`, `Android/Uncensored/app/build.gradle.kts`, and `Android/PlayStore/app/build.gradle.kts`.
@@ -47,7 +47,7 @@ Files kept in sync include `package.json`, `package-lock.json`, `src-tauri/Cargo
 
 - Production Windows packaging (`setup.exe`, `Portable.zip`, `SHA256SUMS.txt`, signed `latest.json`) is handled automatically by `.github/workflows/release.yml` when commits land on `main`.
 - **Do not** manually publish a GitHub Release or bypass automatic patch versioning for subsequent releases.
-- `computeNextVersion()` in `scripts/release/release-lib.mjs` respects intentional major/minor bumps (such as `4.2.0`) and increments patch versions automatically thereafter.
+- `computeNextVersion()` in `scripts/release/release-lib.mjs` respects intentional major/minor bumps (such as `5.1.0`) and increments patch versions automatically thereafter.
 
 ## Wiki Mirror
 

@@ -16,6 +16,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.InetAddress
@@ -71,12 +73,7 @@ class DirectDownloadEngine(private val context: Context) {
             lowerType.contains("mpegurl")
     }
 
-    private fun isEncryptedHlsPlaylist(text: String): Boolean =
-        text.lineSequence().any { line ->
-            val trimmed = line.trim()
-            trimmed.startsWith("#EXT-X-KEY:", ignoreCase = true) && !trimmed.contains("METHOD=NONE", ignoreCase = true) ||
-                trimmed.startsWith("#EXT-X-SESSION-KEY:", ignoreCase = true) && !trimmed.contains("METHOD=NONE", ignoreCase = true)
-        }
+    private fun isEncryptedHlsPlaylist(text: String): Boolean = HlsPlaylistParser.isEncrypted(text)
 
     private fun safeFileName(uri: URI): String {
         val raw = uri.path.orEmpty().substringAfterLast('/')
@@ -85,6 +82,104 @@ class DirectDownloadEngine(private val context: Context) {
             "file_${System.currentTimeMillis()}"
         } else {
             cleaned
+        }
+    }
+
+    private fun readPlaylistText(body: ResponseBody): String {
+        val output = ByteArrayOutputStream()
+        val input = body.byteStream()
+        val buffer = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            total += count
+            require(total <= HlsPlaylistParser.MAX_PLAYLIST_BYTES) {
+                "The HLS playlist is larger than the supported 1 MB limit."
+            }
+            output.write(buffer, 0, count)
+        }
+        return String(output.toByteArray(), Charsets.UTF_8)
+    }
+
+    private fun fetchPlaylistText(url: String): String {
+        return client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            if (!response.isSuccessful) error("HTTP " + response.code + ": " + response.message)
+            val body = response.body ?: error("Empty HLS playlist response.")
+            readPlaylistText(body)
+        }
+    }
+
+    private fun inspectHlsPlaylist(url: String, depth: Int = 0): Boolean {
+        require(depth < 5) { "The HLS playlist has too many nested variants." }
+        val text = fetchPlaylistText(url)
+        if (isEncryptedHlsPlaylist(text)) return true
+        return when (val playlist = HlsPlaylistParser.parse(url, text)) {
+            is ParsedHlsPlaylist.Master -> inspectHlsPlaylist(playlist.selectedVariantUrl, depth + 1)
+            is ParsedHlsPlaylist.Media -> false
+        }
+    }
+
+    private fun resolveMediaPlaylist(
+        initialUrl: String,
+        initialText: String,
+    ): Pair<String, ParsedHlsPlaylist.Media> {
+        var playlistUrl = initialUrl
+        var playlistText = initialText
+        repeat(5) {
+            if (isEncryptedHlsPlaylist(playlistText)) {
+                error("Encrypted or DRM-protected HLS streams are not supported.")
+            }
+            when (val playlist = HlsPlaylistParser.parse(playlistUrl, playlistText)) {
+                is ParsedHlsPlaylist.Master -> {
+                    playlistUrl = playlist.selectedVariantUrl
+                    playlistText = fetchPlaylistText(playlistUrl)
+                }
+                is ParsedHlsPlaylist.Media -> return playlistUrl to playlist
+            }
+        }
+        error("The HLS playlist has too many nested variants.")
+    }
+
+    private fun downloadHls(
+        initialUrl: String,
+        initialText: String,
+        directory: File,
+        onProgress: (Int) -> Unit,
+    ): File {
+        val (_, playlist) = resolveMediaPlaylist(initialUrl, initialText)
+        val originalName = safeFileName(URI(initialUrl))
+        val baseName = originalName.substringBeforeLast('.', originalName).ifBlank { "download" }
+        val destination = File(directory, baseName + "." + playlist.outputExtension)
+        val temporary = File(directory, destination.name + ".part")
+        val resources = buildList {
+            playlist.initSegmentUrl?.let(::add)
+            addAll(playlist.segmentUrls)
+        }
+
+        try {
+            FileOutputStream(temporary).use { output ->
+                resources.forEachIndexed { index, resourceUrl ->
+                    client.newCall(Request.Builder().url(resourceUrl).build()).execute().use { response ->
+                        if (!response.isSuccessful) error("HTTP " + response.code + ": " + response.message)
+                        val body = response.body ?: error("Empty HLS media segment.")
+                        body.byteStream().use { input -> input.copyTo(output, 64 * 1024) }
+                    }
+                    onProgress((2 + ((index + 1) * 96 / resources.size)).coerceAtMost(99))
+                }
+            }
+
+            if (destination.exists() && !destination.delete()) {
+                error("Could not replace the existing download.")
+            }
+            if (!temporary.renameTo(destination)) {
+                error("Could not finalize the HLS download.")
+            }
+            onProgress(100)
+            return destination
+        } catch (error: Exception) {
+            temporary.delete()
+            throw error
         }
     }
 
@@ -100,12 +195,7 @@ class DirectDownloadEngine(private val context: Context) {
         }
         val finalType = if (code == 405 && type.isBlank()) "" else type
         val isDrmHls = if (isHlsUrlOrType(url, finalType)) {
-            client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code}: ${resp.message}")
-                val body = resp.body ?: error("Empty playlist response.")
-                val text = body.string().take(1_048_576)
-                isEncryptedHlsPlaylist(text)
-            }
+            inspectHlsPlaylist(url)
         } else {
             false
         }
@@ -114,39 +204,40 @@ class DirectDownloadEngine(private val context: Context) {
 
     fun download(url: String, onProgress: (Int) -> Unit): File {
         val uri = validateHttpsUrl(url)
-        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "IntenseLinkDownloader")
-            .apply { mkdirs() }
-        val dest = File(dir, safeFileName(uri))
-        client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-            if (!resp.isSuccessful) error("HTTP ${resp.code}: ${resp.message}")
-            val contentType = resp.header("Content-Type").orEmpty()
-            val body = resp.body ?: error("Empty response.")
+        val directory = File(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+            "IntenseLinkDownloader",
+        ).apply { mkdirs() }
+        val destination = File(directory, safeFileName(uri))
+
+        client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            if (!response.isSuccessful) error("HTTP " + response.code + ": " + response.message)
+            val contentType = response.header("Content-Type").orEmpty()
+            val body = response.body ?: error("Empty response.")
             if (isHlsUrlOrType(url, contentType)) {
-                val text = body.string()
-                if (isEncryptedHlsPlaylist(text)) {
-                    error("Encrypted or DRM-protected HLS streams are not supported.")
-                }
-                dest.writeText(text, Charsets.UTF_8)
-                onProgress(100)
-                return dest
+                val playlistText = readPlaylistText(body)
+                return downloadHls(url, playlistText, directory, onProgress)
             }
+
             val total = body.contentLength()
             var written = 0L
-            body.byteStream().use { ins ->
-                FileOutputStream(dest).use { out ->
-                    val buf = ByteArray(16 * 1024)
+            body.byteStream().use { input ->
+                FileOutputStream(destination).use { output ->
+                    val buffer = ByteArray(16 * 1024)
                     while (true) {
-                        val n = ins.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        written += n
-                        if (total > 0) onProgress(((written * 100L) / total).toInt().coerceIn(0, 99))
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        written += count
+                        if (total > 0) {
+                            onProgress(((written * 100L) / total).toInt().coerceIn(0, 99))
+                        }
                     }
                 }
             }
         }
         onProgress(100)
-        return dest
+        return destination
     }
 }
 

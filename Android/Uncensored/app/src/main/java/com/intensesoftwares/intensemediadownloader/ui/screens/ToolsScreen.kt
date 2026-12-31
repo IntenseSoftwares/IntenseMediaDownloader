@@ -29,6 +29,8 @@ import com.intensesoftwares.intensemediadownloader.ImdApplication
 import com.intensesoftwares.intensemediadownloader.engine.MediaStorageHelper
 import com.intensesoftwares.intensemediadownloader.engine.PublishedMedia
 import com.intensesoftwares.intensemediadownloader.model.LibraryAudioItem
+import com.intensesoftwares.intensemediadownloader.ui.theme.ImdCard
+import com.intensesoftwares.intensemediadownloader.ui.theme.LocalIsLiquidGlass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -169,7 +171,10 @@ fun ToolsScreen(app: ImdApplication) {
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
         )
-        TabRow(selectedTabIndex = tab) {
+        TabRow(
+            selectedTabIndex = tab,
+            containerColor = if (LocalIsLiquidGlass.current) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surface,
+        ) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Converter") })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Music Library") })
         }
@@ -177,7 +182,7 @@ fun ToolsScreen(app: ImdApplication) {
         if (tab == 0) {
             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
-                    ElevatedCard(Modifier.fillMaxWidth()) {
+                    ImdCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Image Converter (100% Local)", style = MaterialTheme.typography.titleSmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -192,7 +197,7 @@ fun ToolsScreen(app: ImdApplication) {
                     }
                 }
                 item {
-                    ElevatedCard(Modifier.fillMaxWidth()) {
+                    ImdCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Audio & Video Converter (FFmpeg)", style = MaterialTheme.typography.titleSmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -207,7 +212,7 @@ fun ToolsScreen(app: ImdApplication) {
                     }
                 }
                 item {
-                    ElevatedCard(Modifier.fillMaxWidth()) {
+                    ImdCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Archives (ZIP / TAR.GZ)", style = MaterialTheme.typography.titleSmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -296,7 +301,7 @@ fun ToolsScreen(app: ImdApplication) {
                     Text("${libraryItems.size} audio file(s) found.", style = MaterialTheme.typography.labelMedium)
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(libraryItems, key = { it.id }) { item ->
-                            ElevatedCard(Modifier.fillMaxWidth()) {
+                            ImdCard(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(12.dp)) {
                                     Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
                                     Text(

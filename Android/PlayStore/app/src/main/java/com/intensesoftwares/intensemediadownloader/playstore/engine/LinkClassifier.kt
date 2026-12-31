@@ -71,7 +71,7 @@ object LinkClassifier {
                 url,
                 LocalSupportStatus.OPEN_HLS_STREAM,
                 "Open HLS playlist",
-                "Non-DRM .m3u8 playlists can be inspected and saved locally; encrypted streams are refused.",
+                "Finite non-DRM HLS streams with HTTPS media segments can be saved locally. Live, encrypted, byte-range, and separate-audio playlists are not supported.",
             )
         }
         return LinkAnalysis(

@@ -20,6 +20,7 @@ import com.intensesoftwares.intensemediadownloader.R
 import com.intensesoftwares.intensemediadownloader.model.NotificationPreferences
 import com.intensesoftwares.intensemediadownloader.model.NotificationSoundChoice
 import com.intensesoftwares.intensemediadownloader.notify.NotificationHelper
+import com.intensesoftwares.intensemediadownloader.ui.theme.ImdCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,20 +68,32 @@ fun SettingsScreen(
         }
 
         item {
-            ElevatedCard(Modifier.fillMaxWidth()) {
+            ImdCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Appearance", style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (key, label) ->
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "system" to "System",
+                            "light" to "Light",
+                            "dark" to "Dark",
+                            "liquid_glass" to "Liquid Glass",
+                        ).forEach { (key, label) ->
                             FilterChip(selected = themeMode == key, onClick = { onThemeChanged(key) }, label = { Text(label) })
                         }
+                    }
+                    if (themeMode == "liquid_glass") {
+                        Text(
+                            "Liquid Glass uses a layered radial backdrop with translucent specular-bordered surfaces and a higher-opacity fallback on older Android versions.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
         }
 
         item {
-            ElevatedCard(Modifier.fillMaxWidth()) {
+            ImdCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         Modifier.fillMaxWidth(),
@@ -144,7 +157,7 @@ fun SettingsScreen(
         }
 
         item {
-            ElevatedCard(Modifier.fillMaxWidth()) {
+            ImdCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Notification Sounds", style = MaterialTheme.typography.titleMedium)
                     SwitchRow("Enable notification sounds", np.soundEnabled) { saveNp(np.copy(soundEnabled = it), recreateChannels = true) }
@@ -186,7 +199,7 @@ fun SettingsScreen(
         }
 
         item {
-            ElevatedCard(Modifier.fillMaxWidth()) {
+            ImdCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Media Engine", style = MaterialTheme.typography.titleMedium)
                     Button(
@@ -205,7 +218,7 @@ fun SettingsScreen(
         }
 
         item {
-            ElevatedCard(Modifier.fillMaxWidth()) {
+            ImdCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("About & Privacy", style = MaterialTheme.typography.titleMedium)
                     Text("${stringResource(R.string.app_name)} v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)

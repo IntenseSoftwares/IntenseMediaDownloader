@@ -760,7 +760,7 @@ export interface AppSettings {
   clipboard_consent_granted: boolean;
   recent_output_dirs: string[];
 
-  theme: 'system' | 'light' | 'dark';
+  theme: 'system' | 'light' | 'dark' | 'liquid_glass';
   accent: string;
 
   log_level: string;

@@ -39,11 +39,11 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.intensesoftwares.intensemediadownloader.playstore"
+        applicationId = "com.intensesoftwares.intensemediadownloader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 50002
-        versionName = "5.0.2"
+        versionCode = 50100
+        versionName = "5.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

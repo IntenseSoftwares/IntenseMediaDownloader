@@ -664,7 +664,7 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
         page: 'settings',
         title: 'Appearance',
         description:
-          'Switch instantly between System, Light, and Dark modes across three complete themes (Intense Indigo, Neutral Slate, Emerald). Text inputs, borders, and scrollbars follow the active theme automatically.',
+          'Switch instantly between System, Light, Dark, and translucent Liquid Glass modes across three complete accents (Intense Indigo, Neutral Slate, Emerald). Text inputs, borders, surfaces, and scrollbars adapt automatically with readable high-contrast fallbacks.',
         target: 'settings-nav-appearance',
         settingsSection: 'appearance',
       },

@@ -2554,7 +2554,7 @@ dependencies = [
 
 [[package]]
 name = "intense-media-downloader"
-version = "5.0.2"
+version = "5.1.0"
 dependencies = [
  "anyhow",
  "argon2",

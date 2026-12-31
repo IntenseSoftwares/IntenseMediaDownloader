@@ -17,5 +17,6 @@ Intense Media Downloader for Windows is a free, open-source desktop application 
 - **Universal Downloader & Local Converter:** Direct HTTP/HTTPS downloads with SSRF guards and `Range` resume, webpage resource inspection, non-DRM HLS/M3U8, and offline format conversion.
 - **Device Connect:** Local Wi-Fi pairing and encrypted queue transfers with Windows and Android IMD devices.
 - **Notifications & Native Audio:** Configurable per-event notifications with a dedicated non-blocking `rodio` background audio thread.
+- **Appearance & Liquid Glass:** System, Light, Dark, and translucent **Liquid Glass** modes across Intense Indigo, Neutral Slate, and Emerald accents, with automatic `@supports` and `prefers-reduced-transparency` high-contrast fallbacks.
 
 All user data stays locally in `%APPDATA%\Intense Media Downloader`.

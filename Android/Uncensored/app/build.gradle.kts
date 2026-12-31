@@ -30,11 +30,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.intensesoftwares.intensemediadownloader"
+        applicationId = "com.intensesoftwares.intensemediadownloader.uncensored"
         minSdk = 26
         targetSdk = 35
-        versionCode = 50002
-        versionName = "5.0.2"
+        versionCode = 50100
+        versionName = "5.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

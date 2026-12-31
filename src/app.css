@@ -1,6 +1,6 @@
 /* Intense Media Downloader — Clean Fluent-inspired Windows Design System
- * Preserves all 3 existing themes (Intense Indigo, Neutral Slate, Emerald)
- * with intentional Dark AND Light variants for every single theme.
+ * Supports System, Light, Dark, and translucent Liquid Glass modes across
+ * all 3 accents (Intense Indigo, Neutral Slate, Emerald).
  */
 
 :root {
@@ -166,6 +166,199 @@
   --accent-border: rgba(20, 122, 73, 0.36);
   --selection-bg: rgba(20, 122, 73, 0.15);
   --focus-ring: 0 0 0 2px rgba(20, 122, 73, 0.26);
+}
+
+/* ── LIQUID GLASS: Intense Indigo (layered translucent depth + restrained blur) ── */
+:root[data-theme='liquid-glass'] {
+  color-scheme: dark;
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --radius-lg: 14px;
+
+  --glass-backdrop:
+    radial-gradient(ellipse 80% 60% at 12% 8%, rgba(93, 120, 255, 0.30), transparent 60%),
+    radial-gradient(ellipse 70% 55% at 88% 16%, rgba(56, 189, 248, 0.20), transparent 58%),
+    radial-gradient(ellipse 65% 60% at 52% 96%, rgba(129, 140, 248, 0.18), transparent 62%),
+    linear-gradient(145deg, #0b1020 0%, #10172a 48%, #0d1424 100%);
+  --glass-blur: blur(18px) saturate(135%);
+  --glass-blur-soft: blur(10px) saturate(120%);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(255, 255, 255, 0.03);
+  --glass-shadow: 0 8px 28px rgba(4, 8, 20, 0.32);
+  --glass-shadow-hover: 0 10px 30px rgba(4, 8, 20, 0.42);
+
+  --bg-canvas: transparent;
+  --bg-sidebar: rgba(18, 25, 42, 0.56);
+  --bg-surface: rgba(24, 33, 54, 0.50);
+  --bg-subtle: rgba(34, 46, 74, 0.46);
+  --bg-hover: rgba(114, 140, 255, 0.16);
+  --bg-input: rgba(12, 18, 32, 0.58);
+
+  --border: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.22);
+
+  --text-primary: #f4f7fc;
+  --text-secondary: #c8d3e6;
+  --text-muted: #98a6c0;
+
+  --accent: #748eff;
+  --accent-hover: #8ca2ff;
+  --accent-soft: rgba(116, 142, 255, 0.22);
+  --accent-border: rgba(140, 162, 255, 0.52);
+  --accent-text: #ffffff;
+
+  --selection-bg: rgba(116, 142, 255, 0.30);
+
+  --ok: #4dd490;
+  --ok-soft: rgba(77, 212, 144, 0.18);
+  --warn: #f2be54;
+  --warn-soft: rgba(242, 190, 84, 0.18);
+  --err: #f47c83;
+  --err-soft: rgba(244, 124, 131, 0.18);
+  --info: #74b8ff;
+  --info-soft: rgba(116, 184, 255, 0.18);
+
+  --row-alt: rgba(255, 255, 255, 0.03);
+  --shadow-modal: 0 28px 72px rgba(3, 6, 16, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.20);
+  --shadow-toast: 0 14px 36px rgba(3, 6, 16, 0.50), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  --focus-ring: 0 0 0 2px rgba(132, 156, 255, 0.45);
+}
+
+/* ── LIQUID GLASS: Neutral Slate ── */
+:root[data-theme='liquid-glass'][data-accent='slate'] {
+  --glass-backdrop:
+    radial-gradient(ellipse 80% 60% at 14% 10%, rgba(148, 163, 184, 0.24), transparent 60%),
+    radial-gradient(ellipse 68% 55% at 86% 18%, rgba(100, 116, 139, 0.20), transparent 58%),
+    radial-gradient(ellipse 60% 55% at 50% 94%, rgba(71, 85, 105, 0.22), transparent 62%),
+    linear-gradient(145deg, #0e1217 0%, #151b22 50%, #10151b 100%);
+  --bg-sidebar: rgba(22, 27, 34, 0.58);
+  --bg-surface: rgba(28, 34, 43, 0.52);
+  --bg-subtle: rgba(40, 48, 60, 0.48);
+  --bg-hover: rgba(148, 163, 184, 0.16);
+  --accent: #8fa6c2;
+  --accent-hover: #a5bad3;
+  --accent-soft: rgba(143, 166, 194, 0.22);
+  --accent-border: rgba(165, 186, 211, 0.50);
+  --focus-ring: 0 0 0 2px rgba(143, 166, 194, 0.42);
+}
+
+/* ── LIQUID GLASS: Emerald ── */
+:root[data-theme='liquid-glass'][data-accent='emerald'] {
+  --glass-backdrop:
+    radial-gradient(ellipse 78% 60% at 14% 10%, rgba(34, 197, 122, 0.24), transparent 60%),
+    radial-gradient(ellipse 66% 52% at 88% 18%, rgba(45, 212, 191, 0.18), transparent 58%),
+    radial-gradient(ellipse 64% 58% at 50% 96%, rgba(16, 185, 129, 0.16), transparent 62%),
+    linear-gradient(145deg, #081512 0%, #0d1f1b 50%, #091815 100%);
+  --bg-sidebar: rgba(14, 28, 24, 0.58);
+  --bg-surface: rgba(19, 36, 31, 0.50);
+  --bg-subtle: rgba(28, 50, 43, 0.46);
+  --bg-hover: rgba(52, 211, 153, 0.15);
+  --bg-input: rgba(9, 20, 17, 0.60);
+  --accent: #2ec27e;
+  --accent-hover: #47d492;
+  --accent-soft: rgba(46, 194, 126, 0.22);
+  --accent-border: rgba(71, 212, 146, 0.50);
+  --focus-ring: 0 0 0 2px rgba(46, 194, 126, 0.42);
+}
+
+:root[data-theme='liquid-glass'],
+:root[data-theme='liquid-glass'] body,
+:root[data-theme='liquid-glass'] #app {
+  background: var(--glass-backdrop);
+  background-attachment: fixed;
+}
+
+:root[data-theme='liquid-glass'] .sidebar,
+:root[data-theme='liquid-glass'] .page-header,
+:root[data-theme='liquid-glass'] .status-bar,
+:root[data-theme='liquid-glass'] .settings-nav {
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-highlight);
+}
+
+:root[data-theme='liquid-glass'] .panel,
+:root[data-theme='liquid-glass'] .table-wrap,
+:root[data-theme='liquid-glass'] .empty-state,
+:root[data-theme='liquid-glass'] .bulk-dropzone,
+:root[data-theme='liquid-glass'] .swatch-card {
+  backdrop-filter: var(--glass-blur-soft);
+  -webkit-backdrop-filter: var(--glass-blur-soft);
+  box-shadow: var(--glass-highlight), var(--glass-shadow);
+}
+
+:root[data-theme='liquid-glass'] .modal,
+:root[data-theme='liquid-glass'] .toast,
+:root[data-theme='liquid-glass'] .tour-card,
+:root[data-theme='liquid-glass'] .drop-overlay-box {
+  background: rgba(20, 28, 46, 0.78);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+}
+
+:root[data-theme='liquid-glass'] .nav-item.active {
+  background: rgba(255, 255, 255, 0.11);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: var(--glass-highlight);
+}
+
+:root[data-theme='liquid-glass'] .btn:not(.btn-primary):not(.btn-danger):not(.btn-danger-solid):not(.btn-ghost) {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+:root[data-theme='liquid-glass'] .btn:not(.btn-primary):not(.btn-danger):not(.btn-danger-solid):not(.btn-ghost):hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+:root[data-theme='liquid-glass'] .btn-primary {
+  background: linear-gradient(180deg, rgba(132, 156, 255, 0.96), rgba(92, 118, 240, 0.94));
+  border-color: rgba(255, 255, 255, 0.26);
+  box-shadow: 0 4px 16px rgba(93, 120, 255, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+:root[data-theme='liquid-glass'][data-accent='emerald'] .btn-primary {
+  background: linear-gradient(180deg, rgba(56, 208, 138, 0.96), rgba(26, 168, 102, 0.94));
+  box-shadow: 0 4px 16px rgba(34, 168, 104, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+:root[data-theme='liquid-glass'][data-accent='slate'] .btn-primary {
+  background: linear-gradient(180deg, rgba(152, 174, 200, 0.96), rgba(108, 130, 157, 0.94));
+  box-shadow: 0 4px 16px rgba(108, 130, 157, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+:root[data-theme='liquid-glass'] .select option {
+  background: #141c2e;
+  color: #f4f7fc;
+}
+
+/* Sensible high-contrast fallback when backdrop blur is unavailable or reduced transparency is requested */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-theme='liquid-glass'] {
+    --bg-sidebar: rgba(18, 25, 42, 0.92);
+    --bg-surface: rgba(24, 33, 54, 0.90);
+    --bg-subtle: rgba(34, 46, 74, 0.88);
+    --bg-input: rgba(14, 20, 36, 0.94);
+  }
+  :root[data-theme='liquid-glass'] .modal,
+  :root[data-theme='liquid-glass'] .toast,
+  :root[data-theme='liquid-glass'] .tour-card,
+  :root[data-theme='liquid-glass'] .drop-overlay-box {
+    background: rgba(20, 28, 46, 0.96);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-theme='liquid-glass'] {
+    --bg-sidebar: rgba(18, 25, 42, 0.96);
+    --bg-surface: rgba(24, 33, 54, 0.95);
+    --bg-subtle: rgba(34, 46, 74, 0.94);
+    --bg-input: rgba(14, 20, 36, 0.98);
+    --glass-blur: none;
+    --glass-blur-soft: none;
+  }
+  :root[data-theme='liquid-glass'] .modal,
+  :root[data-theme='liquid-glass'] .toast,
+  :root[data-theme='liquid-glass'] .tour-card,
+  :root[data-theme='liquid-glass'] .drop-overlay-box {
+    background: rgba(20, 28, 46, 0.99);
+  }
 }
 
 *, *::before, *::after {

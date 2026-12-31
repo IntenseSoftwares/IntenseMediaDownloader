@@ -4,6 +4,36 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [5.1.0] — Liquid Glass Theme, Distinct Android IDs, Play Store Upgrade & Legal Pages
+
+### Added
+- **Liquid Glass theme across all three editions (Windows, Android Uncensored +, Android Play Store):**
+  - Preserves **System**, **Light**, and **Dark** theme modes and adds **Liquid Glass** as a persisted selectable option in Settings.
+  - **Windows (`src/app.css`, `src/App.svelte`, `src/views/SettingsView.svelte`, `src-tauri/src/settings.rs`):** Layered translucent surfaces with subtle radial backdrop gradients across all 3 accents (**Intense Indigo**, **Neutral Slate**, **Emerald**), specular inner highlights, low-contrast hairline borders, restrained `backdrop-filter` blur strictly on structural chrome/panels/modals/toasts, and automatic `@supports` + `prefers-reduced-transparency` high-contrast fallbacks.
+  - **Android Uncensored + & Play Store (`Theme.kt`, `PlayStoreTheme.kt`):** Seamless layered radial `Canvas` backdrop with translucent specular-bordered surfaces, frosted bottom navigation bar and dialogs, higher translucency on Android 12+ (`API 31+`), and an automatic higher-opacity fallback on Android 8–11. Fixed state reset when switching between Liquid Glass and Light/Dark/System by keeping a single stable backdrop container.
+- **Android Play Store (`Intense Link Downloader`) UI & feature upgrades:**
+  - Polished 4-tab Jetpack Compose layout (**Link**, **Downloads**, **Connect**, **Settings**) while preserving all Android Studio AI local improvements (API 36 target, finite non-DRM HLS downloading & parser tests, `build-release.ps1`, `PLAY_STORE_RELEASE_CHECKLIST.md`).
+  - Added **Downloads** tab listing real saved files from app-specific storage with **Details** dialog, zero-permission `FileProvider` **Open** / **Share**, and **Delete** with confirmation.
+  - Added **Appearance** theme picker (System, Light, Dark, **Liquid Glass**), notification toggles/sound/volume controls, and clickable **Privacy Policy** & **Terms and Conditions** links in Settings opening the public pages in the user's browser.
+- **Public Play Store legal pages on the Intense Softwares website:**
+  - Privacy Policy: `https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy-policy/` (verified against actual manifest permissions, dependencies, local storage, encryption, direct HTTPS downloads, and local Wi-Fi Device Connect).
+  - Terms and Conditions: `https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms-and-conditions/` (accurately documents Play Store edition restrictions and non-DRM/non-platform scope).
+- **Abstract README hero illustration (`docs/assets/imd-readme-hero.svg`):**
+  - Self-contained SVG illustrating Windows + Android availability, Liquid Glass UI, media/link downloading, and local Wi-Fi Device Connect.
+- **Prominent README downloads section:**
+  - Added top-of-README download badges for Windows Installer (`.exe`), Windows Portable (`.zip`), Android Uncensored + (`.apk`), and Play Store edition source/info.
+
+### Changed
+- **Version bumped to `5.1.0` across all editions** (`versionCode 50100` for both Android editions; `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, `constants.rs`, Svelte fallbacks, `SpotifyResolver.kt`, and both Gradle builds).
+- **Distinct Android application IDs:**
+  - Android Uncensored (`+`): `com.intensesoftwares.intensemediadownloader.uncensored` (keeps `+` branding and existing Kotlin namespace).
+  - Android Play Store (`Intense Link Downloader`): `com.intensesoftwares.intensemediadownloader` (keeps standard non-`+` branding, `compileSdk/targetSdk 36`, manual signing, and CI exclusion).
+- **Updated documentation, website, and Play Store release checklist** for v5.1.0, Liquid Glass, legal links, and edition separation.
+
+### Fixed
+- Removed obsolete `4.2.0` tutorial version fallbacks in `src/App.svelte`.
+- Fixed CSS root selector (`:root[data-theme='liquid-glass']`) so the Liquid Glass backdrop spans the full viewport properly.
+
 ## [5.0.2] — Device Connect Auto-Accept, Android Crash Fix, Public Downloads & Final Polish
 
 ### Added

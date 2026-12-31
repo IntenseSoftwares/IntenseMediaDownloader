@@ -7,15 +7,20 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -26,13 +31,19 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferQueueItem
 import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferStatus
 import com.intensesoftwares.intensemediadownloader.ui.screens.*
+import com.intensesoftwares.intensemediadownloader.ui.theme.ImdAppBackground
 import com.intensesoftwares.intensemediadownloader.ui.theme.ImdTheme
+import com.intensesoftwares.intensemediadownloader.ui.theme.imdDialogContainerColor
+import com.intensesoftwares.intensemediadownloader.ui.theme.imdNavBarContainerColor
+import com.intensesoftwares.intensemediadownloader.ui.theme.isDarkThemeMode
+import com.intensesoftwares.intensemediadownloader.ui.theme.isLiquidGlassTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var sharedTextState = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         extractSharedText(intent)
         val app = application as ImdApplication
@@ -105,18 +116,41 @@ class MainActivity : ComponentActivity() {
                 runCatching { startActivity(intent) }
             }
 
+            val systemDark = isSystemInDarkTheme()
+            val isDark = isDarkThemeMode(themeMode, systemDark)
+            SideEffect {
+                val barStyle = if (isDark) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT,
+                    )
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
+
             ImdTheme(themeMode = themeMode) {
-                Scaffold(
-                    bottomBar = {
-                        NavigationBar {
-                            NavigationBarItem(selected = currentTab == 0, onClick = { currentTab = 0 }, icon = { Icon(Icons.Outlined.Download, null) }, label = { Text("Home") })
-                            NavigationBarItem(selected = currentTab == 1, onClick = { currentTab = 1 }, icon = { Icon(Icons.Outlined.Queue, null) }, label = { Text("Queue") })
-                            NavigationBarItem(selected = currentTab == 2, onClick = { currentTab = 2 }, icon = { Icon(Icons.Outlined.Build, null) }, label = { Text("Tools") })
-                            NavigationBarItem(selected = currentTab == 3, onClick = { currentTab = 3 }, icon = { Icon(Icons.Outlined.Devices, null) }, label = { Text("Devices") })
-                            NavigationBarItem(selected = currentTab == 4, onClick = { currentTab = 4 }, icon = { Icon(Icons.Outlined.Settings, null) }, label = { Text("Settings") })
-                        }
-                    },
-                ) { padding ->
+                ImdAppBackground {
+                    Scaffold(
+                        containerColor = if (isLiquidGlassTheme(themeMode)) Color.Transparent else MaterialTheme.colorScheme.background,
+                        bottomBar = {
+                            NavigationBar(
+                                containerColor = imdNavBarContainerColor(),
+                                modifier = if (isLiquidGlassTheme(themeMode)) {
+                                    Modifier.border(0.5.dp, Color(0x2BFFFFFF))
+                                } else {
+                                    Modifier
+                                },
+                            ) {
+                                NavigationBarItem(selected = currentTab == 0, onClick = { currentTab = 0 }, icon = { Icon(Icons.Outlined.Download, null) }, label = { Text("Home") })
+                                NavigationBarItem(selected = currentTab == 1, onClick = { currentTab = 1 }, icon = { Icon(Icons.Outlined.Queue, null) }, label = { Text("Queue") })
+                                NavigationBarItem(selected = currentTab == 2, onClick = { currentTab = 2 }, icon = { Icon(Icons.Outlined.Build, null) }, label = { Text("Tools") })
+                                NavigationBarItem(selected = currentTab == 3, onClick = { currentTab = 3 }, icon = { Icon(Icons.Outlined.Devices, null) }, label = { Text("Devices") })
+                                NavigationBarItem(selected = currentTab == 4, onClick = { currentTab = 4 }, icon = { Icon(Icons.Outlined.Settings, null) }, label = { Text("Settings") })
+                            }
+                        },
+                    ) { padding ->
                     Box(Modifier.fillMaxSize().padding(padding)) {
                         when (currentTab) {
                             0 -> HomeScreen(
@@ -161,6 +195,7 @@ class MainActivity : ComponentActivity() {
                 // First-launch notification permission explanation (Android 13+ only, shown once).
                 if (showStartupNotifRationale && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     AlertDialog(
+                        containerColor = imdDialogContainerColor(),
                         onDismissRequest = {
                             app.prefs.notificationPromptShown = true
                             showStartupNotifRationale = false
@@ -196,6 +231,7 @@ class MainActivity : ComponentActivity() {
                 val outgoingPair = dcSnap.pendingPairings.firstOrNull { it.direction == "outgoing" }
                 if (incomingPair != null) {
                     AlertDialog(
+                        containerColor = imdDialogContainerColor(),
                         onDismissRequest = { app.deviceConnect.respondToPairing(incomingPair.requestId, false) },
                         title = { Text("Confirm device pairing") },
                         text = {
@@ -220,6 +256,7 @@ class MainActivity : ComponentActivity() {
                     )
                 } else if (outgoingPair != null) {
                     AlertDialog(
+                        containerColor = imdDialogContainerColor(),
                         onDismissRequest = {},
                         title = { Text("Verify pairing code") },
                         text = {
@@ -243,6 +280,7 @@ class MainActivity : ComponentActivity() {
                     ?: dcSnap.incomingTransfers.firstOrNull { it.status == TransferStatus.AWAITING_APPROVAL }
                 if (awaitingTx != null && incomingPair == null && outgoingPair == null && !showStartupNotifRationale) {
                     AlertDialog(
+                        containerColor = imdDialogContainerColor(),
                         onDismissRequest = { reviewTransferId = null },
                         title = { Text("Incoming download queue") },
                         text = {
@@ -274,6 +312,7 @@ class MainActivity : ComponentActivity() {
                 if (sendItems != null) {
                     val itemsToSend = sendItems!!
                     AlertDialog(
+                        containerColor = imdDialogContainerColor(),
                         onDismissRequest = { sendItems = null },
                         title = { Text("Send queue to device") },
                         text = {
@@ -317,6 +356,7 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = { sendItems = null }) { Text("Close") }
                         },
                     )
+                }
                 }
             }
         }
