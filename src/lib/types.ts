@@ -390,7 +390,7 @@ export interface TrackJob {
   media_mode: DownloadMode;
   provider: string;
   origin_provider?: string | null;
-  resolution_strategy?: 'direct_youtube_aeri' | 'spotify_legacy' | 'direct_url' | 'video_pipeline' | null;
+  resolution_strategy?: 'direct_youtube_aeri' | 'spotify_legacy' | 'direct_url' | 'direct_source_audio' | 'video_pipeline' | null;
   collection_name: string | null;
   target_dir: string | null;
   folder_icon_status: string | null;
@@ -612,6 +612,23 @@ export interface PreviewResult {
   available_formats: VideoFormatOption[];
   destination_preview: string;
   mode_mismatch_message: string | null;
+}
+
+export interface DirectAudioQueueItemResult {
+  raw_input: string;
+  ok: boolean;
+  session_id: string | null;
+  job_id: string | null;
+  provider: string | null;
+  error: string | null;
+  warning: string | null;
+}
+
+export interface DirectAudioQueueResult {
+  queued_count: number;
+  failed_count: number;
+  last_session_id: string | null;
+  items: DirectAudioQueueItemResult[];
 }
 
 export interface NotifyEventPayload {

@@ -62,6 +62,19 @@ Tauri's updater/minisign key (`TAURI_SIGNING_PRIVATE_KEY`) is **not** a Windows 
    ```
 5. Rename to `Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store.msi` if desired for Partner Center upload. *(Note: if an MSI is ever used with a Tauri updater channel in the future, regenerate its `.sig` minisign signature **after** Authenticode signing because signing changes the MSI bytes.)*
 
+## Shared MSI Metadata Inspection
+
+Both `.github/workflows/release.yml` and `scripts/release/cli.mjs prepare-assets` inspect generated MSIs through a single shared implementation:
+
+- `scripts/release/read-msi-metadata.ps1` — PowerShell helper that opens the MSI read-only (`OpenDatabase($fullPath, [int]0)`) via standard late-bound `WindowsInstaller.Installer` COM calls (no `InvokeMember` reflection), reads `ProductName`, `ProductVersion`, `Manufacturer`, and `UpgradeCode` from the `Property` table, releases COM objects safely in `finally` blocks, and emits one JSON object on stdout (diagnostics go to stderr).
+- `node scripts/release/cli.mjs inspect-msi --path <path-to-msi> --version <X.Y.Z>` — checks the OLE/MSI header and size (`isValidMsiFile()`), runs `read-msi-metadata.ps1` via `execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', ...])`, and validates all four fields against `validateMsiMetadata()` (including exact `ProductName`, `Manufacturer`, locked `UpgradeCode`, and expected release version with optional trailing `.0`).
+
+Run it locally on Windows:
+
+```powershell
+node scripts/release/cli.mjs inspect-msi --path ".\Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi" --version "<version>"
+```
+
 ## Silent Installation & Uninstall Verification
 
 On a disposable Windows test machine or runner:
@@ -73,6 +86,8 @@ msiexec /i ".\Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNS
 # Uninstall silently
 msiexec /x ".\Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi" /quiet /norestart /L*V msi-uninstall.log
 ```
+
+The release workflow treats exit code `0` (success) and `3010` (`ERROR_SUCCESS_REBOOT_REQUIRED` under `/norestart`) as valid completions, prints the tail of the verbose MSI log on any failure, verifies the installed `intense-media-downloader.exe` via Windows Installer uninstall registry metadata and standard install paths, and confirms both the executable and uninstall registry registration are removed after uninstall.
 
 ## Updating Behavior & Manual Partner Center Submission
 
@@ -89,6 +104,6 @@ msiexec /x ".\Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNS
 Every normal push to `main` (without `[skip ci]`) runs the single `.github/workflows/release.yml` workflow, which:
 
 1. Builds, verifies, and stages the normal NSIS installer, `.sig`, and portable ZIP first.
-2. Builds the matching Microsoft Store MSI from the exact same commit and synchronized version in a separate step.
-3. Checks MSI header/metadata (`ProductName`, `Manufacturer`, `ProductVersion`, `UpgradeCode`) and tests silent install + uninstall on the Windows runner.
-4. Stages the MSI into the same draft release, adds it to `SHA256SUMS.txt`, verifies size/digest, and publishes atomically alongside all normal release assets.
+2. Builds the matching Microsoft Store MSI from the exact same commit and synchronized version in a separate step (validating PFX + SignTool when Authenticode secrets are configured, or clearly warning and labeling `-UNSIGNED.msi` when absent).
+3. Runs `node scripts/release/cli.mjs inspect-msi` (backed by `scripts/release/read-msi-metadata.ps1` and `validateMsiMetadata()`) to verify the MSI header and `Property` table (`ProductName`, `Manufacturer`, `ProductVersion`, `UpgradeCode`), then runs silent install + uninstall smoke tests on the Windows runner.
+4. Re-validates the MSI through `prepare-assets` (same shared helper), stages it into the same draft release, adds it to `SHA256SUMS.txt`, verifies size/digest, and publishes atomically alongside all normal release assets.

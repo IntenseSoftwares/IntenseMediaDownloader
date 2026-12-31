@@ -60,6 +60,7 @@ data class DownloadJob(
     val mimeType: String? = null,
     val relativePath: String? = null,
     val errorMessage: String? = null,
+    val directAudio: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

@@ -43,6 +43,7 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
                 part_path TEXT,
                 selected_variant_url TEXT,
                 save_location TEXT,
+                direct_audio INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             )
@@ -79,6 +80,9 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         if (oldVersion < 2) {
             runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN save_location TEXT") }
         }
+        if (oldVersion < 3) {
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN direct_audio INTEGER NOT NULL DEFAULT 0") }
+        }
     }
 
     fun upsertJob(job: DownloadJob) {
@@ -105,6 +109,7 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             put("part_path", job.partPath)
             put("selected_variant_url", job.selectedVariantUrl)
             put("save_location", job.saveLocation?.key)
+            put("direct_audio", if (job.directAudio) 1 else 0)
             put("created_at", job.createdAt)
             put("updated_at", job.updatedAt)
         }
@@ -282,12 +287,14 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         selectedVariantUrl = c.getString(c.getColumnIndexOrThrow("selected_variant_url")),
         saveLocation = c.getColumnIndex("save_location").takeIf { it >= 0 }
             ?.let { idx -> if (c.isNull(idx)) null else SaveLocationMode.fromKey(c.getString(idx)) },
+        directAudio = c.getColumnIndex("direct_audio").takeIf { it >= 0 }
+            ?.let { idx -> c.getInt(idx) != 0 } ?: false,
         createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
         updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at")),
     )
 
     companion object {
         private const val DB_NAME = "imd_playstore.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }

@@ -138,6 +138,7 @@ Application updates remain completely separate from `yt-dlp`, `FFmpeg`, and `Den
 
 The release logic lives in pure Node.js scripts under `scripts/release/` and runs with zero extra npm dependencies:
 
-- `scripts/release/release-lib.mjs` — semver calculation, rerun/recovery planning, version synchronization, signing preflight, release notes, `latest.json`, and checksum helpers.
-- `scripts/release/cli.mjs` — CLI entrypoint called by `.github/workflows/release.yml`.
-- `scripts/release/release.test.mjs` — automated unit tests (including a local mock GitHub API test for atomic staged publishing).
+- `scripts/release/release-lib.mjs` — semver calculation, rerun/recovery planning, version synchronization, signing preflight, MSI header/metadata validation, release notes, `latest.json`, and checksum helpers.
+- `scripts/release/read-msi-metadata.ps1` — shared Windows Installer COM helper (late-bound read-only `OpenDatabase`) returning `ProductName`, `ProductVersion`, `Manufacturer`, and `UpgradeCode` as JSON for both `inspect-msi` and `prepare-assets`.
+- `scripts/release/cli.mjs` — CLI entrypoint called by `.github/workflows/release.yml` (including `inspect-msi`, `prepare-assets`, and `publish`).
+- `scripts/release/release.test.mjs` — automated unit tests (including a local mock GitHub API test for atomic staged publishing and Windows MSI metadata validation tests).

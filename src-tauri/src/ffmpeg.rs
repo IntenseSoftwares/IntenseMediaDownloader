@@ -228,7 +228,7 @@ impl FFmpegTools {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let out = tokio::time::timeout(Duration::from_secs(300), cmd.output())
+        let out = tokio::time::timeout(Duration::from_secs(900), cmd.output())
             .await
             .map_err(|_| "FFmpeg conversion timed out.".to_string())?
             .map_err(|e| format!("Failed to spawn FFmpeg: {e}"))?;
@@ -245,6 +245,12 @@ impl FFmpegTools {
         let probe_out = self.probe_file(output_path).await;
         if let Some(err) = &probe_out.error {
             return Err(format!("Output file failed FFprobe verification: {err}"));
+        }
+        if let Err(err) =
+            verify_duration_preserved(probe_in.duration_seconds, probe_out.duration_seconds, &fmt)
+        {
+            let _ = std::fs::remove_file(output_path);
+            return Err(err);
         }
         let comparison = build_quality_comparison(&probe_in, &probe_out, &fmt);
         Ok((probe_out, comparison))
@@ -318,6 +324,28 @@ impl FFmpegTools {
             .map_err(|e| format!("Extracted frame is not a valid image: {e}"))?;
         Ok(output_png.to_path_buf())
     }
+}
+
+/// Reject converted audio outputs that are materially shorter than the downloaded source.
+/// Allows minor codec frame/container padding drift (`2%` clamped to `2s..10s`).
+pub fn verify_duration_preserved(
+    source_duration: Option<f64>,
+    output_duration: Option<f64>,
+    target_format: &str,
+) -> Result<(), String> {
+    let (Some(src), Some(out)) = (source_duration, output_duration) else {
+        return Ok(());
+    };
+    if !src.is_finite() || !out.is_finite() || src <= 1.0 {
+        return Ok(());
+    }
+    let allowed_drop = (src * 0.02).clamp(2.0, 10.0);
+    if out + allowed_drop < src {
+        return Err(format!(
+            "Converted {target_format} audio is unexpectedly shorter than the downloaded source (source: {src:.1}s, output: {out:.1}s). Refusing to mark truncated output as complete."
+        ));
+    }
+    Ok(())
 }
 
 pub fn build_quality_comparison(

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   APP_NAME,
   DEFAULT_OWNER,
@@ -151,26 +152,75 @@ function findNsisArtifacts(installerDir, version) {
   return { exePath, sigPath, signature };
 }
 
+const MSI_METADATA_HELPER_PATH = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  'read-msi-metadata.ps1',
+);
+
+function formatMsiMetadataSummary(metadata) {
+  return `ProductName="${metadata.ProductName}", Manufacturer="${metadata.Manufacturer}", ProductVersion="${metadata.ProductVersion}", UpgradeCode="${metadata.UpgradeCode}"`;
+}
+
 function readMsiPropertiesWindows(msiPath) {
-  const escaped = msiPath.replace(/'/g, "''");
-  const script = [
-    '$installer = New-Object -ComObject WindowsInstaller.Installer',
-    `$db = $installer.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $installer, @('${escaped}', 0))`,
-    '$props = @{}',
-    'foreach ($name in @("ProductName", "ProductVersion", "Manufacturer", "UpgradeCode")) {',
-    '  $view = $db.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $db, @("SELECT Value FROM Property WHERE Property=\x27$name\x27"))',
-    '  $null = $view.GetType().InvokeMember("Execute", "InvokeMethod", $null, $view, $null)',
-    '  $rec = $view.GetType().InvokeMember("Fetch", "InvokeMethod", $null, $view, $null)',
-    '  if ($rec -ne $null) { $props[$name] = [string]$rec.GetType().InvokeMember("StringData", "GetProperty", $null, $rec, @(1)) }',
-    '  $null = $view.GetType().InvokeMember("Close", "InvokeMethod", $null, $view, $null)',
-    '}',
-    '$props | ConvertTo-Json -Compress',
-  ].join('; ');
-  const out = execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
-  return JSON.parse(out);
+  const resolvedMsiPath = path.resolve(msiPath);
+  if (!fs.existsSync(MSI_METADATA_HELPER_PATH)) {
+    throw new Error(`MSI metadata helper script is missing: ${MSI_METADATA_HELPER_PATH}`);
+  }
+  let out;
+  try {
+    out = execFileSync(
+      'pwsh',
+      ['-NoProfile', '-NonInteractive', '-File', MSI_METADATA_HELPER_PATH, '-Path', resolvedMsiPath],
+      {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    ).trim();
+  } catch (err) {
+    const stderr = err?.stderr ? String(err.stderr).trim() : '';
+    const stdout = err?.stdout ? String(err.stdout).trim() : '';
+    const detail = stderr || stdout || err.message;
+    throw new Error(`Failed to inspect MSI metadata for ${resolvedMsiPath}: ${detail}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(out);
+  } catch (err) {
+    throw new Error(
+      `MSI metadata helper returned invalid JSON for ${resolvedMsiPath}: ${err.message} (output: ${out.slice(0, 300)})`,
+    );
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`MSI metadata helper must return a JSON object for ${resolvedMsiPath}.`);
+  }
+  return parsed;
+}
+
+function inspectMsiFile(
+  msiPath,
+  version,
+  { skipMetadataCheck = false, requireMetadataOnNonWindows = false } = {},
+) {
+  const resolvedPath = path.resolve(msiPath);
+  const valid = isValidMsiFile(resolvedPath);
+  if (!valid.ok) {
+    throw new Error(valid.reason);
+  }
+  let metadata = null;
+  if (!skipMetadataCheck) {
+    if (process.platform === 'win32') {
+      metadata = readMsiPropertiesWindows(resolvedPath);
+      const metaCheck = validateMsiMetadata(metadata, { expectedVersion: version });
+      if (!metaCheck.ok) {
+        throw new Error(`Microsoft Store MSI metadata validation failed:\n${metaCheck.errors.join('\n')}`);
+      }
+    } else if (requireMetadataOnNonWindows) {
+      throw new Error(
+        'MSI metadata inspection requires Windows (WindowsInstaller.Installer COM API).',
+      );
+    }
+  }
+  return { msiPath: resolvedPath, size: valid.size, metadata };
 }
 
 function findStoreMsiArtifacts(msiDir, version, { skipMetadataCheck = false } = {}) {
@@ -186,19 +236,28 @@ function findStoreMsiArtifacts(msiDir, version, { skipMetadataCheck = false } = 
     );
   }
   const msiPath = path.join(msiDir, candidates[0]);
-  const valid = isValidMsiFile(msiPath);
-  if (!valid.ok) {
-    throw new Error(valid.reason);
+  return inspectMsiFile(msiPath, version, { skipMetadataCheck });
+}
+
+async function cmdInspectMsi(flags) {
+  const msiPathFlag = flags.path && flags.path !== true ? String(flags.path).trim() : '';
+  if (!msiPathFlag) {
+    throw new Error('--path is required for inspect-msi.');
   }
-  let metadata = null;
-  if (!skipMetadataCheck && process.platform === 'win32') {
-    metadata = readMsiPropertiesWindows(msiPath);
-    const metaCheck = validateMsiMetadata(metadata, { expectedVersion: version });
-    if (!metaCheck.ok) {
-      throw new Error(`Microsoft Store MSI metadata validation failed:\n${metaCheck.errors.join('\n')}`);
-    }
+  const versionFlag = flags.version && flags.version !== true ? String(flags.version).trim() : '';
+  if (!versionFlag) {
+    throw new Error('--version is required for inspect-msi.');
   }
-  return { msiPath, size: valid.size, metadata };
+  const version = normalizeVersion(versionFlag);
+  const skipMetadataCheck = String(flags['skip-msi-metadata-check'] ?? 'false').toLowerCase() === 'true';
+  const { msiPath, size, metadata } = inspectMsiFile(msiPathFlag, version, {
+    skipMetadataCheck,
+    requireMetadataOnNonWindows: true,
+  });
+  console.log(`Verified MSI file: ${msiPath} (${size} bytes)`);
+  if (metadata) {
+    console.log(`Verified MSI metadata: ${formatMsiMetadataSummary(metadata)}`);
+  }
 }
 
 function contentTypeForAsset(name) {
@@ -467,9 +526,7 @@ async function cmdPrepareAssets(flags) {
     msiAssetName = storeMsiAssetName(version, { signed: storeMsiSigned });
     fs.copyFileSync(msiPath, path.join(outDir, msiAssetName));
     if (metadata) {
-      console.log(
-        `Verified MSI metadata: ProductName="${metadata.ProductName}", Manufacturer="${metadata.Manufacturer}", ProductVersion="${metadata.ProductVersion}", UpgradeCode="${metadata.UpgradeCode}"`,
-      );
+      console.log(`Verified MSI metadata: ${formatMsiMetadataSummary(metadata)}`);
     }
   }
 
@@ -763,6 +820,9 @@ async function main() {
     case 'commit-and-tag':
       await cmdCommitAndTag(flags);
       break;
+    case 'inspect-msi':
+      await cmdInspectMsi(flags);
+      break;
     case 'prepare-assets':
       await cmdPrepareAssets(flags);
       break;
@@ -771,7 +831,7 @@ async function main() {
       break;
     default:
       throw new Error(
-        `Unknown command "${command}". Expected one of: preflight, plan, sync-version, verify-version, commit-and-tag, prepare-assets, publish.`,
+        `Unknown command "${command}". Expected one of: preflight, plan, sync-version, verify-version, commit-and-tag, inspect-msi, prepare-assets, publish.`,
       );
   }
 }

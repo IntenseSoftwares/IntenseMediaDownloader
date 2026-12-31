@@ -84,9 +84,9 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
       {
         id: 'mv-actions',
         page: 'music_video',
-        title: 'Preview & Add to Queue',
+        title: 'Preview, Direct Download & Add to Queue',
         description:
-          'Click Preview to inspect track metadata, channel sections, artwork, and available yt-dlp video formats before downloading — or click Add to Queue to resolve and enqueue all pasted lines immediately.',
+          'Click Preview to inspect metadata, channel sections, artwork, and available yt-dlp video formats. In Audio mode, click Direct Download to extract the complete audio directly from the exact submitted URL(s) — bypassing song matching, saved matches, metadata resolvers, and preview (Spotify links require Add to Queue instead). Click Add to Queue for the normal resolved workflow.',
         target: 'mv-action-buttons',
       },
       {
@@ -105,7 +105,7 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
         page: 'music_video',
         title: 'Recent Downloads & queue link',
         description:
-          'Monitor the latest queued items right here — notice ATV badges for verified official YouTube Music Art Tracks and Fallback badges for non-ATV sources. Click View All to open the unified Downloads page.',
+          'Monitor the latest queued items right here — notice Direct badges for explicit Direct Download jobs, ATV badges for verified official YouTube Music Art Tracks, and Fallback badges for non-ATV sources. Click View All to open the unified Downloads page.',
         target: 'mv-recent-downloads',
       },
       {

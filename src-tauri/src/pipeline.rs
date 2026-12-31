@@ -30,9 +30,10 @@ use crate::matcher::{build_spotify_ytm_query, SpotifyLegacyMatcher};
 use crate::models::{
     utc_now_iso, ActivitySummary, ArtistCredit, AudioResolutionStrategy, AuthorizationMode,
     BulkDuplicateMode, BulkImportItem, BulkImportRecord, BulkItemStatus, BulkQueueRequest,
-    BulkQueueResult, CollectionMetadata, ConflictPolicy, DiscoveredPlaylist, DownloadMode,
-    MatchCandidate, MatchDecision, MetadataFreshness, MusicMediaClass, ParsedInput, PreviewResult,
-    QualityMode, ResourceType, SessionManifest, StageStatus, TrackJob, TrackMetadata,
+    BulkQueueResult, CollectionMetadata, ConflictPolicy, DirectAudioQueueItemResult,
+    DirectAudioQueueResult, DiscoveredPlaylist, DownloadMode, MatchCandidate, MatchDecision,
+    MetadataFreshness, MusicMediaClass, ParsedInput, PreviewResult, QualityMode, ResourceType,
+    SessionManifest, StageStatus, TrackJob, TrackMetadata,
 };
 use crate::naming::{build_collection_folder, build_output_path};
 use crate::notifications::prepare_unique_notification;
@@ -45,7 +46,7 @@ use crate::text::{build_search_query, clean_topic_author, sanitize_filename_comp
 use crate::url_parser::{
     as_music_playlist_url, as_music_track_url, as_youtube_playlist_url, as_youtube_track_url,
     extract_playlist_id_from_url, extract_video_id_from_url, is_valid_video_id,
-    normalize_channel_url, parse_input,
+    normalize_channel_url, parse_input, validate_direct_audio_url,
 };
 use crate::ytdlp::{
     extract_video_formats, info_json_to_candidate, pick_best_frame_stream, ControlSignal,
@@ -58,8 +59,8 @@ use crate::ytm_aeri_resolver::{
     PROVENANCE_NATIVE_SONG,
 };
 use crate::ytm_scraper::{
-    extract_best_channel_avatar, extract_best_release_artwork, MusicTrackRow,
-    YouTubeMusicScraper, YtmTarget,
+    extract_best_channel_avatar, extract_best_release_artwork, MusicTrackRow, YouTubeMusicScraper,
+    YtmTarget,
 };
 use async_trait::async_trait;
 use serde_json::Value;
@@ -455,8 +456,10 @@ impl PipelineService {
                             };
                             let col = CollectionMetadata {
                                 name: ytm_info.title,
-                                owner: (!primary_artist.is_empty()).then_some(primary_artist.clone()),
-                                channel_name: (!primary_artist.is_empty()).then_some(primary_artist),
+                                owner: (!primary_artist.is_empty())
+                                    .then_some(primary_artist.clone()),
+                                channel_name: (!primary_artist.is_empty())
+                                    .then_some(primary_artist),
                                 resource_type: ResourceType::Track,
                                 source_provider: "youtube_music".into(),
                                 source_id: Some(vid.clone()),
@@ -497,8 +500,8 @@ impl PipelineService {
             if mode == DownloadMode::Video {
                 available_formats = extract_video_formats(&info);
             }
-            let vid_opt = vid_pre
-                .or_else(|| info.get("id").and_then(|v| v.as_str()).map(str::to_string));
+            let vid_opt =
+                vid_pre.or_else(|| info.get("id").and_then(|v| v.as_str()).map(str::to_string));
             let ytm_info = if mode == DownloadMode::Audio && settings.prefer_youtube_music_audio {
                 if let Some(ref vid) = vid_opt {
                     scraper.inspect_music_track(vid).await.ok()
@@ -562,24 +565,25 @@ impl PipelineService {
                     .and_then(|v| v.as_str())
                     .unwrap_or(""),
             );
-            let (artist_credits, artists_prov) = if !ytm_credits.is_empty() || !ytdlp_credits.is_empty() {
-                let prov = if !ytm_credits.is_empty() {
-                    "ytm_next"
+            let (artist_credits, artists_prov) =
+                if !ytm_credits.is_empty() || !ytdlp_credits.is_empty() {
+                    let prov = if !ytm_credits.is_empty() {
+                        "ytm_next"
+                    } else {
+                        "ytdlp_artist"
+                    };
+                    (merge_artist_credits(&ytm_credits, &ytdlp_credits), prov)
+                } else if !channel.is_empty() {
+                    (
+                        vec![ArtistCredit {
+                            name: channel.clone(),
+                            id: None,
+                        }],
+                        "channel_fallback",
+                    )
                 } else {
-                    "ytdlp_artist"
+                    (Vec::new(), "unavailable")
                 };
-                (merge_artist_credits(&ytm_credits, &ytdlp_credits), prov)
-            } else if !channel.is_empty() {
-                (
-                    vec![ArtistCredit {
-                        name: channel.clone(),
-                        id: None,
-                    }],
-                    "channel_fallback",
-                )
-            } else {
-                (Vec::new(), "unavailable")
-            };
             let artists: Vec<String> = artist_credits.iter().map(|c| c.name.clone()).collect();
             let artist = artists.first().cloned().unwrap_or_default();
             let mut source_ids = HashMap::new();
@@ -737,7 +741,10 @@ impl PipelineService {
         let mut provenance = HashMap::new();
         provenance.insert("artists".to_string(), "ytm_native".to_string());
         if !is_explicit_video {
-            provenance.insert("aeri_source".to_string(), aeri_source_provenance.to_string());
+            provenance.insert(
+                "aeri_source".to_string(),
+                aeri_source_provenance.to_string(),
+            );
         }
         let mut original_metadata = HashMap::new();
         if let Some(orig_vid) = row.original_video_id {
@@ -760,9 +767,7 @@ impl PipelineService {
             primary_artist: primary_artist.clone(),
             artists,
             artist_credits,
-            album: row
-                .album
-                .or_else(|| fallback_album.map(str::to_string)),
+            album: row.album.or_else(|| fallback_album.map(str::to_string)),
             album_artist: artist_fallback.map(str::to_string),
             duration_seconds: row.duration_seconds,
             track_number: Some(position),
@@ -1046,9 +1051,8 @@ impl PipelineService {
                         };
                     // Preserve yt-dlp entry title for non-ATV items so Content-ID mislabeling on OMV/UGC
                     // rows cannot destroy recording qualifiers (e.g. `[Piano]`) before Aeri search.
-                    let row_is_atv = row_opt.is_some_and(|r| {
-                        r.video_type.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV")
-                    });
+                    let row_is_atv = row_opt
+                        .is_some_and(|r| r.video_type.eq_ignore_ascii_case("MUSIC_VIDEO_TYPE_ATV"));
                     let raw_title = row_opt
                         .filter(|_| row_is_atv)
                         .map(|r| r.title.clone())
@@ -1392,8 +1396,7 @@ impl PipelineService {
                             let mut release_cards: Vec<DiscoveredPlaylist> = Vec::new();
                             let mut seen_rel: HashSet<String> = HashSet::new();
                             for shelf in &artist.releases {
-                                let all_cards =
-                                    scraper.fetch_all_artist_releases(shelf, 25).await;
+                                let all_cards = scraper.fetch_all_artist_releases(shelf, 25).await;
                                 for card in all_cards {
                                     let YtmTarget::Album(album_id) = card.target else {
                                         continue;
@@ -2012,7 +2015,10 @@ impl PipelineService {
                             Err(e) => {
                                 svc.logs.warn(
                                     "youtube",
-                                    format!("Could not resolve native album release '{}'", pl.title),
+                                    format!(
+                                        "Could not resolve native album release '{}'",
+                                        pl.title
+                                    ),
                                     e,
                                     None,
                                 );
@@ -2039,7 +2045,10 @@ impl PipelineService {
                                     Err(e) => {
                                         svc.logs.warn(
                                             "youtube",
-                                            format!("Could not resolve release/playlist '{}'", pl.title),
+                                            format!(
+                                                "Could not resolve release/playlist '{}'",
+                                                pl.title
+                                            ),
                                             e,
                                             None,
                                         );
@@ -2135,7 +2144,8 @@ impl PipelineService {
                                 }
                             }
                         } else if mode == DownloadMode::Audio {
-                            rel_icon_status = Some("artwork unavailable (pending validated track)".into());
+                            rel_icon_status =
+                                Some("artwork unavailable (pending validated track)".into());
                         } else if settings_c.icon_first_frame_fallback {
                             if let Some(first_url) =
                                 pl_col.tracks.iter().find_map(|t| t.source_url.clone())
@@ -2366,10 +2376,8 @@ impl PipelineService {
                     StageStatus::Done
                 };
                 job.set_origin_context(collection.source_provider.clone());
-                let origin_label = describe_origin_label(
-                    &collection.source_provider,
-                    &collection.resource_type,
-                );
+                let origin_label =
+                    describe_origin_label(&collection.source_provider, &collection.resource_type);
                 job.track
                     .original_metadata
                     .entry("origin_source_label".to_string())
@@ -2399,6 +2407,203 @@ impl PipelineService {
         }
         self.emit("session-updated", &manifest);
         Ok(manifest)
+    }
+
+    /// Queue one or more user-submitted URLs strictly for **Direct Download** in Audio mode.
+    /// - Zero network calls: never invokes `resolve_preview()`, `yt-dlp` inspection, Aeri,
+    ///   Spotify matching, YouTube Music search, or metadata enrichment.
+    /// - Preserves each URL verbatim (only trimming surrounding whitespace).
+    /// - Creates one independent session & job per valid URL so failures stay isolated.
+    /// - Rejects Spotify URLs/URIs, search text, local paths, playlists, and channels clearly.
+    pub fn queue_direct_audio(
+        &self,
+        raw_inputs: Vec<String>,
+        settings: AppSettings,
+    ) -> Result<DirectAudioQueueResult, String> {
+        let non_empty: Vec<String> = raw_inputs
+            .into_iter()
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        if non_empty.is_empty() {
+            return Err("Enter one or more HTTP/HTTPS media URLs.".to_string());
+        }
+
+        self.sync_settings(&settings);
+        let output_root = PathBuf::from(&settings.output_dir);
+        let mut dir_checked = false;
+
+        let mut queued_count = 0usize;
+        let mut failed_count = 0usize;
+        let mut last_session_id = None;
+        let mut items = Vec::with_capacity(non_empty.len());
+
+        for raw in non_empty {
+            let validated = match validate_direct_audio_url(&raw) {
+                Ok(v) => v,
+                Err(err) => {
+                    failed_count += 1;
+                    items.push(DirectAudioQueueItemResult {
+                        raw_input: raw,
+                        ok: false,
+                        session_id: None,
+                        job_id: None,
+                        provider: None,
+                        error: Some(err),
+                        warning: None,
+                    });
+                    continue;
+                }
+            };
+
+            if !dir_checked {
+                std::fs::create_dir_all(&output_root)
+                    .map_err(|e| format!("Failed creating output directory: {e}"))?;
+                dir_checked = true;
+            }
+
+            let mut source_ids = HashMap::new();
+            if let Some(ref vid) = validated.video_id {
+                source_ids.insert("youtube".to_string(), vid.clone());
+            }
+            let mut original_metadata = HashMap::new();
+            original_metadata.insert(
+                "origin_source_label".to_string(),
+                Value::String("Direct Download".to_string()),
+            );
+            original_metadata.insert("direct_source_audio".to_string(), Value::Bool(true));
+
+            let track = TrackMetadata {
+                title: validated.fallback_title.clone(),
+                primary_artist: String::new(),
+                artists: Vec::new(),
+                artist_credits: Vec::new(),
+                collection_position: Some(1),
+                source_ids,
+                source_url: Some(validated.exact_url.clone()),
+                original_metadata,
+                media_mode: DownloadMode::Audio,
+                ..Default::default()
+            };
+
+            let ses_id = crate::models::new_id("ses");
+            let mut job = TrackJob::new(ses_id.clone(), track.clone());
+            job.set_direct_source_audio(&validated.origin_provider);
+            job.collection_name = Some("Direct Download".to_string());
+            job.target_dir = Some(output_root.to_string_lossy().to_string());
+            job.stages.metadata = StageStatus::Done;
+            job.stages.matching = StageStatus::Pending;
+            job.stages.downloading = StageStatus::Ready;
+            job.match_decision = MatchDecision::UserApproved;
+            job.user_authorized = true;
+            job.authorization_note = "Explicit Direct Download requested by user".to_string();
+            job.source_kind = Some("direct_source_audio".to_string());
+            job.is_fallback_source = false;
+            job.matching_basis =
+                Some("Direct Download — exact submitted source URL (matchers bypassed)".into());
+            job.selection_note = Some("Direct Download (no song matching)".into());
+            job.current_stage = "queued".to_string();
+
+            let cand = MatchCandidate {
+                url: validated.exact_url.clone(),
+                title: validated.fallback_title.clone(),
+                provider: validated.origin_provider.clone(),
+                is_authorized_source: true,
+                authorization_basis: "user_explicit_direct_download".to_string(),
+                confidence: 1.0,
+                matching_basis: job.matching_basis.clone(),
+                selection_note: job.selection_note.clone(),
+                ..Default::default()
+            };
+            job.selected_candidate = Some(cand.clone());
+            job.candidates = vec![cand];
+
+            let job_id = job.job_id.clone();
+            let now = utc_now_iso();
+            let manifest = SessionManifest {
+                session_id: ses_id.clone(),
+                collection: CollectionMetadata {
+                    name: validated.fallback_title.clone(),
+                    resource_type: ResourceType::DirectUrl,
+                    source_provider: validated.origin_provider.clone(),
+                    source_id: validated.video_id.clone(),
+                    source_url: Some(validated.exact_url.clone()),
+                    total_reported: Some(1),
+                    tracks: vec![track],
+                    freshness: MetadataFreshness::Unavailable,
+                    resolver_notes: vec![
+                        "Queued via Direct Download — exact source URL preserved; song matching bypassed."
+                            .to_string(),
+                    ],
+                    is_complete: true,
+                    provenance: vec!["direct_source_audio".to_string()],
+                    media_mode: DownloadMode::Audio,
+                    ..Default::default()
+                },
+                jobs: vec![job],
+                created_at: now.clone(),
+                updated_at: now,
+                status: "pending".to_string(),
+                output_dir: output_root.to_string_lossy().to_string(),
+                audio_format: settings.audio_format.clone(),
+                bitrate_kbps: effective_bitrate(&settings),
+                quality_mode: serde_json::to_value(settings.quality_mode)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| "best_available".into()),
+                media_mode: DownloadMode::Audio,
+            };
+
+            match self.db.save_session_with_queue(&manifest) {
+                Ok(()) => {
+                    let _ = dump_manifest_to_file(&manifest);
+                    if let Some(slot) = self.session_multi_flags.write().ok().as_mut() {
+                        slot.insert(ses_id.clone(), false);
+                    }
+                    self.logs.info(
+                        "download",
+                        "Queued Direct Download audio job (matchers bypassed)",
+                        format!(
+                            "Audio resolution strategy: DirectSourceAudio | Origin provider: {} | URL: {}",
+                            validated.origin_provider, validated.exact_url
+                        ),
+                        Some(job_id.clone()),
+                    );
+                    self.emit("session-updated", &manifest);
+                    self.scheduler
+                        .submit(job_id.clone(), ses_id.clone(), false, false);
+                    queued_count += 1;
+                    last_session_id = Some(ses_id.clone());
+                    items.push(DirectAudioQueueItemResult {
+                        raw_input: raw,
+                        ok: true,
+                        session_id: Some(ses_id),
+                        job_id: Some(job_id),
+                        provider: Some(validated.origin_provider),
+                        error: None,
+                        warning: validated.warning,
+                    });
+                }
+                Err(err) => {
+                    failed_count += 1;
+                    items.push(DirectAudioQueueItemResult {
+                        raw_input: raw,
+                        ok: false,
+                        session_id: None,
+                        job_id: None,
+                        provider: Some(validated.origin_provider),
+                        error: Some(format!("Failed to persist direct download job: {err}")),
+                        warning: validated.warning,
+                    });
+                }
+            }
+        }
+
+        Ok(DirectAudioQueueResult {
+            queued_count,
+            failed_count,
+            last_session_id,
+            items,
+        })
     }
 
     /// Resolve display metadata for a single bulk-import preview row without queueing it.
@@ -3127,8 +3332,22 @@ impl PipelineService {
 
     async fn execute_job(
         &self,
+        job: TrackJob,
+        settings: &AppSettings,
+        control: watch::Receiver<ControlSignal>,
+    ) -> TrackJob {
+        let ytdlp = self.build_ytdlp(settings);
+        self.execute_job_with_extractor(job, settings, &ytdlp, control)
+            .await
+    }
+
+    /// Execute a single `TrackJob` using the supplied `MediaExtractor` (enables deterministic
+    /// mock-based integration tests across the full download -> FFmpeg -> tagging -> verify flow).
+    pub async fn execute_job_with_extractor(
+        &self,
         mut job: TrackJob,
         settings: &AppSettings,
+        ytdlp: &dyn MediaExtractor,
         control: watch::Receiver<ControlSignal>,
     ) -> TrackJob {
         let base_dir = PathBuf::from(
@@ -3136,26 +3355,29 @@ impl PipelineService {
                 .clone()
                 .unwrap_or_else(|| settings.output_dir.clone()),
         );
-        let ytdlp = self.build_ytdlp(settings);
         let ffmpeg = self.build_ffmpeg(settings);
         let enrichers = self.build_enrichers(settings);
         let art_mgr = self.build_artwork_mgr(settings);
 
         if job.media_mode == DownloadMode::Video {
             return self
-                .execute_video_job(job, &base_dir, settings, &ytdlp, &ffmpeg, control)
+                .execute_video_job(job, &base_dir, settings, ytdlp, &ffmpeg, control)
                 .await;
         }
 
+        let is_direct_source =
+            job.effective_audio_strategy() == AudioResolutionStrategy::DirectSourceAudio;
+
         // ── AUDIO MODE WORKFLOW ─────────────────────────────────────────────
-        // Stage 1: Metadata enrichment (non-fatal)
+        // Stage 1: Metadata enrichment (skipped completely for explicit Direct Download jobs)
         job.current_stage = "metadata".into();
         job.stages.metadata = StageStatus::Running;
         self.emit_job(&job);
-        if settings.enrich_metadata && !job.track.title.is_empty() {
+        if !is_direct_source && settings.enrich_metadata && !job.track.title.is_empty() {
             enrichers.enrich_track(&mut job.track).await;
         }
-        if detect_is_likely_playlist_collage(job.track.artwork_url.as_deref()) {
+        if !is_direct_source && detect_is_likely_playlist_collage(job.track.artwork_url.as_deref())
+        {
             job.track.artwork_url = None;
         }
         job.stages.metadata = if job.track.title.is_empty() {
@@ -3173,7 +3395,7 @@ impl PipelineService {
         job.current_stage = "matching".into();
         job.stages.matching = StageStatus::Running;
         self.emit_job(&job);
-        if !self.resolve_audio_match(&mut job, settings, &ytdlp).await {
+        if !self.resolve_audio_match(&mut job, settings, ytdlp).await {
             self.emit_job(&job);
             return job;
         }
@@ -3204,7 +3426,9 @@ impl PipelineService {
         job.error_message = None;
         self.emit_job(&job);
 
-        // Duplicate / conflict policy
+        // Duplicate / conflict policy.
+        // Explicit Direct Download jobs intentionally bypass `detect_duplicates` so a previously
+        // resolved shorter song for the same video ID never hijacks or skips the direct stream.
         let mut target_path = build_output_path(
             &base_dir,
             &job.track,
@@ -3213,7 +3437,7 @@ impl PipelineService {
             "",
             false,
         );
-        if settings.detect_duplicates {
+        if settings.detect_duplicates && !is_direct_source {
             if let Some(dup) = self
                 .db
                 .find_completed_job_by_identity(&job.track.canonical_identity())
@@ -3264,7 +3488,7 @@ impl PipelineService {
 
         // Stage 4: Download audio with retries + partial resume
         let raw_path = match self
-            .download_audio_with_retries(&mut job, &cand.url, settings, &ytdlp, control.clone())
+            .download_audio_with_retries(&mut job, &cand.url, settings, ytdlp, control.clone())
             .await
         {
             Ok(p) => p,
@@ -3272,13 +3496,22 @@ impl PipelineService {
                 return mark_control_exit(job, &control, self);
             }
             Err(err) => {
+                let display_err = if is_direct_source {
+                    format!("Direct source download failed: {err}")
+                } else {
+                    err
+                };
                 job.stages.downloading = StageStatus::Failed;
                 job.current_stage = "download failed".into();
-                job.error_message = Some(err.clone());
+                job.error_message = Some(display_err.clone());
                 self.logs.error(
                     "download",
-                    format!("Audio download failed for '{}'", job.track.title),
-                    err,
+                    if is_direct_source {
+                        format!("Direct source download failed for '{}'", job.track.title)
+                    } else {
+                        format!("Audio download failed for '{}'", job.track.title)
+                    },
+                    display_err,
                     Some(job.job_id.clone()),
                 );
                 self.emit_job(&job);
@@ -3332,7 +3565,7 @@ impl PipelineService {
         // Ordinary YouTube video thumbnails (`i.ytimg.com`, non-ATV frames, 16:9 images)
         // are NEVER eligible as album/release/track artwork in Audio mode.
         let mut art_asset = None;
-        if settings.embed_artwork {
+        if settings.embed_artwork && !is_direct_source {
             job.current_stage = "artwork".into();
             job.stages.artwork = StageStatus::Running;
             self.emit_job(&job);
@@ -3341,16 +3574,15 @@ impl PipelineService {
             let cand_is_catalogue_song = cand.is_catalogue_song() && !cand.is_fallback_source;
 
             let mut art_sources: Vec<(String, ArtworkSourceKind)> = Vec::new();
-            let push_audio_art = |list: &mut Vec<(String, ArtworkSourceKind)>,
-                                  url: &str,
-                                  verified_atv: bool| {
-                let kind = classify_audio_artwork_url(url, verified_atv);
-                if kind.is_eligible_for_release_or_track_audio()
-                    && !detect_is_likely_playlist_collage(Some(url))
-                {
-                    list.push((url.to_string(), kind));
-                }
-            };
+            let push_audio_art =
+                |list: &mut Vec<(String, ArtworkSourceKind)>, url: &str, verified_atv: bool| {
+                    let kind = classify_audio_artwork_url(url, verified_atv);
+                    if kind.is_eligible_for_release_or_track_audio()
+                        && !detect_is_likely_playlist_collage(Some(url))
+                    {
+                        list.push((url.to_string(), kind));
+                    }
+                };
 
             if let Some(ref u) = cand.thumbnail_url {
                 if !cand.is_fallback_source && cand_is_catalogue_song {
@@ -3415,6 +3647,9 @@ impl PipelineService {
                 job.artwork_status = "unavailable (no official square music artwork)".into();
                 job.stages.artwork = StageStatus::Skipped;
             }
+        } else if is_direct_source {
+            job.stages.artwork = StageStatus::Skipped;
+            job.artwork_status = "skipped (direct download)".into();
         } else {
             job.stages.artwork = StageStatus::Skipped;
             job.artwork_status = "disabled".into();
@@ -3515,7 +3750,7 @@ impl PipelineService {
         mut job: TrackJob,
         base_dir: &Path,
         settings: &AppSettings,
-        ytdlp: &YtDlpProcessEngine,
+        ytdlp: &dyn MediaExtractor,
         ffmpeg: &FFmpegTools,
         control: watch::Receiver<ControlSignal>,
     ) -> TrackJob {
@@ -3654,6 +3889,8 @@ impl PipelineService {
     }
 
     /// Route Audio-mode matching strictly by the job's immutable originating resolution strategy.
+    /// - `DirectSourceAudio` -> exact submitted source URL only (bypasses saved approved sources,
+    ///   Aeri, SpotifyLegacy, search, and metadata inspection).
     /// - `DirectYouTubeAeri` -> `resolve_direct_youtube_aeri()` (Aeri Songs search, never SpotifyLegacy)
     /// - `SpotifyLegacy`     -> `resolve_spotify_to_ytm()` (original Spotify matcher, never Aeri)
     /// - `DirectUrl`         -> direct user-supplied URL passthrough
@@ -3661,8 +3898,71 @@ impl PipelineService {
         &self,
         job: &mut TrackJob,
         settings: &AppSettings,
-        ytdlp: &YtDlpProcessEngine,
+        ytdlp: &dyn MediaExtractor,
     ) -> bool {
+        let strategy = job.effective_audio_strategy();
+        if strategy == AudioResolutionStrategy::DirectSourceAudio {
+            let Some(src_url) = job.track.source_url.clone() else {
+                job.stages.matching = StageStatus::Failed;
+                job.current_stage = "match rejected".into();
+                job.error_message =
+                    Some("No direct source URL stored on Direct Download job.".into());
+                return false;
+            };
+            let validated = match validate_direct_audio_url(&src_url) {
+                Ok(v) => v,
+                Err(err) => {
+                    job.stages.matching = StageStatus::Failed;
+                    job.current_stage = "match rejected".into();
+                    job.error_message = Some(err);
+                    return false;
+                }
+            };
+            let note = "Direct Download (no song matching)".to_string();
+            let basis =
+                "Direct Download — exact submitted source URL (matchers bypassed)".to_string();
+            let cand = MatchCandidate {
+                url: validated.exact_url.clone(),
+                title: job.track.title.clone(),
+                uploader: String::new(),
+                channel: String::new(),
+                duration_seconds: job.track.duration_seconds,
+                provider: job.effective_origin_provider().to_string(),
+                thumbnail_url: None,
+                is_authorized_source: true,
+                authorization_basis: "user_explicit_direct_download".into(),
+                confidence: 1.0,
+                matching_basis: Some(basis.clone()),
+                is_fallback_source: false,
+                selection_note: Some(note.clone()),
+                ..Default::default()
+            };
+            job.resolution_strategy = Some(AudioResolutionStrategy::DirectSourceAudio);
+            if job.origin_provider.is_none() && !job.provider.is_empty() {
+                job.origin_provider = Some(job.provider.clone());
+            }
+            job.selected_candidate = Some(cand.clone());
+            job.candidates = vec![cand];
+            job.match_decision = MatchDecision::UserApproved;
+            job.user_authorized = true;
+            job.authorization_note = "Explicit Direct Download requested by user".into();
+            job.source_kind = Some("direct_source_audio".into());
+            job.is_fallback_source = false;
+            job.matching_basis = Some(basis);
+            job.selection_note = Some(note);
+            self.logs.info(
+                "download",
+                "Direct Download bypassed matchers and approved-source lookup",
+                format!(
+                    "Audio resolution strategy: DirectSourceAudio | Origin provider: {} | URL: {}",
+                    job.effective_origin_provider(),
+                    validated.exact_url
+                ),
+                Some(job.job_id.clone()),
+            );
+            return true;
+        }
+
         if job.selected_candidate.is_some() && job.match_decision == MatchDecision::UserApproved {
             return true;
         }
@@ -3677,7 +3977,6 @@ impl PipelineService {
             return true;
         }
 
-        let strategy = job.effective_audio_strategy();
         // Lock strategy on legacy pre-4.3.4 jobs once resolved without overwriting new jobs.
         if job.resolution_strategy.is_none() {
             job.resolution_strategy = Some(strategy);
@@ -3688,6 +3987,7 @@ impl PipelineService {
 
         let scraper = YouTubeMusicScraper::new(settings.network_timeout_seconds);
         match strategy {
+            AudioResolutionStrategy::DirectSourceAudio => unreachable!("handled above"),
             AudioResolutionStrategy::DirectYouTubeAeri => {
                 self.resolve_direct_youtube_aeri(job, settings, &scraper)
                     .await
@@ -3923,22 +4223,21 @@ impl PipelineService {
                     if let Some(ref alb) = ytm_info.album {
                         job.track.album = Some(alb.clone());
                     }
-                    let ytm_raw_credits: Vec<ArtistCredit> =
-                        if !ytm_info.artist_credits.is_empty() {
-                            ytm_info.artist_credits.clone()
-                        } else if let Some(ref art) = ytm_info.artist {
-                            vec![ArtistCredit {
-                                name: art.clone(),
-                                id: None,
-                            }]
-                        } else {
-                            Vec::new()
-                        };
+                    let ytm_raw_credits: Vec<ArtistCredit> = if !ytm_info.artist_credits.is_empty()
+                    {
+                        ytm_info.artist_credits.clone()
+                    } else if let Some(ref art) = ytm_info.artist {
+                        vec![ArtistCredit {
+                            name: art.clone(),
+                            id: None,
+                        }]
+                    } else {
+                        Vec::new()
+                    };
                     let clean_credits = merge_artist_credits(&ytm_raw_credits, &[]);
                     if !clean_credits.is_empty() {
                         job.track.primary_artist = clean_credits[0].name.clone();
-                        job.track.artists =
-                            clean_credits.iter().map(|c| c.name.clone()).collect();
+                        job.track.artists = clean_credits.iter().map(|c| c.name.clone()).collect();
                         job.track.artist_credits = clean_credits;
                         job.track
                             .provenance
@@ -3986,16 +4285,16 @@ impl PipelineService {
                     );
                     job.selected_candidate = Some(cand.clone());
                     job.candidates = vec![cand];
-                    job.track
-                        .provenance
-                        .insert("aeri_source".to_string(), PROVENANCE_NATIVE_SONG.to_string());
+                    job.track.provenance.insert(
+                        "aeri_source".to_string(),
+                        PROVENANCE_NATIVE_SONG.to_string(),
+                    );
                     job.match_decision = MatchDecision::AutoApproved;
                     job.user_authorized = true;
                     job.source_kind = Some("ytm_atv".into());
                     job.media_class = Some(MusicMediaClass::OfficialArtTrack);
-                    job.matching_basis = Some(
-                        "Verified direct YouTube Music Art Track via InnerTube next".into(),
-                    );
+                    job.matching_basis =
+                        Some("Verified direct YouTube Music Art Track via InnerTube next".into());
                     job.is_fallback_source = false;
                     job.selection_note = Some("Official YouTube Music Art Track".into());
                     return true;
@@ -4038,8 +4337,7 @@ impl PipelineService {
                     };
                     if !merged_credits.is_empty() {
                         job.track.primary_artist = merged_credits[0].name.clone();
-                        job.track.artists =
-                            merged_credits.iter().map(|c| c.name.clone()).collect();
+                        job.track.artists = merged_credits.iter().map(|c| c.name.clone()).collect();
                         job.track.artist_credits = merged_credits;
                         job.track
                             .provenance
@@ -4092,7 +4390,7 @@ impl PipelineService {
         &self,
         job: &mut TrackJob,
         settings: &AppSettings,
-        ytdlp: &YtDlpProcessEngine,
+        ytdlp: &dyn MediaExtractor,
         scraper: &YouTubeMusicScraper,
     ) -> bool {
         let source_label = job
@@ -4258,7 +4556,7 @@ impl PipelineService {
         job: &mut TrackJob,
         url: &str,
         settings: &AppSettings,
-        ytdlp: &YtDlpProcessEngine,
+        ytdlp: &dyn MediaExtractor,
         control: watch::Receiver<ControlSignal>,
     ) -> Result<PathBuf, String> {
         let temp_dir = get_temp_downloads_dir();
@@ -4761,7 +5059,10 @@ impl PipelineService {
                             format!(
                                 "{} — {}",
                                 persisted.track.title,
-                                persisted.error_message.as_deref().unwrap_or("Unknown error")
+                                persisted
+                                    .error_message
+                                    .as_deref()
+                                    .unwrap_or("Unknown error")
                             ),
                             Some(persisted.session_id.clone()),
                             Some(persisted.provider.clone()),

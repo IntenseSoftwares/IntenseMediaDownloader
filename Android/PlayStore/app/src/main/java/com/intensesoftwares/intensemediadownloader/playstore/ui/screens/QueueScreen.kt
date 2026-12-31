@@ -246,7 +246,7 @@ fun QueueScreen(
                                 AssistChip(onClick = {}, label = { Text(job.status.label) })
                             }
                             Text(
-                                "${job.route.label} · ${job.outputFormat.uppercase()} · ${job.url}",
+                                "${job.route.label}${if (job.directAudio) " · Direct" else ""} · ${job.outputFormat.uppercase()} · ${job.url}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,

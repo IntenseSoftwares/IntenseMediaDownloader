@@ -217,55 +217,12 @@ class DownloadService : Service() {
                 }
             }
 
-            val published: PublishedMedia = when (job.route) {
-                RouteKind.DIRECT -> {
-                    val raw = app.engine.downloadDirect(preparing, saveMode, isCancelled, isPaused, onProgress)
-                    maybeConvertDownloaded(app, jobId, raw, preparing, saveMode, isStopped)
-                }
-                RouteKind.M3U8 -> {
-                    val raw = runCatching {
-                        app.engine.downloadHls(preparing, saveMode, isCancelled, isPaused, onProgress)
-                    }.getOrElse { err ->
-                        if (err is CancellationException || isStopped()) throw err
-                        val msg = err.message.orEmpty()
-                        if (msg.contains("encrypted", true) || msg.contains("DRM", true)) throw err
-                        // Fall back to yt-dlp for non-DRM HLS playlists using discontinuity/advanced tags
-                        app.ytDlpEngine.download(
-                            job = preparing,
-                            saveMode = saveMode,
-                            isCancelled = isStopped,
-                            onProgress = { pct, _ ->
-                                app.updateJob(
-                                    (app.getJob(jobId) ?: preparing).copy(
-                                        status = JobStatus.DOWNLOADING,
-                                        progressPercent = pct,
-                                        updatedAt = System.currentTimeMillis(),
-                                    ),
-                                )
-                                val now = System.currentTimeMillis()
-                                if (now - lastProgressNotifMs >= 450L) {
-                                    lastProgressNotifMs = now
-                                    updateForegroundNotification(app, preparing.title, "HLS $pct%", pct)
-                                }
-                            },
-                        )
-                    }
-                    maybeConvertDownloaded(app, jobId, raw, preparing, saveMode, isStopped)
-                }
-                RouteKind.UNSUPPORTED -> error("Unsupported URL scheme.")
-                else -> app.ytDlpEngine.download(
+            val published: PublishedMedia = if (preparing.directAudio) {
+                if (preparing.route == RouteKind.SPOTIFY) error(LinkClassifier.DIRECT_SPOTIFY_UNSUPPORTED_MESSAGE)
+                app.ytDlpEngine.download(
                     job = preparing,
                     saveMode = saveMode,
                     isCancelled = isStopped,
-                    onResolving = {
-                        app.updateJob(
-                            (app.getJob(jobId) ?: preparing).copy(
-                                status = JobStatus.RESOLVING,
-                                updatedAt = System.currentTimeMillis(),
-                            ),
-                        )
-                        updateForegroundNotification(app, preparing.title, "Resolving metadata…", -1)
-                    },
                     onProgress = { pct, line ->
                         val converting = line.contains("[ExtractAudio]", true) ||
                             line.contains("[Merger]", true) ||
@@ -280,11 +237,81 @@ class DownloadService : Service() {
                         val now = System.currentTimeMillis()
                         if (now - lastProgressNotifMs >= 450L) {
                             lastProgressNotifMs = now
-                            val label = if (converting) "Converting…" else "$pct%"
+                            val label = if (converting) "Converting…" else "Direct $pct%"
                             updateForegroundNotification(app, preparing.title, label, pct)
                         }
                     },
                 )
+            } else {
+                when (job.route) {
+                    RouteKind.DIRECT -> {
+                        val raw = app.engine.downloadDirect(preparing, saveMode, isCancelled, isPaused, onProgress)
+                        maybeConvertDownloaded(app, jobId, raw, preparing, saveMode, isStopped)
+                    }
+                    RouteKind.M3U8 -> {
+                        val raw = runCatching {
+                            app.engine.downloadHls(preparing, saveMode, isCancelled, isPaused, onProgress)
+                        }.getOrElse { err ->
+                            if (err is CancellationException || isStopped()) throw err
+                            val msg = err.message.orEmpty()
+                            if (msg.contains("encrypted", true) || msg.contains("DRM", true)) throw err
+                            // Fall back to yt-dlp for non-DRM HLS playlists using discontinuity/advanced tags
+                            app.ytDlpEngine.download(
+                                job = preparing,
+                                saveMode = saveMode,
+                                isCancelled = isStopped,
+                                onProgress = { pct, _ ->
+                                    app.updateJob(
+                                        (app.getJob(jobId) ?: preparing).copy(
+                                            status = JobStatus.DOWNLOADING,
+                                            progressPercent = pct,
+                                            updatedAt = System.currentTimeMillis(),
+                                        ),
+                                    )
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastProgressNotifMs >= 450L) {
+                                        lastProgressNotifMs = now
+                                        updateForegroundNotification(app, preparing.title, "HLS $pct%", pct)
+                                    }
+                                },
+                            )
+                        }
+                        maybeConvertDownloaded(app, jobId, raw, preparing, saveMode, isStopped)
+                    }
+                    RouteKind.UNSUPPORTED -> error("Unsupported URL scheme.")
+                    else -> app.ytDlpEngine.download(
+                        job = preparing,
+                        saveMode = saveMode,
+                        isCancelled = isStopped,
+                        onResolving = {
+                            app.updateJob(
+                                (app.getJob(jobId) ?: preparing).copy(
+                                    status = JobStatus.RESOLVING,
+                                    updatedAt = System.currentTimeMillis(),
+                                ),
+                            )
+                            updateForegroundNotification(app, preparing.title, "Resolving metadata…", -1)
+                        },
+                        onProgress = { pct, line ->
+                            val converting = line.contains("[ExtractAudio]", true) ||
+                                line.contains("[Merger]", true) ||
+                                line.contains("[VideoConvertor]", true)
+                            app.updateJob(
+                                (app.getJob(jobId) ?: preparing).copy(
+                                    status = if (converting) JobStatus.CONVERTING else JobStatus.DOWNLOADING,
+                                    progressPercent = pct,
+                                    updatedAt = System.currentTimeMillis(),
+                                ),
+                            )
+                            val now = System.currentTimeMillis()
+                            if (now - lastProgressNotifMs >= 450L) {
+                                lastProgressNotifMs = now
+                                val label = if (converting) "Converting…" else "$pct%"
+                                updateForegroundNotification(app, preparing.title, label, pct)
+                            }
+                        },
+                    )
+                }
             }
 
             if (isCancelled()) throw CancellationException("Cancelled.")

@@ -6,9 +6,188 @@ use crate::constants::{
 use crate::models::{DownloadMode, ParsedInput, ResourceType};
 use once_cell::sync::Lazy;
 use regex::Regex;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::Path;
 use url::Url;
+
+pub const DIRECT_DOWNLOAD_SPOTIFY_ERROR: &str =
+    "Direct extraction is not available for Spotify links. Spotify URLs are not raw downloadable media streams — use Add to Queue for normal Spotify matching.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedDirectAudioUrl {
+    /// Exact user-submitted URL with only surrounding whitespace trimmed.
+    /// Never rewritten, canonicalized, or substituted.
+    pub exact_url: String,
+    /// Honest origin provider label derived without altering `exact_url`.
+    pub origin_provider: String,
+    /// Extracted YouTube video ID if the URL refers to a single YouTube/YTM video.
+    pub video_id: Option<String>,
+    /// Safe deterministic title requiring zero network metadata inspection.
+    pub fallback_title: String,
+    /// Optional non-fatal user warning (e.g. single-video `--no-playlist` note).
+    pub warning: Option<String>,
+}
+
+/// Strictly validate a user-submitted line for Audio **Direct Download** without
+/// making any network request, invoking any resolver, or rewriting the URL.
+pub fn validate_direct_audio_url(raw_input: &str) -> Result<ValidatedDirectAudioUrl, String> {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() {
+        return Err("Empty line — enter a supported HTTP/HTTPS media URL.".to_string());
+    }
+    if trimmed.to_ascii_lowercase().starts_with("spotify:") {
+        return Err(DIRECT_DOWNLOAD_SPOTIFY_ERROR.to_string());
+    }
+    if is_local_path_like(trimmed) {
+        return Err(
+            "Local file paths are not supported by Direct Download. Enter an HTTP/HTTPS media URL."
+                .to_string(),
+        );
+    }
+
+    let parsed = Url::parse(trimmed).map_err(|_| {
+        "Enter a valid HTTP/HTTPS media URL. Search text, local paths, and Spotify URIs are not supported by Direct Download."
+            .to_string()
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(
+            "Only http:// and https:// media URLs are supported by Direct Download.".to_string(),
+        );
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(
+            "URLs containing embedded credentials are not supported by Direct Download."
+                .to_string(),
+        );
+    }
+    let raw_host = parsed
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| "URL must include a valid host name.".to_string())?;
+    let host = raw_host
+        .strip_prefix("www.")
+        .or_else(|| raw_host.strip_prefix("m."))
+        .unwrap_or(raw_host.as_str())
+        .to_string();
+
+    if host == "spotify.link" || host == "spotify.com" || host.ends_with(".spotify.com") {
+        return Err(DIRECT_DOWNLOAD_SPOTIFY_ERROR.to_string());
+    }
+
+    let is_youtube = host == "music.youtube.com"
+        || host == "youtube.com"
+        || host == "youtu.be"
+        || host.ends_with(".youtube.com");
+
+    let short_hash = short_url_hash(trimmed);
+    if is_youtube {
+        let origin_provider = if host == "music.youtube.com" {
+            "youtube_music"
+        } else {
+            "youtube"
+        }
+        .to_string();
+        let video_id = extract_video_id_from_url(trimmed);
+        let playlist_id = extract_playlist_id_from_url(trimmed);
+        let path_low = parsed.path().to_ascii_lowercase();
+        let first_seg = path_low.split('/').find(|s| !s.is_empty()).unwrap_or("");
+
+        if path_low.starts_with("/playlist") || (playlist_id.is_some() && video_id.is_none()) {
+            return Err(
+                "Direct Download extracts a single media URL (--no-playlist) and does not expand playlists. Use Preview or Add to Queue for playlists."
+                    .to_string(),
+            );
+        }
+        if video_id.is_none()
+            && (first_seg.starts_with('@')
+                || matches!(
+                    first_seg,
+                    "channel" | "c" | "user" | "browse" | "results" | "feed"
+                ))
+        {
+            return Err(
+                "Direct Download requires a single video or media URL, not a channel or browse page. Use Preview or Add to Queue for channels."
+                    .to_string(),
+            );
+        }
+        let Some(vid) = video_id else {
+            return Err(
+                "Could not find a single video ID in this YouTube URL. Use Preview or Add to Queue for playlists or channels."
+                    .to_string(),
+            );
+        };
+        let warning = playlist_id.as_ref().map(|_| {
+            "URL also contains a playlist parameter. Direct Download uses --no-playlist and extracts only this single video."
+                .to_string()
+        });
+        let fallback_title = if origin_provider == "youtube_music" {
+            format!("YouTube Music Audio ({vid})")
+        } else {
+            format!("YouTube Audio ({vid})")
+        };
+        return Ok(ValidatedDirectAudioUrl {
+            exact_url: trimmed.to_string(),
+            origin_provider,
+            video_id: Some(vid),
+            fallback_title,
+            warning,
+        });
+    }
+
+    let origin_provider = classify_other_host(&host).to_string();
+    let last_seg = parsed
+        .path_segments()
+        .and_then(|mut segs| segs.rfind(|s| !s.is_empty()))
+        .unwrap_or("");
+    let stem = last_seg
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(last_seg)
+        .replace(['%', '+', '_', '-'], " ")
+        .trim()
+        .to_string();
+    let fallback_title = if stem.len() >= 3 && stem.chars().any(|c| c.is_alphanumeric()) {
+        let clipped: String = stem.chars().take(60).collect();
+        format!("{clipped} ({short_hash})")
+    } else {
+        format!("{host} Audio ({short_hash})")
+    };
+
+    Ok(ValidatedDirectAudioUrl {
+        exact_url: trimmed.to_string(),
+        origin_provider,
+        video_id: None,
+        fallback_title,
+        warning: None,
+    })
+}
+
+fn is_local_path_like(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    if low.starts_with("file:") || s.starts_with('/') || s.starts_with('\\') {
+        return true;
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        return true;
+    }
+    Path::new(s).exists()
+}
+
+fn short_url_hash(url: &str) -> String {
+    let digest = Sha256::digest(url.as_bytes());
+    let mut out = String::with_capacity(8);
+    for b in &digest[..4] {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
 
 static SPOTIFY_URI_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)^spotify:(track|album|playlist|artist|episode|show):([A-Za-z0-9]{22})$")

@@ -107,6 +107,35 @@ class ImdApplication : Application() {
         return job
     }
 
+    /**
+     * Queue a single validated URL strictly for Audio Direct Download without rewriting
+     * the URL or routing through Spotify/metadata resolvers.
+     */
+    fun enqueueDirectAudioUrl(
+        rawUrl: String,
+        outputFormat: String,
+        qualityHint: String,
+    ): Result<Pair<DownloadJob, String?>> {
+        val validated = UrlClassifier.validateDirectAudioUrl(rawUrl).getOrElse {
+            return Result.failure(it)
+        }
+        val job = DownloadJob(
+            id = "aj_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+            url = validated.exactUrl,
+            title = validated.fallbackTitle,
+            route = validated.route,
+            mode = MediaMode.AUDIO,
+            outputFormat = outputFormat,
+            qualityHint = qualityHint,
+            status = JobStatus.QUEUED,
+            directAudio = true,
+        )
+        db.upsertJob(job)
+        _jobs.value = db.listJobs(300)
+        DownloadForegroundService.enqueue(this, job.id)
+        return Result.success(job to validated.warning)
+    }
+
     fun updateJob(job: DownloadJob) {
         db.upsertJob(job)
         _jobs.value = db.listJobs(300)

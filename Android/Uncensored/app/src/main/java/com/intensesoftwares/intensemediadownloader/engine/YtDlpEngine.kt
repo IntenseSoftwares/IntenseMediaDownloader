@@ -10,6 +10,63 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 
+internal data class YtDlpCommandPlan(
+    val targetInput: String,
+    val options: List<Pair<String, String?>>,
+)
+
+internal object YtDlpRequestPlanner {
+    fun buildPlan(job: DownloadJob, tempDir: File): YtDlpCommandPlan {
+        if (job.directAudio) {
+            if (job.route == RouteKind.SPOTIFY) {
+                error(UrlClassifier.DIRECT_SPOTIFY_UNSUPPORTED_MESSAGE)
+            }
+            val fmt = job.outputFormat.lowercase().ifBlank { "mp3" }
+            val safeFmt = if (fmt in setOf("mp3", "m4a", "opus", "flac", "wav")) fmt else "mp3"
+            val opts = mutableListOf<Pair<String, String?>>(
+                "--no-playlist" to null,
+                "--no-mtime" to null,
+                "-f" to "bestaudio/best",
+                "-o" to File(tempDir, "%(title).120s.%(ext)s").absolutePath,
+                "-x" to null,
+                "--audio-format" to safeFmt,
+                "--audio-quality" to "0",
+                "--embed-metadata" to null,
+            )
+            return YtDlpCommandPlan(targetInput = job.url, options = opts)
+        }
+
+        val targetInput = if (job.route == RouteKind.SPOTIFY) {
+            SpotifyResolver.resolvePublicTrack(job.url).getOrThrow().ytmSearchQuery
+        } else {
+            job.url
+        }
+        val opts = mutableListOf<Pair<String, String?>>(
+            "--no-mtime" to null,
+            "-o" to File(tempDir, "%(title).120s.%(ext)s").absolutePath,
+        )
+        if (job.mode == MediaMode.AUDIO || job.route == RouteKind.SPOTIFY || job.route == RouteKind.YOUTUBE_MUSIC) {
+            val fmt = job.outputFormat.lowercase().ifBlank { "mp3" }
+            opts.add("-x" to null)
+            opts.add("--audio-format" to if (fmt in setOf("mp3", "m4a", "opus", "flac", "wav")) fmt else "mp3")
+            opts.add("--audio-quality" to "0")
+            opts.add("--embed-metadata" to null)
+        } else {
+            val q = job.qualityHint.toIntOrNull()
+            if (q != null && q > 0) {
+                opts.add("-f" to "bv*[height<=$q]+ba/b[height<=$q]/best")
+            } else {
+                opts.add("-f" to "bv*+ba/best")
+            }
+            val container = job.outputFormat.lowercase()
+            if (container in setOf("mp4", "mkv", "webm")) {
+                opts.add("--merge-output-format" to container)
+            }
+        }
+        return YtDlpCommandPlan(targetInput = targetInput, options = opts)
+    }
+}
+
 class YtDlpEngine(private val context: Context) {
     @Volatile
     private var initialized = false
@@ -48,32 +105,10 @@ class YtDlpEngine(private val context: Context) {
         // then publish the finished media atomically into public Download/IMD/<Category>/.
         val tempDir = MediaStorageHelper.tempWorkDir(context, job.id)
         try {
-            val targetInput = if (job.route == RouteKind.SPOTIFY) {
-                SpotifyResolver.resolvePublicTrack(job.url).getOrThrow().ytmSearchQuery
-            } else {
-                job.url
-            }
-
-            val req = YoutubeDLRequest(targetInput).apply {
-                addOption("--no-mtime")
-                addOption("-o", File(tempDir, "%(title).120s.%(ext)s").absolutePath)
-                if (job.mode == MediaMode.AUDIO || job.route == RouteKind.SPOTIFY || job.route == RouteKind.YOUTUBE_MUSIC) {
-                    val fmt = job.outputFormat.lowercase().ifBlank { "mp3" }
-                    addOption("-x")
-                    addOption("--audio-format", if (fmt in setOf("mp3", "m4a", "opus", "flac", "wav")) fmt else "mp3")
-                    addOption("--audio-quality", "0")
-                    addOption("--embed-metadata")
-                } else {
-                    val q = job.qualityHint.toIntOrNull()
-                    if (q != null && q > 0) {
-                        addOption("-f", "bv*[height<=$q]+ba/b[height<=$q]/best")
-                    } else {
-                        addOption("-f", "bv*+ba/best")
-                    }
-                    val container = job.outputFormat.lowercase()
-                    if (container in setOf("mp4", "mkv", "webm")) {
-                        addOption("--merge-output-format", container)
-                    }
+            val plan = YtDlpRequestPlanner.buildPlan(job, tempDir)
+            val req = YoutubeDLRequest(plan.targetInput).apply {
+                for ((flag, value) in plan.options) {
+                    if (value != null) addOption(flag, value) else addOption(flag)
                 }
             }
 

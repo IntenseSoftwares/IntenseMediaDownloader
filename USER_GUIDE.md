@@ -14,6 +14,18 @@ Open **Music & Video** (formerly Dashboard) to download music and videos from Sp
   - Merges separate video and audio streams with FFmpeg without unnecessary re-encoding.
   - Spotify links cannot be downloaded as YouTube videos; when pasted in Video Mode, the app offers a one-click switch to Audio Mode.
 
+### Explicit **Direct Download** (Audio Mode)
+
+Click **Direct Download** in **Audio Mode** (Windows **Music & Video**, **Android Uncensored +**, and **Android Play Store**) when you want the complete audio from the **exact submitted URL** — for example, a long creator-uploaded mashup, DJ mix, or live recording that should not be matched to a shorter catalogue track:
+
+- Preserves each submitted HTTP/HTTPS URL verbatim (host, path, query parameters, and video ID) and trims only surrounding whitespace.
+- Bypasses **Preview**, stale preview selections, metadata inspection/enrichment, saved approved-source overrides, duplicate skipping against previously resolved tracks, Aeri resolution, and Spotify matching.
+- Passes `--no-playlist` and `bestaudio/best` straight to `yt-dlp` with no duration cap or trimming, then converts/tags using your selected audio format, bitrate/quality, and output folder. On Windows, FFprobe rejects converted outputs that are materially shorter than the downloaded source.
+- Supports multiple pasted URL lines independently, reporting exact queued counts and preserving per-item errors without silently dropping lines.
+- **Spotify limitation:** Spotify URLs and URIs are not raw downloadable media streams. Direct Download does **not** route Spotify links into Spotify matching; it returns an actionable error and leaves normal **Add to Queue** / **Download** Spotify matching unchanged.
+- Dedicated playlists, channels, search text, and local file paths are rejected explicitly; URLs with both a video ID and `list=` download only the single video (`--no-playlist`) with a warning.
+- Hidden in Video Mode; standard **Preview** and **Add to Queue** behavior remains unchanged.
+
 ## Clipboard & Importing Links
 
 - Automatic clipboard reading is **OFF by default**.

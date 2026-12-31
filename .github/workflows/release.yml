@@ -230,12 +230,33 @@ jobs:
             throw "VBScript (cscript.exe) is required by Tauri's WiX MSI bundler and is missing on this runner."
           }
 
-          $hasCert = (-not [string]::IsNullOrWhiteSpace($env:WIN_SIGN_CERT_B64)) -and (-not [string]::IsNullOrWhiteSpace($env:WIN_SIGN_CERT_PW))
+          $hasCertB64 = -not [string]::IsNullOrWhiteSpace($env:WIN_SIGN_CERT_B64)
+          $hasCertPw = -not [string]::IsNullOrWhiteSpace($env:WIN_SIGN_CERT_PW)
+          if ($hasCertB64 -xor $hasCertPw) {
+            throw "Incomplete Authenticode configuration: both WINDOWS_SIGN_CERT_BASE64 and WINDOWS_SIGN_CERT_PASSWORD must be configured together."
+          }
+          $hasCert = $hasCertB64 -and $hasCertPw
           $pfxPath = $null
           $signtool = $null
           if ($hasCert) {
             $pfxPath = Join-Path $env:RUNNER_TEMP "imd-codesign.pfx"
             [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WIN_SIGN_CERT_B64))
+            $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfxPath, $env:WIN_SIGN_CERT_PW)
+            try {
+              if (-not $cert.HasPrivateKey) {
+                throw "Configured WINDOWS_SIGN_CERT_BASE64 PFX does not contain a private key."
+              }
+              $nowUtc = [DateTime]::UtcNow
+              if ($cert.NotAfter.ToUniversalTime() -lt $nowUtc) {
+                throw "Configured WINDOWS_SIGN_CERT_BASE64 certificate expired on $($cert.NotAfter.ToUniversalTime().ToString('o'))."
+              }
+              if ($cert.NotBefore.ToUniversalTime() -gt $nowUtc) {
+                throw "Configured WINDOWS_SIGN_CERT_BASE64 certificate is not valid until $($cert.NotBefore.ToUniversalTime().ToString('o'))."
+              }
+              Write-Host "Validated Authenticode signing certificate PFX (expires $($cert.NotAfter.ToUniversalTime().ToString('yyyy-MM-dd')) UTC)."
+            } finally {
+              $cert.Dispose()
+            }
             $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue |
               Where-Object { $_.FullName -match "\\x64\\" } |
               Sort-Object FullName -Descending |
@@ -288,48 +309,99 @@ jobs:
               Write-Host "::warning::No trusted Windows Authenticode signing certificate configured. Labeling Store MSI as UNSIGNED."
             }
 
-            # Inspect MSI metadata via Windows Installer COM.
-            $installer = New-Object -ComObject WindowsInstaller.Installer
-            $db = $installer.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $installer, @($stagedMsi, 0))
-            $props = @{}
-            foreach ($name in @("ProductName", "ProductVersion", "Manufacturer", "UpgradeCode")) {
-              $view = $db.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $db, @("SELECT Value FROM Property WHERE Property='$name'"))
-              $null = $view.GetType().InvokeMember("Execute", "InvokeMethod", $null, $view, $null)
-              $rec = $view.GetType().InvokeMember("Fetch", "InvokeMethod", $null, $view, $null)
-              if ($rec -ne $null) { $props[$name] = [string]$rec.GetType().InvokeMember("StringData", "GetProperty", $null, $rec, @(1)) }
-              $null = $view.GetType().InvokeMember("Close", "InvokeMethod", $null, $view, $null)
-            }
-            Write-Host "MSI Metadata: $($props | ConvertTo-Json -Compress)"
-            if ($props["ProductVersion"] -ne $ver) {
-              throw "MSI ProductVersion ($($props['ProductVersion'])) does not match release version ($ver)."
-            }
-            if ($props["UpgradeCode"].ToUpper() -ne "{B6A67BB2-93B8-5421-A3F4-99169FEDFBBA}") {
-              throw "MSI UpgradeCode mismatch: $($props['UpgradeCode'])"
+            # Inspect MSI header and metadata via the shared CLI inspector and PowerShell COM helper.
+            node scripts/release/cli.mjs inspect-msi --path $stagedMsi --version $ver
+            if ($LASTEXITCODE -ne 0) {
+              throw "Microsoft Store MSI metadata inspection failed with exit code $LASTEXITCODE"
             }
 
             # Test silent install and uninstall on the disposable runner.
+            function Assert-MsiExecExitCode {
+              param([int]$ExitCode, [string]$Action, [string]$LogPath)
+              if ($ExitCode -eq 0) {
+                Write-Host "Silent MSI $Action succeeded (exit code 0)."
+                return
+              }
+              if ($ExitCode -eq 3010) {
+                Write-Host "::warning::Silent MSI $Action succeeded with reboot required (exit code 3010 / ERROR_SUCCESS_REBOOT_REQUIRED)."
+                return
+              }
+              Write-Host "Last 60 lines of MSI $Action log ($LogPath):"
+              Get-Content -LiteralPath $LogPath -Tail 60 -ErrorAction SilentlyContinue | Write-Host
+              throw "Silent MSI $Action failed with exit code $ExitCode"
+            }
+
+            function Get-InstalledAppEntries {
+              $roots = @(
+                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+                "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*",
+                "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
+              )
+              $matches = @()
+              foreach ($root in $roots) {
+                $items = Get-ItemProperty -Path $root -ErrorAction SilentlyContinue |
+                  Where-Object { $_.DisplayName -eq "Intense Media Downloader" -and $_.WindowsInstaller -eq 1 }
+                if ($items) { $matches += $items }
+              }
+              return $matches
+            }
+
             $installLog = Join-Path $env:RUNNER_TEMP "msi-install.log"
             $uninstallLog = Join-Path $env:RUNNER_TEMP "msi-uninstall.log"
             $pInstall = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/i", "`"$stagedMsi`"", "/quiet", "/norestart", "/L*V", "`"$installLog`"") -Wait -PassThru
-            if ($pInstall.ExitCode -ne 0) {
-              Get-Content $installLog -Tail 40 -ErrorAction SilentlyContinue | Write-Host
-              throw "Silent MSI install failed with exit code $($pInstall.ExitCode)"
+            Assert-MsiExecExitCode -ExitCode $pInstall.ExitCode -Action "install" -LogPath $installLog
+
+            $installedEntries = @(Get-InstalledAppEntries)
+            $installedCandidates = [System.Collections.Generic.List[string]]::new()
+            foreach ($entry in $installedEntries) {
+              if ($entry.InstallLocation) {
+                $installedCandidates.Add((Join-Path $entry.InstallLocation "intense-media-downloader.exe"))
+              }
+              if ($entry.DisplayIcon) {
+                $iconPath = ($entry.DisplayIcon -replace ',\s*-?\d+\s*$', '').Trim().Trim('"')
+                if ($iconPath.ToLowerInvariant().EndsWith('.exe')) {
+                  $installedCandidates.Add($iconPath)
+                }
+              }
             }
-            $installedCandidates = @(
-              "$env:ProgramFiles\Intense Media Downloader\intense-media-downloader.exe",
-              "$env:LOCALAPPDATA\Intense Media Downloader\intense-media-downloader.exe"
-            )
-            $foundInstalled = $installedCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            $installedCandidates.Add("$env:ProgramFiles\Intense Media Downloader\intense-media-downloader.exe")
+            $installedCandidates.Add("${env:ProgramFiles(x86)}\Intense Media Downloader\intense-media-downloader.exe")
+            $installedCandidates.Add("$env:LOCALAPPDATA\Intense Media Downloader\intense-media-downloader.exe")
+            $installedCandidates.Add("$env:LOCALAPPDATA\Programs\Intense Media Downloader\intense-media-downloader.exe")
+
+            $foundInstalled = $installedCandidates |
+              Select-Object -Unique |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+              Select-Object -First 1
             if (-not $foundInstalled) {
-              throw "Silent MSI install exited 0 but executable was not found in expected directories."
+              Write-Host "Checked install candidate paths: $(($installedCandidates | Select-Object -Unique) -join '; ')"
+              Write-Host "Matching MSI uninstall registry entries: $($installedEntries.Count)"
+              Get-Content -LiteralPath $installLog -Tail 60 -ErrorAction SilentlyContinue | Write-Host
+              throw "Silent MSI install reported success ($($pInstall.ExitCode)) but installed executable was not found."
             }
-            Write-Host "Verified silent MSI install at: $foundInstalled"
+            $installedSize = (Get-Item -LiteralPath $foundInstalled).Length
+            if ($installedSize -le 0) {
+              throw "Installed executable is empty: $foundInstalled"
+            }
+            Write-Host "Verified silent MSI install at: $foundInstalled ($installedSize bytes)"
+            if ($installedEntries.Count -gt 0) {
+              Write-Host "Verified Windows Installer uninstall registry registration ($($installedEntries.Count) entry/entries)."
+            }
+
+            $uninstallKeyPaths = @($installedEntries | ForEach-Object { $_.PSPath } | Where-Object { $_ })
             $pUninstall = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/x", "`"$stagedMsi`"", "/quiet", "/norestart", "/L*V", "`"$uninstallLog`"") -Wait -PassThru
-            if ($pUninstall.ExitCode -ne 0) {
-              Get-Content $uninstallLog -Tail 40 -ErrorAction SilentlyContinue | Write-Host
-              throw "Silent MSI uninstall failed with exit code $($pUninstall.ExitCode)"
+            Assert-MsiExecExitCode -ExitCode $pUninstall.ExitCode -Action "uninstall" -LogPath $uninstallLog
+
+            if (Test-Path -LiteralPath $foundInstalled) {
+              Get-Content -LiteralPath $uninstallLog -Tail 60 -ErrorAction SilentlyContinue | Write-Host
+              throw "Silent MSI uninstall reported success ($($pUninstall.ExitCode)) but executable still exists: $foundInstalled"
             }
-            Write-Host "Verified silent MSI uninstall (exit code 0)."
+            $remainingKeyPaths = @($uninstallKeyPaths | Where-Object { Test-Path -LiteralPath $_ })
+            if ($remainingKeyPaths.Count -gt 0) {
+              Get-Content -LiteralPath $uninstallLog -Tail 60 -ErrorAction SilentlyContinue | Write-Host
+              throw "Silent MSI uninstall reported success ($($pUninstall.ExitCode)) but uninstall registry key(s) remain: $($remainingKeyPaths -join ', ')"
+            }
+            Write-Host "Verified silent MSI uninstall removed executable and registry registration."
 
             "msi_dir=$msiStage" >> $env:GITHUB_OUTPUT
             "msi_signed=$msiSigned" >> $env:GITHUB_OUTPUT

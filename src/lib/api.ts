@@ -23,6 +23,7 @@ import type {
   DependencyReport,
   DeviceConnectStatus,
   DependencyStatus,
+  DirectAudioQueueResult,
   DirectDownloadJob,
   DirectInspectResult,
   DownloadMode,
@@ -144,6 +145,9 @@ export const api = {
       selectedPlaylistIds: selectedPlaylistIds ?? null,
       selectedFormatId: selectedFormatId ?? null,
     }),
+
+  queueDirectAudio: (rawInputs: string[]) =>
+    invoke<DirectAudioQueueResult>('queue_direct_audio', { rawInputs }),
 
   pauseJob: (jobId: string) => invoke<void>('pause_job', { jobId }),
   cancelJob: (jobId: string) => invoke<void>('cancel_job', { jobId }),

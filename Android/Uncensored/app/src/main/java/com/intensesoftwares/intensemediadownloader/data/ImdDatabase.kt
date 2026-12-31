@@ -34,6 +34,7 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                 mime_type TEXT,
                 relative_path TEXT,
                 error_message TEXT,
+                direct_audio INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             )
@@ -72,6 +73,9 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
             runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN mime_type TEXT") }
             runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN relative_path TEXT") }
         }
+        if (oldVersion < 3) {
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN direct_audio INTEGER NOT NULL DEFAULT 0") }
+        }
     }
 
     fun upsertJob(job: DownloadJob) {
@@ -90,6 +94,7 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
             put("mime_type", job.mimeType)
             put("relative_path", job.relativePath)
             put("error_message", job.errorMessage)
+            put("direct_audio", if (job.directAudio) 1 else 0)
             put("created_at", job.createdAt)
             put("updated_at", job.updatedAt)
         }
@@ -121,6 +126,7 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                         mimeType = c.getColumnIndex("mime_type").takeIf { it >= 0 }?.let { c.getString(it) },
                         relativePath = c.getColumnIndex("relative_path").takeIf { it >= 0 }?.let { c.getString(it) },
                         errorMessage = c.getString(c.getColumnIndexOrThrow("error_message")),
+                        directAudio = c.getColumnIndex("direct_audio").takeIf { it >= 0 }?.let { c.getInt(it) != 0 } ?: false,
                         createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
                         updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at")),
                     ),
@@ -279,6 +285,6 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
 
     companion object {
         private const val DB_NAME = "imd_uncensored.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }

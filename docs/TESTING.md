@@ -4,7 +4,7 @@
 
 ```powershell
 # Frontend unit tests, release script tests, type-check, and build verification
-node --test src/lib/windowTitle.test.mjs src/lib/format.test.mjs src/lib/cookieProfile.test.mjs
+node --test src/lib/windowTitle.test.mjs src/lib/format.test.mjs src/lib/cookieProfile.test.mjs src/lib/directDownload.test.mjs
 node --test scripts/release/release.test.mjs
 npm run check
 npm run build
@@ -22,6 +22,7 @@ Remove `dist/` and `src-tauri/target/` afterward if keeping a clean source-only 
 ## Current Integration Test Suites (`src-tauri/tests/`)
 
 - `audio_strategy_separation.rs`
+- `direct_source_audio.rs`
 - `native_ytm_collections.rs`
 - `social_integration.rs`
 - `universal_integration.rs`
@@ -38,3 +39,14 @@ Remove `dist/` and `src-tauri/target/` afterward if keeping a clean source-only 
 - **Direct/HLS (`direct_dl.rs` unit tests):** Path-traversal sanitization, `Content-Disposition` parsing, HLS manifest parsing, redirect inspection, error handling, and Range resume.
 - **Clipboard (`clipboard.rs` unit tests):** Strict URL extraction rejecting unrelated text, multi-line strings, and oversized input.
 - **Updater (`updater.rs` unit tests):** Pubkey configuration validation and duplicate concurrent check prevention.
+- **Direct Download (`direct_source_audio.rs`, `src/lib/directDownload.test.mjs`, Android `DirectAudioTest.kt`):** Verbatim URL preservation (host and query params), Spotify/playlist/channel/local-path/search rejection, persisted `DirectSourceAudio` / `direct_audio` strategy survival across restart/recovery, bypassing saved approved matches and duplicate skipping, 19-minute fixture duration preservation vs. 4-minute truncation rejection, and Video mode exclusion.
+
+## Manual Verification Procedure (Long Creator-Uploaded YouTube Video)
+
+1. Choose a publicly accessible, creator-uploaded YouTube video roughly 15–20+ minutes long (for example, a continuous mashup or mix you have permission to test with — do not commit copyrighted samples to the repository).
+2. Open **Music & Video** in **Audio** mode, paste the exact `https://www.youtube.com/watch?v=...` URL, and select your desired output format (e.g. `MP3`) and bitrate.
+3. Click **Direct Download** (do **not** click **Preview** or **Add to Queue**).
+4. Verify in **Downloads** that the job shows the **Direct** badge, preserves the original URL without rewriting it to `music.youtube.com`, and completes without entering **Needs Review** or matching a shorter catalogue song.
+5. Inspect the saved output file's duration (in Windows Explorer properties, media player, or `ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "<file>"`) and confirm it approximately matches the full original video duration (not truncated to ~4 minutes).
+6. Repeat the same URL check on **Android Uncensored +** and **Android Play Store** in Audio mode using **Direct Download** and confirm the saved audio plays for the full duration.
+7. Paste a Spotify track URL in Audio mode and click **Direct Download**; verify it shows the unsupported-source message rather than matching through Spotify, while normal **Add to Queue** / **Download** continues to work.

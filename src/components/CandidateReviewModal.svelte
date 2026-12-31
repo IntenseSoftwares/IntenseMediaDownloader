@@ -23,10 +23,11 @@
 
   let isDirectYouTubeAeri = $derived(
     job.resolution_strategy === 'direct_youtube_aeri' ||
-      job.origin_provider === 'youtube' ||
-      job.origin_provider === 'youtube_music' ||
       (!job.resolution_strategy &&
-        (job.provider === 'youtube' || job.provider === 'youtube_music')),
+        (job.origin_provider === 'youtube' ||
+          job.origin_provider === 'youtube_music' ||
+          job.provider === 'youtube' ||
+          job.provider === 'youtube_music')),
   );
 
   let visibleCandidates = $derived(

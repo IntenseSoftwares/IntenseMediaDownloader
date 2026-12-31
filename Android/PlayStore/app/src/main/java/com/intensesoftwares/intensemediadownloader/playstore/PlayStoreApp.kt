@@ -120,6 +120,37 @@ class PlayStoreApp : Application() {
         return job
     }
 
+    /**
+     * Queue a single validated URL strictly for Audio Direct Download without rewriting
+     * the URL, deduplicating against previously resolved jobs, or invoking Spotify matching.
+     */
+    fun enqueueDirectAudioUrl(
+        rawUrl: String,
+        outputFormat: String,
+        qualityHint: String = "",
+        saveLocation: SaveLocationMode? = null,
+    ): Result<Pair<DownloadJob, String?>> {
+        val validated = LinkClassifier.validateDirectAudioUrl(rawUrl).getOrElse {
+            return Result.failure(it)
+        }
+        val job = DownloadJob(
+            id = "ps_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+            url = validated.exactUrl,
+            title = validated.fallbackTitle,
+            route = validated.route,
+            mode = MediaMode.AUDIO,
+            outputFormat = outputFormat.ifBlank { prefs.defaultAudioFormat },
+            qualityHint = qualityHint,
+            status = JobStatus.QUEUED,
+            saveLocation = saveLocation,
+            directAudio = true,
+        )
+        db.upsertJob(job)
+        _jobs.value = db.listJobs(500)
+        DownloadService.enqueue(this, job.id)
+        return Result.success(job to validated.warning)
+    }
+
     fun updateJob(job: DownloadJob) {
         db.upsertJob(job)
         _jobs.value = db.listJobs(500)

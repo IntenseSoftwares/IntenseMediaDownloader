@@ -36,6 +36,11 @@ pub enum AudioResolutionStrategy {
     /// Direct non-YouTube, non-Spotify audio URLs (e.g. SoundCloud, Bandcamp, archive.org).
     #[serde(rename = "direct_url")]
     DirectUrl,
+    /// Explicit user-requested Direct Download for Audio mode.
+    /// Uses the exact submitted HTTP/HTTPS URL as-is and strictly bypasses Aeri, Spotify,
+    /// search, metadata enrichment, duplicate skipping, and saved approved-source overrides.
+    #[serde(rename = "direct_source_audio")]
+    DirectSourceAudio,
     /// Video-mode downloads (never routed through audio matching resolvers).
     #[serde(rename = "video_pipeline")]
     VideoPipeline,
@@ -47,6 +52,7 @@ impl AudioResolutionStrategy {
             Self::DirectYouTubeAeri => "DirectYouTubeAeri",
             Self::SpotifyLegacy => "SpotifyLegacy",
             Self::DirectUrl => "DirectUrl",
+            Self::DirectSourceAudio => "DirectSourceAudio",
             Self::VideoPipeline => "VideoPipeline",
         }
     }
@@ -1138,6 +1144,17 @@ impl TrackJob {
         self.resolution_strategy = Some(strategy);
     }
 
+    /// Lock this job to the explicit Direct Download audio strategy while preserving
+    /// its honest originating provider (e.g. `"youtube"`, `"youtube_music"`, `"direct"`).
+    pub fn set_direct_source_audio(&mut self, origin_provider: impl Into<String>) {
+        let origin = origin_provider.into();
+        self.media_mode = DownloadMode::Audio;
+        self.track.media_mode = DownloadMode::Audio;
+        self.provider = origin.clone();
+        self.origin_provider = Some(origin);
+        self.resolution_strategy = Some(AudioResolutionStrategy::DirectSourceAudio);
+    }
+
     /// Return the originating provider recorded at job creation (falling back to `provider` only
     /// for pre-4.3.4 persisted rows).
     pub fn effective_origin_provider(&self) -> &str {
@@ -1558,6 +1575,25 @@ pub struct PreviewResult {
     pub available_formats: Vec<VideoFormatOption>,
     pub destination_preview: String,
     pub mode_mismatch_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectAudioQueueItemResult {
+    pub raw_input: String,
+    pub ok: bool,
+    pub session_id: Option<String>,
+    pub job_id: Option<String>,
+    pub provider: Option<String>,
+    pub error: Option<String>,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectAudioQueueResult {
+    pub queued_count: usize,
+    pub failed_count: usize,
+    pub last_session_id: Option<String>,
+    pub items: Vec<DirectAudioQueueItemResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

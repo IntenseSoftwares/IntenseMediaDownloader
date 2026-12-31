@@ -2,6 +2,7 @@
   import { open } from '@tauri-apps/plugin-dialog';
   import Icon from '../components/Icon.svelte';
   import { api } from '../lib/api';
+  import { executeDirectAudioDownload } from '../lib/directDownload';
   import {
     formatBytes,
     formatDuration,
@@ -66,6 +67,7 @@
   let selectedFormatId = $state<string>('');
   let resolving = $state(false);
   let queueing = $state(false);
+  let directQueueing = $state(false);
   let errorMsg = $state('');
   let statusMsg = $state('');
 
@@ -168,6 +170,7 @@
   }
 
   async function handleQuickQueue() {
+    if (resolving || queueing || directQueueing) return;
     const lines = inputText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     if (lines.length === 0) {
       errorMsg = 'Paste one or more URLs first.';
@@ -205,6 +208,28 @@
       errorMsg = String(e);
     } finally {
       queueing = false;
+    }
+  }
+
+  async function handleDirectDownload() {
+    if (mode !== 'audio' || resolving || queueing || directQueueing) return;
+    directQueueing = true;
+    errorMsg = '';
+    statusMsg = '';
+    try {
+      const outcome = await executeDirectAudioDownload(inputText, mode, api.queueDirectAudio);
+      statusMsg = outcome.statusMsg;
+      errorMsg = outcome.errorMsg;
+      if (outcome.lastSessionId) {
+        onQueued(outcome.lastSessionId);
+      }
+      if (outcome.shouldNavigateDownloads) {
+        onNavigateDownloads();
+      }
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      directQueueing = false;
     }
   }
 
@@ -468,16 +493,28 @@
           <Icon name="devices" size={14} /> Send to Device
         </button>
       {/if}
-      <button class="btn" data-tour="mv-preview-btn" onclick={() => handlePreview(null)} disabled={resolving || queueing || !inputText.trim()}>
+      <button class="btn" data-tour="mv-preview-btn" onclick={() => handlePreview(null)} disabled={resolving || queueing || directQueueing || !inputText.trim()}>
         <Icon name="search" size={14} /> {resolving ? 'Inspecting…' : 'Preview'}
       </button>
-      <button class="btn btn-primary" data-tour="mv-queue-btn" onclick={handleQuickQueue} disabled={resolving || queueing || !inputText.trim()}>
+      {#if mode === 'audio'}
+        <button
+          class="btn"
+          data-tour="mv-direct-download-btn"
+          onclick={handleDirectDownload}
+          disabled={resolving || queueing || directQueueing || !inputText.trim()}
+          title="Download audio directly from the exact submitted URL(s), bypassing song matching, saved matches, and preview"
+          aria-label="Direct Download audio from exact URL"
+        >
+          <Icon name="link" size={14} /> {directQueueing ? 'Queueing…' : 'Direct Download'}
+        </button>
+      {/if}
+      <button class="btn btn-primary" data-tour="mv-queue-btn" onclick={handleQuickQueue} disabled={resolving || queueing || directQueueing || !inputText.trim()}>
         <Icon name="download" size={14} /> {queueing ? 'Queueing…' : 'Add to Queue'}
       </button>
     </div>
 
     {#if errorMsg}
-      <div class="notice notice-err">{errorMsg}</div>
+      <div class="notice notice-err" style="white-space: pre-line;">{errorMsg}</div>
     {/if}
     {#if statusMsg}
       <div class="notice notice-ok">{statusMsg}</div>
@@ -661,7 +698,9 @@
               <tr>
                 <td class="cell-truncate" title={j.track.title}>
                   <span>{j.track.title}</span>
-                  {#if j.source_kind === 'ytm_atv' || j.source_kind === 'spotify_matched_atv'}
+                  {#if j.source_kind === 'direct_source_audio'}
+                    <span class="badge badge-accent" style="margin-left: 6px; font-size: 10px; padding: 1px 4px;">Direct</span>
+                  {:else if j.source_kind === 'ytm_atv' || j.source_kind === 'spotify_matched_atv'}
                     <span class="badge badge-ok" style="margin-left: 6px; font-size: 10px; padding: 1px 4px;">ATV</span>
                   {:else if j.source_kind === 'ytm_catalogue_song' || j.source_kind === 'spotify_matched_catalogue_song'}
                     <span class="badge badge-info" style="margin-left: 6px; font-size: 10px; padding: 1px 4px;">Song</span>

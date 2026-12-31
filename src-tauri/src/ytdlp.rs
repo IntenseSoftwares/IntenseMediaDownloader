@@ -226,35 +226,15 @@ impl MediaExtractor for YtDlpProcessEngine {
     ) -> Result<PathBuf, String> {
         let exe = self.require_ytdlp()?;
         std::fs::create_dir_all(temp_dir).map_err(|e| e.to_string())?;
-        let outtmpl = temp_dir.join(format!("{file_stem}.%(ext)s"));
 
-        let fmt_expr = if quality_mode == QualityMode::PreferLossless {
-            "bestaudio[acodec~='^(flac|alac|wav|pcm)']/bestaudio/best"
-        } else {
-            "bestaudio/best"
-        };
-
-        let mut args = self.base_args(url, true);
-        args.extend([
-            "--no-playlist".to_string(),
-            "-f".to_string(),
-            fmt_expr.to_string(),
-            "-o".to_string(),
-            outtmpl.to_string_lossy().to_string(),
-            "--newline".to_string(),
-            "--progress-template".to_string(),
-            "download:IMD_PROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.status)s".to_string(),
-            "--print".to_string(),
-            "after_move:IMD_FILE|%(filepath)s".to_string(),
-        ]);
-        if resume_partial {
-            args.push("--continue".to_string());
-        } else {
-            args.push("--no-continue".to_string());
-            args.push("--force-overwrites".to_string());
-        }
-        args.push("--".to_string());
-        args.push(url.to_string());
+        let args = build_download_audio_args(
+            self.base_args(url, true),
+            url,
+            temp_dir,
+            file_stem,
+            quality_mode,
+            resume_partial,
+        );
 
         let captured = run_ytdlp_with_control(exe, &args, control, on_progress).await?;
         if let Some(p) = captured.filter(|p| p.is_file()) {
@@ -303,6 +283,43 @@ impl MediaExtractor for YtDlpProcessEngine {
 
         run_ytdlp_with_control(exe, &args, control, on_progress).await
     }
+}
+
+pub fn build_download_audio_args(
+    mut args: Vec<String>,
+    url: &str,
+    temp_dir: &Path,
+    file_stem: &str,
+    quality_mode: QualityMode,
+    resume_partial: bool,
+) -> Vec<String> {
+    let outtmpl = temp_dir.join(format!("{file_stem}.%(ext)s"));
+    let fmt_expr = if quality_mode == QualityMode::PreferLossless {
+        "bestaudio[acodec~='^(flac|alac|wav|pcm)']/bestaudio/best"
+    } else {
+        "bestaudio/best"
+    };
+    args.extend([
+        "--no-playlist".to_string(),
+        "-f".to_string(),
+        fmt_expr.to_string(),
+        "-o".to_string(),
+        outtmpl.to_string_lossy().to_string(),
+        "--newline".to_string(),
+        "--progress-template".to_string(),
+        "download:IMD_PROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.status)s".to_string(),
+        "--print".to_string(),
+        "after_move:IMD_FILE|%(filepath)s".to_string(),
+    ]);
+    if resume_partial {
+        args.push("--continue".to_string());
+    } else {
+        args.push("--no-continue".to_string());
+        args.push("--force-overwrites".to_string());
+    }
+    args.push("--".to_string());
+    args.push(url.to_string());
+    args
 }
 
 pub fn build_video_format_selector(req: &VideoDownloadRequest) -> String {
@@ -765,5 +782,25 @@ mod tests {
             build_video_format_selector(&req_explicit),
             "137+bestaudio/137/best"
         );
+    }
+
+    #[test]
+    fn download_audio_args_preserve_exact_url_without_duration_limits() {
+        let exact_url = "https://www.youtube.com/watch?v=AbCdEf12345&t=42&si=KeepMe99";
+        let args = build_download_audio_args(
+            vec!["--no-warnings".into()],
+            exact_url,
+            Path::new("C:/tmp"),
+            "job_direct",
+            QualityMode::BestAvailable,
+            true,
+        );
+        assert!(args.contains(&"--no-playlist".to_string()));
+        assert!(args.contains(&"bestaudio/best".to_string()));
+        assert!(args.contains(&"--continue".to_string()));
+        assert!(!args.iter().any(|a| a.contains("download-sections")));
+        assert!(!args.iter().any(|a| a.contains("max-filesize")));
+        let sep_idx = args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(args.get(sep_idx + 1).map(String::as_str), Some(exact_url));
     }
 }

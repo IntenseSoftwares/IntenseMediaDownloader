@@ -26,6 +26,7 @@ Audio-mode matching uses two completely independent strategies determined **immu
 
 | Original input | Mode | Strategy | Resolver |
 | :--- | :--- | :--- | :--- |
+| Any valid single HTTP/HTTPS media URL via **Direct Download** | Audio | `DirectSourceAudio` | None — queues exact submitted URL directly to `yt-dlp` (`--no-playlist`, `bestaudio/best`); bypasses Aeri, Spotify, metadata enrichment, duplicate skipping, and saved approved-source overrides; rejects Spotify links, playlists, channels, search text, and local paths |
 | YouTube artist channel / releases | Audio | `DirectYouTubeAeri` | Native YTM `navigation/resolve_url` → artist `browse` → paginated release grids → native album/playlist (`aeri_native_artist_release`) |
 | YouTube Music album / single / EP (`MPRE...` or `OLAK*`) | Audio | `DirectYouTubeAeri` | Native YTM album `browse` + strict Android VR `album_queue` song replacement (`aeri_native_album`) |
 | YouTube Music playlist | Audio | `DirectYouTubeAeri` | Native YTM playlist `browse` with full continuation pagination (`aeri_native_playlist`) |
@@ -58,6 +59,10 @@ Spotify tracks, albums, and playlists already provide structured title, artist, 
 - Evaluates the full returned Songs candidate list (no Aeri first-five cap) with the original title/artist/duration/album/qualifier/negative-term weights and decision thresholds, plus `yt-dlp` duration/album inspection on leading incomplete items and `yt-dlp` search fallback when Songs search is empty.
 - Never calls `resolve_song_with_aeri()`, `same_song()`, `qualifiers_agree()`, `VARIANT_TOKENS`, or the direct-YouTube `Original Mix` rule.
 - Retains post-`3bd8d3c` reliability improvements including honest `OfficialArtTrack` vs `YtmCatalogueSong` classification and preserving the original Spotify `origin_provider`, `resolution_strategy`, and `source_url` through completion and retries.
+
+### Direct Download (`DirectSourceAudio`, v6.0.0)
+
+Clicking **Direct Download** in **Audio Mode** (never shown in Video Mode) creates one independent job per valid submitted URL with immutable strategy `DirectSourceAudio` while preserving its honest `origin_provider` (`youtube`, `youtube_music`, `soundcloud`, `direct`, etc.). It preserves the URL verbatim (host, path, query parameters, and video ID), skips **Preview**, metadata inspection/enrichment, duplicate skipping against prior resolved tracks, saved approved-source overrides, Aeri, and Spotify matching, passes `--no-playlist` and `bestaudio/best` to `yt-dlp` with no duration cap, and verifies converted output duration via FFprobe. Spotify URLs and URIs are explicitly refused because they are not raw downloadable media streams (use normal **Add to Queue** for Spotify matching).
 
 ### Limitations
 

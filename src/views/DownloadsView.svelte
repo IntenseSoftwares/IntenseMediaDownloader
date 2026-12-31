@@ -701,7 +701,9 @@
                           <span class="muted" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px;">
                             {item.subtitle || item.description || sourceLabel(item.source)}
                           </span>
-                          {#if item.source_kind === 'ytm_atv' || item.source_kind === 'spotify_matched_atv'}
+                          {#if item.source_kind === 'direct_source_audio'}
+                            <span class="badge badge-accent" style="font-size: 10px; padding: 1px 5px;">Direct</span>
+                          {:else if item.source_kind === 'ytm_atv' || item.source_kind === 'spotify_matched_atv'}
                             <span class="badge badge-ok" style="font-size: 10px; padding: 1px 5px;">ATV</span>
                           {:else if item.source_kind === 'ytm_catalogue_song' || item.source_kind === 'spotify_matched_catalogue_song'}
                             <span class="badge badge-info" style="font-size: 10px; padding: 1px 5px;">Song</span>

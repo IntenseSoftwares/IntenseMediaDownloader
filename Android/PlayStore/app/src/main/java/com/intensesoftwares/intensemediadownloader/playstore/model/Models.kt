@@ -99,6 +99,7 @@ data class DownloadJob(
     val partPath: String? = null,
     val selectedVariantUrl: String? = null,
     val saveLocation: SaveLocationMode? = null,
+    val directAudio: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

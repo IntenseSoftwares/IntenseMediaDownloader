@@ -48,6 +48,7 @@ fun HomeScreen(
     var extractedUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
+    var directQueueing by remember { mutableStateOf(false) }
 
     LaunchedEffect(sharedUrl) {
         if (!sharedUrl.isNullOrBlank()) {
@@ -179,7 +180,7 @@ fun HomeScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             Button(
-                enabled = detectedLinks.isNotEmpty(),
+                enabled = detectedLinks.isNotEmpty() && !directQueueing,
                 onClick = {
                     val valid = detectedLinks.filter { UrlClassifier.classify(it) != RouteKind.UNSUPPORTED }
                     valid.forEach { url ->
@@ -198,7 +199,7 @@ fun HomeScreen(
             }
 
             OutlinedButton(
-                enabled = detectedLinks.isNotEmpty(),
+                enabled = detectedLinks.isNotEmpty() && !directQueueing,
                 onClick = {
                     val items = detectedLinks.mapIndexed { idx, u ->
                         TransferQueueItem(
@@ -216,6 +217,56 @@ fun HomeScreen(
                 Icon(Icons.Outlined.Devices, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Send")
+            }
+        }
+
+        if (mode == MediaMode.AUDIO) {
+            val rawLines = remember(inputText) { inputText.lines().map { it.trim() }.filter { it.isNotEmpty() } }
+            OutlinedButton(
+                enabled = rawLines.isNotEmpty() && !directQueueing,
+                onClick = {
+                    if (directQueueing) return@OutlinedButton
+                    directQueueing = true
+                    var queued = 0
+                    val errors = mutableListOf<String>()
+                    val warnings = mutableListOf<String>()
+                    try {
+                        for (line in rawLines) {
+                            app.enqueueDirectAudioUrl(line, audioFormat, "320")
+                                .onSuccess { (_, warning) ->
+                                    queued++
+                                    if (!warning.isNullOrBlank()) warnings.add(warning)
+                                }
+                                .onFailure { err ->
+                                    val label = if (line.length > 60) "${line.take(57)}…" else line
+                                    errors.add("$label: ${err.message ?: "Unsupported URL."}")
+                                }
+                        }
+                        if (queued > 0 && errors.isEmpty()) {
+                            isError = false
+                            statusMessage = buildString {
+                                append("Queued $queued direct audio download(s).")
+                                if (warnings.isNotEmpty()) append(" ${warnings.first()}")
+                            }
+                            extractedUrls = emptyList()
+                            onQueued()
+                        } else if (queued > 0) {
+                            isError = true
+                            statusMessage = "Queued $queued direct audio download(s); ${errors.size} failed:\n" + errors.joinToString("\n")
+                            extractedUrls = emptyList()
+                        } else {
+                            isError = true
+                            statusMessage = errors.joinToString("\n").ifBlank { "Paste one or more HTTP/HTTPS media URLs first." }
+                        }
+                    } finally {
+                        directQueueing = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (directQueueing) "Queueing…" else "Direct Download (exact URL, no matching)")
             }
         }
 

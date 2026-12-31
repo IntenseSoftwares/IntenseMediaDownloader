@@ -39,7 +39,9 @@ pub mod ytm_aeri_resolver;
 pub mod ytm_scraper;
 
 use crate::artwork::ArtworkManager;
-use crate::constants::{APP_NAME, APP_VERSION, COMPANY_NAME, DISTRIBUTION_CHANNEL, REPO_URL, WEBSITE_URL};
+use crate::constants::{
+    APP_NAME, APP_VERSION, COMPANY_NAME, DISTRIBUTION_CHANNEL, REPO_URL, WEBSITE_URL,
+};
 use crate::cookies::CookieManager;
 use crate::db::Database;
 use crate::deps::DependencyManager;
@@ -52,9 +54,10 @@ use crate::models::{
     utc_now_iso, ActivityJob, ActivitySummary, AppUpdateState, AppUpdateStatus, BulkExtractResult,
     BulkImportDetail, BulkImportItem, BulkImportRecord, BulkItemStatus, BulkQueueRequest,
     BulkQueueResult, CollectionMetadata, CookieProfile, DependencyReport, DependencyStatus,
-    DirectDownloadJob, DirectInspectResult, DownloadMode, DuplicateGroup, LibraryEntry, LogEvent,
-    MatchCandidate, MigrationReport, OptionalEngineStatus, ParsedInput, PreviewResult,
-    SessionManifest, TagVerificationResult, TrackJob, TrackMetadata, TutorialState, UniversalJob,
+    DirectAudioQueueResult, DirectDownloadJob, DirectInspectResult, DownloadMode, DuplicateGroup,
+    LibraryEntry, LogEvent, MatchCandidate, MigrationReport, OptionalEngineStatus, ParsedInput,
+    PreviewResult, SessionManifest, TagVerificationResult, TrackJob, TrackMetadata, TutorialState,
+    UniversalJob,
 };
 use crate::naming::render_track_filename;
 use crate::notifications::{
@@ -136,12 +139,17 @@ fn get_settings(state: State<'_, AppState>) -> AppSettings {
 }
 
 #[tauri::command]
-async fn save_settings(state: State<'_, AppState>, next: AppSettings) -> Result<AppSettings, String> {
+async fn save_settings(
+    state: State<'_, AppState>,
+    next: AppSettings,
+) -> Result<AppSettings, String> {
     let saved = state.settings.save(next)?;
     state.pipeline.sync_settings(&saved);
     state.social.sync_settings(&saved);
     state.universal.sync_limits(&saved).await;
-    let _ = state.device_connect.set_device_name(&saved.device_connect_name);
+    let _ = state
+        .device_connect
+        .set_device_name(&saved.device_connect_name);
     state.logs.set_level(&saved.log_level);
     state.logs.info("settings", "Settings saved.", "", None);
     Ok(saved)
@@ -603,12 +611,13 @@ async fn bulk_resolve_item_metadata(
                             item.error_message = None;
                         }
                     } else if info.kind == "encrypted_unsupported" {
-                        item.error_message = info
-                            .error
-                            .or_else(|| Some("Protected/encrypted stream is not supported.".into()));
+                        item.error_message = info.error.or_else(|| {
+                            Some("Protected/encrypted stream is not supported.".into())
+                        });
                     } else {
                         if let Some(ref d) = info.detected {
-                            item.display_type = format!("Direct File ({})", d.format.to_uppercase());
+                            item.display_type =
+                                format!("Direct File ({})", d.format.to_uppercase());
                         }
                         item.error_message = None;
                     }
@@ -1020,6 +1029,15 @@ async fn queue_collection(
 }
 
 #[tauri::command]
+fn queue_direct_audio(
+    state: State<'_, AppState>,
+    raw_inputs: Vec<String>,
+) -> Result<DirectAudioQueueResult, String> {
+    let settings = state.settings.get();
+    state.pipeline.queue_direct_audio(raw_inputs, settings)
+}
+
+#[tauri::command]
 async fn pause_job(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
     state.pipeline.pause_job(&job_id).await;
     Ok(())
@@ -1244,9 +1262,12 @@ fn restore_notification_defaults_cmd(state: State<'_, AppState>) -> Result<AppSe
     let mut next = state.settings.get();
     restore_notification_defaults(&mut next);
     let saved = state.settings.save(next)?;
-    state
-        .logs
-        .info("notify", "Notification and sound settings restored to defaults.", "", None);
+    state.logs.info(
+        "notify",
+        "Notification and sound settings restored to defaults.",
+        "",
+        None,
+    );
     Ok(saved)
 }
 
@@ -1272,7 +1293,13 @@ fn emit_tool_update_notifications(
         .dependencies
         .iter()
         .filter(|d| d.working && d.update_available)
-        .map(|d| format!("{} ({})", d.name, d.latest_version.as_deref().unwrap_or("new")))
+        .map(|d| {
+            format!(
+                "{} ({})",
+                d.name,
+                d.latest_version.as_deref().unwrap_or("new")
+            )
+        })
         .collect();
     if updatable.is_empty() {
         return;
@@ -1299,7 +1326,9 @@ fn emit_tool_update_notifications(
 
 // ── Device Connect (Local-Network Pairing & Queue Transfer) ─────────────────
 #[tauri::command]
-fn dc_get_status(state: State<'_, AppState>) -> crate::device_connect::protocol::DeviceConnectStatus {
+fn dc_get_status(
+    state: State<'_, AppState>,
+) -> crate::device_connect::protocol::DeviceConnectStatus {
     state.device_connect.status()
 }
 
@@ -1520,7 +1549,11 @@ async fn process_incoming_transfer_acceptance(
                 duplicate_mode: crate::models::BulkDuplicateMode::IncludeDuplicates,
                 items: mv_items,
             };
-            match state.pipeline.submit_bulk_import(req, settings.clone()).await {
+            match state
+                .pipeline
+                .submit_bulk_import(req, settings.clone())
+                .await
+            {
                 Ok(res) => {
                     total_queued += res.queued_jobs;
                     total_failed += res.failed_items;
@@ -1647,7 +1680,10 @@ async fn process_incoming_transfer_acceptance(
         let summary = if total_failed > 0 {
             format!("Queued {total_queued} item(s); {total_failed} unsupported or failed.")
         } else {
-            format!("Queued {total_queued} item(s) across {}.", routes_seen.join(", "))
+            format!(
+                "Queued {total_queued} item(s) across {}.",
+                routes_seen.join(", ")
+            )
         };
         let final_status = if total_queued > 0 {
             TransferStatus::Accepted
@@ -1800,7 +1836,8 @@ async fn universal_inspect_local_file(
     let p = Path::new(path.trim());
     let detected = crate::file_detect::detect_file_format(p, None)?;
     let tools = state.deps.resolve_converter_tools(&cfg);
-    let valid_outputs = crate::converter::registry::list_valid_outputs(&detected.format, &tools, false);
+    let valid_outputs =
+        crate::converter::registry::list_valid_outputs(&detected.format, &tools, false);
     let media_probe = if matches!(
         detected.category,
         crate::file_detect::FileCategory::Video | crate::file_detect::FileCategory::Audio
@@ -1812,7 +1849,11 @@ async fn universal_inspect_local_file(
     };
     Ok(LocalFileInspectResult {
         path: p.to_string_lossy().to_string(),
-        filename: p.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string(),
+        filename: p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file")
+            .to_string(),
         size_bytes: std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
         relative_subpath: None,
         detected,
@@ -1857,7 +1898,11 @@ async fn universal_scan_local_folder(
             .filter(|s| !s.is_empty());
         results.push(LocalFileInspectResult {
             path: p.to_string_lossy().to_string(),
-            filename: p.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string(),
+            filename: p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string(),
             size_bytes: entry.metadata().map(|m| m.len()).unwrap_or(0),
             relative_subpath: rel_sub,
             detected,
@@ -2697,7 +2742,10 @@ async fn check_app_update(
                 format!("app_update:{}", update.version),
                 "app_update",
                 "Application update available",
-                format!("Intense Media Downloader v{} is ready to download.", update.version),
+                format!(
+                    "Intense Media Downloader v{} is ready to download.",
+                    update.version
+                ),
                 None,
                 Some("updater".to_string()),
             ) {
@@ -3143,10 +3191,16 @@ pub fn run() {
                         let fail = usize::from(st == "failed");
                         let act = usize::from(matches!(
                             st,
-                            "queued" | "pending" | "resolving" | "downloading" | "converting" | "tagging"
+                            "queued"
+                                | "pending"
+                                | "resolving"
+                                | "downloading"
+                                | "converting"
+                                | "tagging"
                         ));
                         qt_pipe.record_activity(act, done, fail);
-                        let _ = h_pipe.emit("activity-updated", crate::activity::from_track_job(&tj));
+                        let _ =
+                            h_pipe.emit("activity-updated", crate::activity::from_track_job(&tj));
                     }
                 }
             }));
@@ -3160,7 +3214,8 @@ pub fn run() {
                 let _ = h_dir.emit(event, &payload);
                 if event == "direct-job-updated" {
                     if let Ok(dj) = serde_json::from_value::<DirectDownloadJob>(payload) {
-                        let _ = h_dir.emit("activity-updated", crate::activity::from_direct_job(&dj));
+                        let _ =
+                            h_dir.emit("activity-updated", crate::activity::from_direct_job(&dj));
                         let is_hls = dj.kind.eq_ignore_ascii_case("hls");
                         let prov = if is_hls { "hls" } else { "direct" }.to_string();
                         match dj.status {
@@ -3221,7 +3276,8 @@ pub fn run() {
                 let _ = h_uni.emit(event, &payload);
                 if event == "universal-job-updated" {
                     if let Ok(uj) = serde_json::from_value::<UniversalJob>(payload) {
-                        let _ = h_uni.emit("activity-updated", crate::activity::from_universal_job(&uj));
+                        let _ = h_uni
+                            .emit("activity-updated", crate::activity::from_universal_job(&uj));
                         let is_conv = uj.kind == crate::models::UniversalJobKind::LocalConvert;
                         let prov = if is_conv {
                             "conversion"
@@ -3311,7 +3367,8 @@ pub fn run() {
                     if let Ok(sj) =
                         serde_json::from_value::<crate::social::SocialDownloadJob>(payload)
                     {
-                        let _ = h_soc.emit("activity-updated", crate::activity::from_social_job(&sj));
+                        let _ =
+                            h_soc.emit("activity-updated", crate::activity::from_social_job(&sj));
                         match sj.status {
                             crate::social::SocialJobStatus::Completed if sj.batch_id.is_none() => {
                                 qt_soc.record_activity(0, 1, 0);
@@ -3351,7 +3408,10 @@ pub fn run() {
                                     format!("social_job:{}:attention", sj.job_id),
                                     "attention",
                                     format!("{} login required", sj.platform.display_name()),
-                                    format!("{} requires authorization to continue.", sj.filename_hint),
+                                    format!(
+                                        "{} requires authorization to continue.",
+                                        sj.filename_hint
+                                    ),
                                     Some(sj.session_id.clone()),
                                     Some(sj.platform.as_str().to_string()),
                                 ) {
@@ -3464,7 +3524,9 @@ pub fn run() {
                                             None,
                                             Some("device_connect".to_string()),
                                         ) {
-                                            dispatch_notify_event(&h_auto, &set_auto, &log_auto, ev);
+                                            dispatch_notify_event(
+                                                &h_auto, &set_auto, &log_auto, ev,
+                                            );
                                         }
                                     }
                                     Err(err) => {
@@ -3500,7 +3562,12 @@ pub fn run() {
                 let dc_logs = logs.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(err) = dc_boot.start(dc_port, true).await {
-                        dc_logs.warn("device_connect", "Device Connect did not auto-start", &err, None);
+                        dc_logs.warn(
+                            "device_connect",
+                            "Device Connect did not auto-start",
+                            &err,
+                            None,
+                        );
                     }
                 });
             }
@@ -3519,11 +3586,8 @@ pub fn run() {
                     if st.pipeline.scheduler.is_shutting_down() {
                         break;
                     }
-                    let summary = crate::activity::compute_unified_summary(
-                        &st.db,
-                        &st.pipeline,
-                        &st.social,
-                    );
+                    let summary =
+                        crate::activity::compute_unified_summary(&st.db, &st.pipeline, &st.social);
                     let active_now = summary.track_running
                         + summary.track_ready
                         + summary.track_pending
@@ -3594,24 +3658,19 @@ pub fn run() {
                         *slot = Some(full.clone());
                     }
                     let _ = h_deps.emit("deps-updated", &full);
-                    emit_tool_update_notifications(
-                        &h_deps,
-                        &st.db,
-                        &st.settings,
-                        &st.logs,
-                        &full,
-                    );
+                    emit_tool_update_notifications(&h_deps, &st.db, &st.settings, &st.logs, &full);
                 }
             });
 
-            let cleaned_sidecars =
-                crate::folder_icon::cleanup_stale_thumbnail_checksum_sidecars(
-                    &get_artwork_cache_dir(),
-                );
+            let cleaned_sidecars = crate::folder_icon::cleanup_stale_thumbnail_checksum_sidecars(
+                &get_artwork_cache_dir(),
+            );
             if cleaned_sidecars > 0 {
                 logs.info(
                     "artwork",
-                    format!("Removed {cleaned_sidecars} legacy thumbnail checksum sidecar file(s)."),
+                    format!(
+                        "Removed {cleaned_sidecars} legacy thumbnail checksum sidecar file(s)."
+                    ),
                     "",
                     None,
                 );
@@ -3679,6 +3738,7 @@ pub fn run() {
             bulk_clear_imports,
             resolve_preview,
             queue_collection,
+            queue_direct_audio,
             pause_job,
             cancel_job,
             pause_all,

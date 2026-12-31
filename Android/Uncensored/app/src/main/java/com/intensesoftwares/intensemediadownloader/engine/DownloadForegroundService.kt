@@ -118,24 +118,32 @@ class DownloadForegroundService : Service() {
         val notifMgr = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         val isCancelled = { job.id in cancelledIds }
         try {
-            val published = when (job.route) {
-                RouteKind.DIRECT -> app.directHlsEngine.downloadDirect(
-                    job.id,
-                    job.url,
-                    job.title.takeIf { !it.startsWith("http") },
-                    isCancelled,
-                ) { pct ->
+            val published = if (job.directAudio) {
+                if (job.route == RouteKind.SPOTIFY) error(UrlClassifier.DIRECT_SPOTIFY_UNSUPPORTED_MESSAGE)
+                app.ytDlpEngine.download(job, isCancelled) { pct, _ ->
                     app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
-                    notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "$pct%", pct))
+                    notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "Direct $pct%", pct))
                 }
-                RouteKind.M3U8 -> app.directHlsEngine.downloadHls(job.id, job.url, isCancelled) { pct ->
-                    app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
-                    notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "HLS $pct%", pct))
-                }
-                RouteKind.UNSUPPORTED -> error("Unsupported URL scheme.")
-                else -> app.ytDlpEngine.download(job, isCancelled) { pct, _ ->
-                    app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
-                    notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "$pct%", pct))
+            } else {
+                when (job.route) {
+                    RouteKind.DIRECT -> app.directHlsEngine.downloadDirect(
+                        job.id,
+                        job.url,
+                        job.title.takeIf { !it.startsWith("http") },
+                        isCancelled,
+                    ) { pct ->
+                        app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
+                        notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "$pct%", pct))
+                    }
+                    RouteKind.M3U8 -> app.directHlsEngine.downloadHls(job.id, job.url, isCancelled) { pct ->
+                        app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
+                        notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "HLS $pct%", pct))
+                    }
+                    RouteKind.UNSUPPORTED -> error("Unsupported URL scheme.")
+                    else -> app.ytDlpEngine.download(job, isCancelled) { pct, _ ->
+                        app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
+                        notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "$pct%", pct))
+                    }
                 }
             }
             if (isCancelled()) throw CancellationException("Download cancelled.")

@@ -81,6 +81,7 @@ fun HomeScreen(
 
     var lastConfiguredSignature by remember { mutableStateOf("") }
     var inspectingHls by remember { mutableStateOf(false) }
+    var directQueueing by remember { mutableStateOf(false) }
     var hlsPreview by remember { mutableStateOf<DirectPreview?>(null) }
     var selectedVariant by remember { mutableStateOf<DirectVariantOption?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -537,7 +538,7 @@ fun HomeScreen(
                         // Primary actions
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
-                                enabled = !inspectingHls,
+                                enabled = !inspectingHls && !directQueueing,
                                 onClick = { startDownload() },
                                 modifier = Modifier.weight(1f).height(48.dp),
                             ) {
@@ -556,6 +557,7 @@ fun HomeScreen(
                                 }
                             }
                             OutlinedButton(
+                                enabled = !directQueueing,
                                 onClick = {
                                     val items = validLinks.mapIndexed { idx, u ->
                                         TransferQueueItem(
@@ -574,6 +576,60 @@ fun HomeScreen(
                                 Icon(Icons.Outlined.Devices, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Send")
+                            }
+                        }
+
+                        if (mode == MediaMode.AUDIO) {
+                            val rawLines = remember(inputText) { inputText.lines().map { it.trim() }.filter { it.isNotEmpty() } }
+                            OutlinedButton(
+                                enabled = rawLines.isNotEmpty() && !inspectingHls && !directQueueing,
+                                onClick = {
+                                    if (directQueueing) return@OutlinedButton
+                                    focusManager.clearFocus()
+                                    directQueueing = true
+                                    var queued = 0
+                                    val errors = mutableListOf<String>()
+                                    val warnings = mutableListOf<String>()
+                                    try {
+                                        for (line in rawLines) {
+                                            app.enqueueDirectAudioUrl(
+                                                rawUrl = line,
+                                                outputFormat = audioFormat,
+                                                qualityHint = activeQuality,
+                                                saveLocation = saveLocation,
+                                            ).onSuccess { (job, warning) ->
+                                                lastStartedJobId = job.id
+                                                queued++
+                                                if (!warning.isNullOrBlank()) warnings.add(warning)
+                                            }.onFailure { err ->
+                                                val label = if (line.length > 60) "${line.take(57)}…" else line
+                                                errors.add("$label: ${err.message ?: "Unsupported URL."}")
+                                            }
+                                        }
+                                        if (queued > 0 && errors.isEmpty()) {
+                                            inputText = ""
+                                            statusIsError = false
+                                            statusMessage = buildString {
+                                                append("Queued $queued direct audio download(s).")
+                                                if (warnings.isNotEmpty()) append(" ${warnings.first()}")
+                                            }
+                                            onOpenDownloads()
+                                        } else if (queued > 0) {
+                                            statusIsError = true
+                                            statusMessage = "Queued $queued direct audio download(s); ${errors.size} failed:\n" + errors.joinToString("\n")
+                                        } else {
+                                            statusIsError = true
+                                            statusMessage = errors.joinToString("\n").ifBlank { "Paste one or more HTTP/HTTPS media URLs first." }
+                                        }
+                                    } finally {
+                                        directQueueing = false
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().height(46.dp),
+                            ) {
+                                Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (directQueueing) "Queueing…" else "Direct Download (exact URL, no matching)")
                             }
                         }
 
