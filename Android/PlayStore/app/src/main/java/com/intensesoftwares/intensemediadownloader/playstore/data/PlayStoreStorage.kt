@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -13,6 +14,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import com.intensesoftwares.intensemediadownloader.playstore.model.RouteKind
 import com.intensesoftwares.intensemediadownloader.playstore.model.SaveLocationMode
 import java.io.File
 import java.io.FileInputStream
@@ -39,6 +41,18 @@ object PlayStoreStorage {
     const val PUBLIC_ROOT_FOLDER = "IntenseMediaDownloader"
     const val LEGACY_APP_FOLDER = "IntenseLinkDownloader"
     private const val MIN_FREE_MARGIN_BYTES = 16L * 1024L * 1024L
+
+    fun categoryFolder(route: RouteKind): String = when (route) {
+        RouteKind.YOUTUBE -> "YouTube"
+        RouteKind.YOUTUBE_MUSIC -> "YouTube Music"
+        RouteKind.SPOTIFY -> "Spotify"
+        RouteKind.INSTAGRAM -> "Instagram"
+        RouteKind.THREADS -> "Threads"
+        RouteKind.FACEBOOK -> "Facebook"
+        RouteKind.M3U8 -> "M3U8"
+        RouteKind.DIRECT -> "Universal"
+        RouteKind.UNSUPPORTED -> "Universal"
+    }
 
     fun tempRoot(context: Context): File =
         File(context.cacheDir, "imd_ps_work").apply { mkdirs() }
@@ -264,11 +278,26 @@ object PlayStoreStorage {
             }
         }
 
-        // App-specific storage fallback (API 26–28 or explicit App Storage preference)
+        // Android 8–9 (API 26–28) public Downloads support when writable, otherwise app storage fallback.
+        val isPublicLegacy = mode == SaveLocationMode.PUBLIC_DOWNLOADS
+        @Suppress("DEPRECATION")
+        val publicRoot = if (isPublicLegacy) {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        } else null
+        val publicTargetDir = publicRoot?.let {
+            if (cleanSub != null) File(it, "$PUBLIC_ROOT_FOLDER/$cleanSub") else File(it, PUBLIC_ROOT_FOLDER)
+        }
+        val usePublicLegacy = publicTargetDir != null &&
+            runCatching { publicTargetDir.mkdirs() || publicTargetDir.isDirectory }.getOrDefault(false) &&
+            publicTargetDir.canWrite()
+
         val rootName = if (mode == SaveLocationMode.APP_STORAGE) LEGACY_APP_FOLDER else PUBLIC_ROOT_FOLDER
-        val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-        val targetDir = if (cleanSub != null) File(baseDir, "$rootName/$cleanSub") else File(baseDir, rootName)
-        targetDir.mkdirs()
+        val targetDir = if (usePublicLegacy) {
+            publicTargetDir
+        } else {
+            val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+            (if (cleanSub != null) File(baseDir, "$rootName/$cleanSub") else File(baseDir, rootName)).apply { mkdirs() }
+        }
         val destFile = uniqueFile(File(targetDir, safeName))
         val partFile = File(targetDir, "${destFile.name}.part")
         var written = 0L
@@ -290,10 +319,21 @@ object PlayStoreStorage {
             runCatching { partFile.delete() }
             throw e
         }
+        if (usePublicLegacy) {
+            runCatching {
+                MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(mime), null)
+            }
+        }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", destFile)
         val relLabel = buildString {
-            append("App Downloads/")
-            append(rootName)
+            if (usePublicLegacy) {
+                append(Environment.DIRECTORY_DOWNLOADS)
+                append('/')
+                append(PUBLIC_ROOT_FOLDER)
+            } else {
+                append("App Downloads/")
+                append(rootName)
+            }
             if (cleanSub != null) {
                 append('/')
                 append(cleanSub)

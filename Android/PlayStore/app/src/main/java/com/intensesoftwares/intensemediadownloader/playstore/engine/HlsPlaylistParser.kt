@@ -100,7 +100,7 @@ internal object HlsPlaylistParser {
             val mapRange = attributeValue(attributes, "BYTERANGE")?.let { raw ->
                 parseByteRange(raw, null)
             }
-            HlsSegment(resolveHttpsUrl(playlistUrl, uri), mapRange)
+            HlsSegment(resolveHttpUrl(playlistUrl, uri), mapRange)
         }
 
         val segments = mutableListOf<HlsSegment>()
@@ -113,7 +113,7 @@ internal object HlsPlaylistParser {
                 }
                 line.startsWith("#") -> Unit
                 else -> {
-                    val segUrl = resolveHttpsUrl(playlistUrl, line)
+                    val segUrl = resolveHttpUrl(playlistUrl, line)
                     val range = pendingRange?.let { raw ->
                         val parsed = parseByteRange(raw, lastEndByUri[segUrl])
                         lastEndByUri[segUrl] = parsed.start + parsed.length
@@ -167,7 +167,7 @@ internal object HlsPlaylistParser {
             val rawUri = attributeValue(attrs, "URI") ?: continue
             audioRenditions += AudioRendition(
                 groupId = groupId,
-                uri = resolveHttpsUrl(playlistUrl, rawUri),
+                uri = resolveHttpUrl(playlistUrl, rawUri),
                 isDefault = attributeValue(attrs, "DEFAULT").equals("YES", ignoreCase = true),
                 isAutoSelect = attributeValue(attrs, "AUTOSELECT").equals("YES", ignoreCase = true),
             )
@@ -190,7 +190,7 @@ internal object HlsPlaylistParser {
             val variantPath = lines.drop(index + 1).firstOrNull { !it.startsWith("#") }
                 ?: error("The stream variant playlist URL is missing.")
             variants += HlsVariant(
-                url = resolveHttpsUrl(playlistUrl, variantPath),
+                url = resolveHttpUrl(playlistUrl, variantPath),
                 bandwidth = bandwidth,
                 resolution = resolution,
                 audioPlaylistUrl = audioUrl,
@@ -207,10 +207,11 @@ internal object HlsPlaylistParser {
         )
     }
 
-    private fun resolveHttpsUrl(baseUrl: String, reference: String): String {
+    private fun resolveHttpUrl(baseUrl: String, reference: String): String {
         val resolved = URI(baseUrl).resolve(reference.trim())
-        require(resolved.scheme.equals("https", ignoreCase = true) && !resolved.host.isNullOrBlank()) {
-            "Stream media segments must use publicly accessible HTTPS URLs."
+        val scheme = resolved.scheme?.lowercase()
+        require((scheme == "http" || scheme == "https") && !resolved.host.isNullOrBlank()) {
+            "Stream media segments must use HTTP or HTTPS URLs."
         }
         require(resolved.userInfo == null) { "Credentials in stream media URLs are not supported." }
         return resolved.toASCIIString()

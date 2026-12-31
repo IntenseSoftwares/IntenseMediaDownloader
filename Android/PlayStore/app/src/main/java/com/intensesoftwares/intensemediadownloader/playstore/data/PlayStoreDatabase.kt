@@ -11,6 +11,7 @@ import com.intensesoftwares.intensemediadownloader.playstore.model.DownloadJob
 import com.intensesoftwares.intensemediadownloader.playstore.model.JobStatus
 import com.intensesoftwares.intensemediadownloader.playstore.model.MediaMode
 import com.intensesoftwares.intensemediadownloader.playstore.model.RouteKind
+import com.intensesoftwares.intensemediadownloader.playstore.model.SaveLocationMode
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -41,6 +42,7 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
                 last_modified TEXT,
                 part_path TEXT,
                 selected_variant_url TEXT,
+                save_location TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             )
@@ -74,7 +76,9 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Fresh v1 schema; reserved for future non-destructive migrations.
+        if (oldVersion < 2) {
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN save_location TEXT") }
+        }
     }
 
     fun upsertJob(job: DownloadJob) {
@@ -100,6 +104,7 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             put("last_modified", job.lastModified)
             put("part_path", job.partPath)
             put("selected_variant_url", job.selectedVariantUrl)
+            put("save_location", job.saveLocation?.key)
             put("created_at", job.createdAt)
             put("updated_at", job.updatedAt)
         }
@@ -125,11 +130,13 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
     fun activeOrPausedPartPaths(): Set<String> {
         val out = mutableSetOf<String>()
         readableDatabase.rawQuery(
-            "SELECT part_path FROM jobs WHERE part_path IS NOT NULL AND status IN (?, ?, ?, ?)",
+            "SELECT part_path FROM jobs WHERE part_path IS NOT NULL AND status IN (?, ?, ?, ?, ?, ?)",
             arrayOf(
                 JobStatus.QUEUED.wire,
+                JobStatus.RESOLVING.wire,
                 JobStatus.PREPARING.wire,
                 JobStatus.DOWNLOADING.wire,
+                JobStatus.CONVERTING.wire,
                 JobStatus.PAUSED.wire,
             ),
         ).use { c ->
@@ -150,8 +157,14 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         return writableDatabase.update(
             "jobs",
             cv,
-            "status IN (?, ?, ?)",
-            arrayOf(JobStatus.QUEUED.wire, JobStatus.PREPARING.wire, JobStatus.DOWNLOADING.wire),
+            "status IN (?, ?, ?, ?, ?)",
+            arrayOf(
+                JobStatus.QUEUED.wire,
+                JobStatus.RESOLVING.wire,
+                JobStatus.PREPARING.wire,
+                JobStatus.DOWNLOADING.wire,
+                JobStatus.CONVERTING.wire,
+            ),
         )
     }
 
@@ -267,12 +280,14 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         lastModified = c.getString(c.getColumnIndexOrThrow("last_modified")),
         partPath = c.getString(c.getColumnIndexOrThrow("part_path")),
         selectedVariantUrl = c.getString(c.getColumnIndexOrThrow("selected_variant_url")),
+        saveLocation = c.getColumnIndex("save_location").takeIf { it >= 0 }
+            ?.let { idx -> if (c.isNull(idx)) null else SaveLocationMode.fromKey(c.getString(idx)) },
         createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
         updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at")),
     )
 
     companion object {
         private const val DB_NAME = "imd_playstore.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

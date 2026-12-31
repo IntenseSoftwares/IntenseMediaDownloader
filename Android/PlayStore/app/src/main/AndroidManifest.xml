@@ -1,30 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Minimal permissions for Play Store compliance & explicit disclosures -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Normal (non-runtime) permissions for optional local Wi-Fi Device Connect discovery -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-    <!-- Optional runtime permission for download progress, completion, failure, and pairing alerts -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- User-started active downloads only (stops immediately on completion/cancel/timeout) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <application
         android:name=".PlayStoreApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
+        android:extractNativeLibs="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.ImdPlay"
-        android:usesCleartextTraffic="false">
+        android:theme="@style/Theme.ImdPlay">
 
         <activity
             android:name=".MainActivity"
@@ -54,6 +58,11 @@
 
         <service
             android:name=".engine.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".deviceconnect.DeviceConnectHostService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
     </application>

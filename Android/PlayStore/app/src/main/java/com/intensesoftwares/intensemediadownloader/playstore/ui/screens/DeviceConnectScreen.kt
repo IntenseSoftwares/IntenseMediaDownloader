@@ -73,7 +73,7 @@ fun DeviceConnectScreen(
                 AssistChip(onClick = {}, label = { Text(if (snapshot.running) "Active" else "Off") })
             }
             Text(
-                "Pair with another Intense Media Downloader device over local Wi-Fi. Disabled by default. No cloud account is used. Keep this app open with Device Connect ON to receive links.",
+                "Pair with another Intense Media Downloader device over local Wi-Fi. Disabled by default. No cloud account is used.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -261,7 +261,7 @@ fun DeviceConnectScreen(
                                             .onFailure { statusMsg = it.message }
                                     },
                                 )
-                                Text("Auto-accept compatible incoming links", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Text("Auto-accept incoming download queues", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                             }
                         }
                         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {

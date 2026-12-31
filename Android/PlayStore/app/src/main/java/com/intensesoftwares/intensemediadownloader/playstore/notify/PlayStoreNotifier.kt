@@ -44,6 +44,7 @@ class PlayStoreNotifier(
                 channelId(CH_FAIL, prev),
                 channelId(CH_QUEUE, prev),
                 channelId(CH_ATTENTION, prev),
+                channelId(CH_UPDATES, prev),
                 channelId(CH_DEVICE_CONNECT, prev),
             ).forEach { runCatching { mgr.deleteNotificationChannel(it) } }
             prefs.channelEpoch = prev + 1
@@ -76,6 +77,10 @@ class PlayStoreNotifier(
             NotificationChannel(channelId(CH_ATTENTION, epoch), "Action Required", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Alerts requiring user attention"
                 if (np.soundEnabled && np.soundAttention && np.soundVolumePercent > 0) setSound(soundUri, attrs) else setSound(null, null)
+            },
+            NotificationChannel(channelId(CH_UPDATES, epoch), "Updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Application and tool update notices"
+                if (np.soundEnabled && (np.soundAppUpdate || np.soundToolUpdate) && np.soundVolumePercent > 0) setSound(soundUri, attrs) else setSound(null, null)
             },
             NotificationChannel(channelId(CH_DEVICE_CONNECT, epoch), "Device Connect", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Local Wi-Fi pairing requests and incoming links"
@@ -126,6 +131,22 @@ class PlayStoreNotifier(
             .build()
     }
 
+    fun buildServiceNotification(title: String, content: String): Notification {
+        val openPi = PendingIntent.getActivity(
+            context,
+            2,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(context, CH_PROGRESS)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle(title)
+            .setContentText(content)
+            .setContentIntent(openPi)
+            .setOngoing(true)
+            .build()
+    }
+
     fun notifyEvent(kind: String, title: String, body: String) {
         if (!hasPermission()) return
         val np = prefs.getNotificationPrefs()
@@ -135,6 +156,8 @@ class PlayStoreNotifier(
             "failure" -> np.notifyIndividualFailed to channelId(CH_FAIL, epoch)
             "queue_complete" -> np.notifyQueueComplete to channelId(CH_QUEUE, epoch)
             "attention" -> np.notifyAttention to channelId(CH_ATTENTION, epoch)
+            "app_update" -> np.notifyAppUpdate to channelId(CH_UPDATES, epoch)
+            "tool_update" -> np.notifyToolUpdate to channelId(CH_UPDATES, epoch)
             "device_connect" -> np.notifyDeviceConnect to channelId(CH_DEVICE_CONNECT, epoch)
             else -> np.notifyQueueComplete to channelId(CH_QUEUE, epoch)
         }
@@ -223,6 +246,7 @@ class PlayStoreNotifier(
         const val CH_DONE = "imd_ps_done"
         const val CH_FAIL = "imd_ps_fail"
         const val CH_ATTENTION = "imd_ps_attention"
+        const val CH_UPDATES = "imd_ps_updates"
         const val CH_DEVICE_CONNECT = "imd_ps_dc"
 
         private fun channelId(key: String, epoch: Int) = "${key}_v$epoch"

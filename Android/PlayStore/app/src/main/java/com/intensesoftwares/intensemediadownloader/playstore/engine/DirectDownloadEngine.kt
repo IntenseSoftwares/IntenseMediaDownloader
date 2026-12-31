@@ -66,8 +66,8 @@ class DirectDownloadEngine(private val context: Context) {
         .followSslRedirects(true)
         .addNetworkInterceptor { chain ->
             val req = chain.request()
-            require(req.url.scheme.equals("https", ignoreCase = true)) {
-                "Only HTTPS links are allowed for direct downloads."
+            require(req.url.scheme.equals("https", ignoreCase = true) || req.url.scheme.equals("http", ignoreCase = true)) {
+                "Only HTTP and HTTPS links are allowed for direct downloads."
             }
             require(req.url.username.isEmpty() && req.url.password.isEmpty()) {
                 "Links containing embedded credentials are not supported."
@@ -107,12 +107,13 @@ class DirectDownloadEngine(private val context: Context) {
         else -> false
     }
 
-    private fun validateHttpsUrl(url: String): URI {
+    private fun validateHttpUrl(url: String): URI {
         val clean = url.trim()
         require(clean.length in 8..2048 && clean.none { it.isISOControl() }) { "Invalid link." }
         val uri = runCatching { URI(clean) }.getOrNull() ?: error("Invalid link.")
-        require(uri.scheme?.equals("https", ignoreCase = true) == true) {
-            "Only HTTPS links are allowed for direct downloads."
+        val scheme = uri.scheme?.lowercase()
+        require(scheme == "http" || scheme == "https") {
+            "Only HTTP and HTTPS links are allowed for direct downloads."
         }
         require(uri.userInfo.isNullOrEmpty()) {
             "Links containing embedded credentials are not supported."
@@ -221,7 +222,7 @@ class DirectDownloadEngine(private val context: Context) {
     }
 
     private fun fetchPlaylistText(url: String, jobId: String? = null, isCancelled: () -> Boolean = { false }): String {
-        validateHttpsUrl(url)
+        validateHttpUrl(url)
         val req = Request.Builder().url(url).build()
         return executeWithRetry(jobId, req, isCancelled).use { response ->
             if (!response.isSuccessful) error("HTTP ${response.code}: ${response.message}")
@@ -264,7 +265,7 @@ class DirectDownloadEngine(private val context: Context) {
     }
 
     fun inspect(url: String): Result<DirectPreview> = runCatching {
-        val uri = validateHttpsUrl(url)
+        val uri = validateHttpUrl(url)
         val headReq = Request.Builder().url(url).head().build()
         var contentType = ""
         var contentLength = -1L
@@ -324,7 +325,7 @@ class DirectDownloadEngine(private val context: Context) {
         isPaused: () -> Boolean,
         onProgress: (TransferProgress) -> Unit,
     ): PublishedMedia {
-        val initialUri = validateHttpsUrl(job.url)
+        val initialUri = validateHttpUrl(job.url)
         val tempDir = PlayStoreStorage.tempWorkDir(context, job.id)
         val partFile = job.partPath?.let(::File)?.takeIf {
             it.exists() && runCatching { it.canonicalPath.startsWith(PlayStoreStorage.tempRoot(context).canonicalPath) }.getOrDefault(false)
@@ -457,7 +458,7 @@ class DirectDownloadEngine(private val context: Context) {
                     context = context,
                     sourceFile = partFile,
                     mode = saveMode,
-                    subfolder = null,
+                    subfolder = PlayStoreStorage.categoryFolder(job.route),
                     preferredName = job.title.takeIf { it.isNotBlank() && it.contains('.') && !it.endsWith("item") }
                         ?: resolvedName,
                     mimeHint = contentType,
@@ -595,7 +596,7 @@ class DirectDownloadEngine(private val context: Context) {
                 context = context,
                 sourceFile = outputFile,
                 mode = saveMode,
-                subfolder = null,
+                subfolder = PlayStoreStorage.categoryFolder(job.route),
                 preferredName = fileName,
                 mimeHint = finalMime,
             )

@@ -11,11 +11,12 @@ import com.intensesoftwares.intensemediadownloader.playstore.engine.ConverterEng
 import com.intensesoftwares.intensemediadownloader.playstore.engine.DirectDownloadEngine
 import com.intensesoftwares.intensemediadownloader.playstore.engine.DownloadService
 import com.intensesoftwares.intensemediadownloader.playstore.engine.LinkClassifier
-import com.intensesoftwares.intensemediadownloader.playstore.engine.LocalSupportStatus
+import com.intensesoftwares.intensemediadownloader.playstore.engine.YtDlpEngine
 import com.intensesoftwares.intensemediadownloader.playstore.model.DownloadJob
 import com.intensesoftwares.intensemediadownloader.playstore.model.JobStatus
 import com.intensesoftwares.intensemediadownloader.playstore.model.MediaMode
 import com.intensesoftwares.intensemediadownloader.playstore.model.RouteKind
+import com.intensesoftwares.intensemediadownloader.playstore.model.SaveLocationMode
 import com.intensesoftwares.intensemediadownloader.playstore.notify.PlayStoreNotifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +40,8 @@ class PlayStoreApp : Application() {
         private set
     lateinit var engine: DirectDownloadEngine
         private set
+    lateinit var ytDlpEngine: YtDlpEngine
+        private set
     lateinit var converter: ConverterEngine
         private set
     lateinit var deviceConnect: DeviceConnectService
@@ -55,6 +58,7 @@ class PlayStoreApp : Application() {
         notifications = PlayStoreNotifier(this, prefs)
         notifications.ensureChannels()
         engine = DirectDownloadEngine(this)
+        ytDlpEngine = YtDlpEngine(this)
         converter = ConverterEngine(this)
         deviceConnect = DeviceConnectService(this, prefs, db, notifications)
         deviceConnect.onAutoAcceptTransfer = { tid ->
@@ -64,8 +68,8 @@ class PlayStoreApp : Application() {
                 val peer = rec?.peerDeviceName ?: "paired device"
                 notifications.notifyEvent(
                     "device_connect",
-                    "Auto-accepted links",
-                    "Queued $queued compatible item(s) from $peer.",
+                    "Auto-accepted download queue",
+                    "Queued $queued item(s) from $peer.",
                 )
             }
         }
@@ -75,6 +79,8 @@ class PlayStoreApp : Application() {
                 PlayStoreStorage.cleanupStaleTempDirs(this@PlayStoreApp, db.activeOrPausedPartPaths())
             }
         }
+        // Only start LAN listener if user explicitly enabled Device Connect previously.
+        deviceConnect.startIfEnabled()
     }
 
     fun getJob(id: String): DownloadJob? =
@@ -92,23 +98,21 @@ class PlayStoreApp : Application() {
         qualityHint: String = "",
         mode: MediaMode = MediaMode.AUTO,
         outputFormat: String = "original",
+        saveLocation: SaveLocationMode? = null,
     ): DownloadJob? {
         val analysis = LinkClassifier.analyze(rawUrl)
-        val route = when (analysis.status) {
-            LocalSupportStatus.DIRECT_FILE -> RouteKind.DIRECT
-            LocalSupportStatus.OPEN_HLS_STREAM -> RouteKind.HLS
-            else -> return null
-        }
+        if (analysis.route == RouteKind.UNSUPPORTED) return null
         val job = DownloadJob(
             id = "ps_${UUID.randomUUID().toString().replace("-", "").take(12)}",
             url = analysis.url,
-            title = titleOverride?.takeIf { it.isNotBlank() } ?: route.label,
-            route = route,
+            title = titleOverride?.takeIf { it.isNotBlank() } ?: "${analysis.route.label} item",
+            route = analysis.route,
             mode = mode,
-            outputFormat = outputFormat,
+            outputFormat = outputFormat.ifBlank { "original" },
             qualityHint = qualityHint,
             status = JobStatus.QUEUED,
             selectedVariantUrl = selectedVariantUrl,
+            saveLocation = saveLocation,
         )
         db.upsertJob(job)
         _jobs.value = db.listJobs(500)
@@ -126,6 +130,7 @@ class PlayStoreApp : Application() {
         if (!current.status.isActive) return
         DownloadService.pause(this, id)
         engine.cancelActiveCall(id)
+        ytDlpEngine.cancel(id)
         updateJob(current.copy(status = JobStatus.PAUSED, speedBps = 0L, updatedAt = System.currentTimeMillis()))
     }
 
@@ -147,6 +152,7 @@ class PlayStoreApp : Application() {
         if (current.status.isTerminal) return
         DownloadService.cancel(this, id)
         engine.cancelActiveCall(id)
+        ytDlpEngine.cancel(id)
         deleteJobTempDir(current)
         updateJob(
             current.copy(
@@ -161,6 +167,7 @@ class PlayStoreApp : Application() {
 
     fun cancelAllActiveJobsInternal() {
         _jobs.value.filter { it.status.isActive }.forEach { job ->
+            ytDlpEngine.cancel(job.id)
             deleteJobTempDir(job)
             db.upsertJob(
                 job.copy(
@@ -180,6 +187,7 @@ class PlayStoreApp : Application() {
         if (current.status.isActive) {
             DownloadService.cancel(this, id)
             engine.cancelActiveCall(id)
+            ytDlpEngine.cancel(id)
         }
         deleteJobTempDir(current)
         if (deleteSavedFile) {
@@ -210,27 +218,40 @@ class PlayStoreApp : Application() {
     }
 
     /**
-     * Re-classifies every URL in an incoming Device Connect transfer locally using Play Store rules.
-     * Unsupported links are rejected honestly rather than extracted.
+     * Re-classifies every URL in an accepted incoming Device Connect transfer locally
+     * (never trusts client_category_hint) and queues all supported items with their requested options.
      */
     fun acceptIncomingTransfer(transferId: String): Int = synchronized(transferLock) {
         val rec = db.getTransfer(transferId) ?: return 0
         if (rec.status != TransferStatus.AWAITING_APPROVAL && rec.status != TransferStatus.RECEIVED) return 0
         var queued = 0
         for (item: TransferQueueItem in rec.items) {
-            val enq = enqueueUrl(item.url, titleOverride = item.title)
+            val route = LinkClassifier.classify(item.url)
+            if (route == RouteKind.UNSUPPORTED) continue
+            val mode = when (item.mode.lowercase()) {
+                "video" -> MediaMode.VIDEO
+                "audio" -> MediaMode.AUDIO
+                else -> MediaMode.AUTO
+            }
+            val fmt = item.outputFormat?.takeIf { it.isNotBlank() && it != "original" }
+                ?: when (mode) {
+                    MediaMode.AUDIO -> prefs.defaultAudioFormat
+                    MediaMode.VIDEO -> prefs.defaultVideoFormat
+                    MediaMode.AUTO -> "original"
+                }
+            val enq = enqueueUrl(
+                rawUrl = item.url,
+                titleOverride = item.title,
+                qualityHint = item.qualityHint ?: if (mode == MediaMode.VIDEO) prefs.defaultVideoQuality else "",
+                mode = mode,
+                outputFormat = fmt,
+            )
             if (enq != null) queued++
-        }
-        val skipped = rec.itemCount - queued
-        val msg = when {
-            queued == 0 -> "No links were compatible with direct download on this device."
-            skipped > 0 -> "Queued $queued compatible item(s); skipped $skipped unsupported link(s)."
-            else -> "Queued $queued item(s)."
         }
         deviceConnect.markIncomingDecision(
             transferId,
             if (queued > 0) TransferStatus.ACCEPTED else TransferStatus.FAILED,
-            msg,
+            "Queued $queued of ${rec.itemCount} item(s) locally.",
             queued,
         )
         queued

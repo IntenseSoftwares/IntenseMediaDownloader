@@ -1,7 +1,9 @@
 package com.intensesoftwares.intensemediadownloader.playstore.deviceconnect
 
 import android.content.Context
+import android.content.Intent
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.intensesoftwares.intensemediadownloader.playstore.data.PlayStoreDatabase
 import com.intensesoftwares.intensemediadownloader.playstore.data.PlayStorePrefs
 import com.intensesoftwares.intensemediadownloader.playstore.notify.PlayStoreNotifier
@@ -42,6 +44,7 @@ class DeviceConnectService(
     private val db: PlayStoreDatabase,
     private val notifier: PlayStoreNotifier,
 ) {
+    private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val discovered = ConcurrentHashMap<String, DiscoveredDevice>()
     private val pendingDecisions = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
@@ -139,6 +142,12 @@ class DeviceConnectService(
         require(pinConfigured()) { "Set a 6–12 digit Device PIN before enabling Device Connect." }
         val port = startInternal()
         prefs.deviceConnectEnabled = true
+        runCatching {
+            ContextCompat.startForegroundService(
+                appContext,
+                Intent(appContext, DeviceConnectHostService::class.java),
+            )
+        }
         publishSnapshot()
         port
     }.onFailure {
@@ -149,6 +158,7 @@ class DeviceConnectService(
     fun disable() {
         stopInternal()
         prefs.deviceConnectEnabled = false
+        runCatching { appContext.stopService(Intent(appContext, DeviceConnectHostService::class.java)) }
         publishSnapshot()
     }
 
@@ -656,6 +666,9 @@ class DeviceConnectService(
             upsertTrustedDevice(
                 TrustedDevice(peerId, peerName, peerType, peerEdB64, DcCrypto.publicKeyFingerprint(peerEdPub), sharedB64, peerIp, null, now, now, false, existingAuto),
             )
+            if (autoAcceptPair) {
+                notifier.notifyEvent("device_connect", "Device auto-paired", "$peerName paired automatically with a valid PIN.")
+            }
             publishSnapshot()
         }
     }

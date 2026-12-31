@@ -96,6 +96,10 @@ android {
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
             )
         }
+        jniLibs {
+            useLegacyPackaging = true
+            excludes += listOf("lib/x86/**")
+        }
     }
 }
 
@@ -129,7 +133,12 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.1")
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
 
-    // Pure-Java local archive support (ZIP / TAR.GZ / TGZ) — zero native binaries
+    // yt-dlp + bundled FFmpeg engine (feature parity with Uncensored edition)
+    val youtubedlAndroid = "0.18.1"
+    implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlAndroid")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroid")
+
+    // Pure-Java local archive support (ZIP / TAR.GZ / TGZ)
     implementation("org.apache.commons:commons-compress:1.27.1")
 
     testImplementation("junit:junit:4.13.2")

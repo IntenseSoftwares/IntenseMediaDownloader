@@ -61,7 +61,7 @@ fun QueueScreen(
     val filtered = remember(jobs, tab) {
         when (tab) {
             0 -> jobs.filter { it.status.isActive || it.status == JobStatus.PAUSED }
-            1 -> jobs.filter { it.status == JobStatus.FAILED }
+            1 -> jobs.filter { it.status == JobStatus.FAILED || it.status == JobStatus.AWAITING_ATTENTION }
             else -> jobs.filter { it.status == JobStatus.COMPLETED || it.status == JobStatus.CANCELLED }
         }
     }
@@ -246,13 +246,15 @@ fun QueueScreen(
                                 AssistChip(onClick = {}, label = { Text(job.status.label) })
                             }
                             Text(
-                                job.url,
+                                "${job.route.label} · ${job.outputFormat.uppercase()} · ${job.url}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (job.status == JobStatus.DOWNLOADING || job.status == JobStatus.PREPARING) {
+                            if (job.status == JobStatus.DOWNLOADING || job.status == JobStatus.PREPARING ||
+                                job.status == JobStatus.RESOLVING || job.status == JobStatus.CONVERTING
+                            ) {
                                 if (job.progressPercent >= 0) {
                                     LinearProgressIndicator(
                                         progress = { job.progressPercent / 100f },
@@ -314,7 +316,7 @@ fun QueueScreen(
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                if (job.status == JobStatus.DOWNLOADING || job.status == JobStatus.PREPARING) {
+                                if (job.status == JobStatus.DOWNLOADING || job.status == JobStatus.PREPARING || job.status == JobStatus.RESOLVING) {
                                     TextButton(onClick = { app.pauseJob(job.id) }) { Text("Pause") }
                                 }
                                 if (job.status.isActive) {
@@ -324,7 +326,7 @@ fun QueueScreen(
                                     TextButton(onClick = { app.resumeOrRetryJob(job.id) }) { Text("Resume") }
                                     TextButton(onClick = { app.cancelJob(job.id) }) { Text("Cancel") }
                                 }
-                                if (job.status == JobStatus.FAILED) {
+                                if (job.status == JobStatus.FAILED || job.status == JobStatus.AWAITING_ATTENTION) {
                                     TextButton(onClick = { app.resumeOrRetryJob(job.id) }) { Text("Retry") }
                                 }
                                 if (job.status == JobStatus.COMPLETED && !job.outputUri.isNullOrBlank()) {

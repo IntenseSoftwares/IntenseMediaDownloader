@@ -25,10 +25,12 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
- * 100% local, zero-permission media, image, and archive converter using only
- * built-in Android platform APIs (`Bitmap`, `MediaExtractor`, `MediaMuxer`, `MediaCodec`)
- * and pure-Java `commons-compress` / `java.util.zip`.
- * Zero external native binaries, zero network calls.
+ * 100% local image, media, and archive converter.
+ * - Uses bundled FFmpeg (`libffmpeg.so`) for broad audio/video conversion
+ *   (`mp3`, `m4a`, `opus`, `flac`, `wav`, `mp4`, `mkv`, `webm`).
+ * - Falls back automatically to built-in Android codecs (`MediaExtractor`, `MediaMuxer`, `MediaCodec`)
+ *   for `m4a`, `wav`, and `mp4` when `libffmpeg.so` is unavailable on a device ABI.
+ * - Pure-Java `commons-compress` / `java.util.zip` for archive operations.
  */
 class ConverterEngine(private val context: Context) {
 
@@ -73,34 +75,81 @@ class ConverterEngine(private val context: Context) {
     }
 
     /**
-     * Converts/extracts local audio or video using built-in Android APIs:
-     * - `m4a`: extracts audio track (lossless copy for AAC, MediaCodec transcode otherwise).
-     * - `wav`: decodes audio track to standard 16-bit PCM WAV.
-     * - `mp4`: losslessly remuxes compatible video + audio tracks into an MP4 container.
+     * Converts/extracts local audio or video using bundled FFmpeg (`libffmpeg.so`) when available,
+     * falling back to built-in Android codecs for `m4a`, `wav`, and `mp4`.
      */
     fun convertMedia(
         sourceUri: Uri,
         displayName: String,
         targetExt: String,
         saveMode: SaveLocationMode = SaveLocationMode.PUBLIC_DOWNLOADS,
+        qualityHint: String = "",
+        subfolder: String = "Converted",
     ): Result<PublishedMedia> = runCatching {
-        val ext = targetExt.lowercase()
+        val ext = targetExt.lowercase().filter { it.isLetterOrDigit() }.ifBlank { "mp3" }
         val stem = PlayStoreStorage.sanitizeFileName(displayName.substringBeforeLast('.').ifBlank { "media" })
         val outName = "${stem}_converted.$ext"
         val tempDir = PlayStoreStorage.tempWorkDir(context, "conv_media_${System.currentTimeMillis()}")
         val tempOut = File(tempDir, outName)
         try {
-            when (ext) {
-                "m4a" -> extractAudioToM4a(sourceUri, tempOut)
-                "wav" -> decodeAudioToWav(sourceUri, tempOut)
-                "mp4" -> remuxToMp4(sourceUri, tempOut)
-                else -> error("Unsupported output format: $ext")
+            val ffmpeg = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+            val ffmpegUsed = if (ffmpeg.exists()) {
+                val tempIn = File(tempDir, "input_media")
+                context.contentResolver.openInputStream(sourceUri)?.use { ins ->
+                    FileOutputStream(tempIn).use { ins.copyTo(it) }
+                } ?: error("Cannot read selected media file.")
+                val cmd = buildFfmpegCommand(ffmpeg.absolutePath, tempIn.absolutePath, tempOut.absolutePath, ext, qualityHint)
+                val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+                val outputTail = proc.inputStream.bufferedReader().use { it.readText().takeLast(300) }
+                val exit = proc.waitFor()
+                if (exit == 0 && tempOut.exists() && tempOut.length() > 0L) {
+                    true
+                } else if (ext in setOf("m4a", "wav", "mp4")) {
+                    false
+                } else {
+                    error("FFmpeg conversion failed (exit $exit): $outputTail")
+                }
+            } else {
+                false
+            }
+            if (!ffmpegUsed) {
+                when (ext) {
+                    "m4a" -> extractAudioToM4a(sourceUri, tempOut)
+                    "wav" -> decodeAudioToWav(sourceUri, tempOut)
+                    "mp4" -> remuxToMp4(sourceUri, tempOut)
+                    else -> error("Bundled FFmpeg engine is unavailable on this device ABI for .$ext conversion.")
+                }
             }
             check(tempOut.exists() && tempOut.length() > 0L) { "No output was produced." }
-            PlayStoreStorage.publishFile(context, tempOut, saveMode, "Converted", outName)
+            PlayStoreStorage.publishFile(context, tempOut, saveMode, subfolder, outName)
         } finally {
             runCatching { tempDir.deleteRecursively() }
         }
+    }
+
+    private fun buildFfmpegCommand(
+        ffmpegPath: String,
+        inputPath: String,
+        outputPath: String,
+        ext: String,
+        qualityHint: String,
+    ): List<String> = buildList {
+        add(ffmpegPath)
+        add("-y")
+        add("-i")
+        add(inputPath)
+        val bitrateHint = qualityHint.trim().lowercase().removeSuffix("kbps").removeSuffix("k")
+        when (ext) {
+            "mp3", "m4a", "opus" -> {
+                add("-vn")
+                if (bitrateHint in setOf("320", "256", "192", "128")) {
+                    add("-b:a")
+                    add("${bitrateHint}k")
+                }
+            }
+            "flac", "wav" -> add("-vn")
+        }
+        add(outputPath)
     }
 
     private fun extractAudioToM4a(sourceUri: Uri, outFile: File) {

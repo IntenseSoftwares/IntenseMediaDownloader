@@ -41,6 +41,18 @@ class PlayStorePrefs(context: Context) {
         get() = prefs.getString("theme_mode", "system") ?: "system"
         set(value) = prefs.edit().putString("theme_mode", value).apply()
 
+    var defaultAudioFormat: String
+        get() = prefs.getString("audio_format", "mp3") ?: "mp3"
+        set(value) = prefs.edit().putString("audio_format", value).apply()
+
+    var defaultVideoFormat: String
+        get() = prefs.getString("video_format", "mp4") ?: "mp4"
+        set(value) = prefs.edit().putString("video_format", value).apply()
+
+    var defaultVideoQuality: String
+        get() = prefs.getString("video_quality", "1080") ?: "1080"
+        set(value) = prefs.edit().putString("video_quality", value).apply()
+
     var saveLocationMode: SaveLocationMode
         get() = SaveLocationMode.fromKey(prefs.getString("save_location_mode", SaveLocationMode.PUBLIC_DOWNLOADS.key))
         set(value) = prefs.edit().putString("save_location_mode", value.key).apply()
@@ -81,18 +93,21 @@ class PlayStorePrefs(context: Context) {
         get() = prefs.getInt("notif_channel_epoch", 1)
         set(value) = prefs.edit().putInt("notif_channel_epoch", value).apply()
 
-    // Legacy simple accessors kept in sync with NotificationPreferences
     fun getNotificationPrefs(): NotificationPreferences = NotificationPreferences(
-        notifyIndividualComplete = prefs.getBoolean("n_complete", true),
+        notifyIndividualComplete = prefs.getBoolean("n_complete", false),
         notifyIndividualFailed = prefs.getBoolean("n_failed", true),
         notifyQueueComplete = prefs.getBoolean("n_queue_ok", true),
         notifyAttention = prefs.getBoolean("n_attention", true),
+        notifyAppUpdate = prefs.getBoolean("n_app_upd", true),
+        notifyToolUpdate = prefs.getBoolean("n_tool_upd", false),
         notifyDeviceConnect = prefs.getBoolean("n_dc", true),
         soundEnabled = prefs.getBoolean("s_enabled", true),
-        soundIndividualComplete = prefs.getBoolean("s_ind_ok", true),
+        soundIndividualComplete = prefs.getBoolean("s_ind_ok", false),
         soundIndividualFailed = prefs.getBoolean("s_ind_fail", true),
         soundQueueComplete = prefs.getBoolean("s_queue_ok", true),
         soundAttention = prefs.getBoolean("s_attention", true),
+        soundAppUpdate = prefs.getBoolean("s_app_upd", false),
+        soundToolUpdate = prefs.getBoolean("s_tool_upd", false),
         soundDeviceConnect = prefs.getBoolean("s_dc", true),
         soundChoice = NotificationSoundChoice.fromKey(prefs.getString("s_choice", "soft_chime")),
         soundVolumePercent = prefs.getInt("s_volume", 70).coerceIn(0, 100),
@@ -106,12 +121,16 @@ class PlayStorePrefs(context: Context) {
             .putBoolean("n_failed", np.notifyIndividualFailed)
             .putBoolean("n_queue_ok", np.notifyQueueComplete)
             .putBoolean("n_attention", np.notifyAttention)
+            .putBoolean("n_app_upd", np.notifyAppUpdate)
+            .putBoolean("n_tool_upd", np.notifyToolUpdate)
             .putBoolean("n_dc", np.notifyDeviceConnect)
             .putBoolean("s_enabled", np.soundEnabled)
             .putBoolean("s_ind_ok", np.soundIndividualComplete)
             .putBoolean("s_ind_fail", np.soundIndividualFailed)
             .putBoolean("s_queue_ok", np.soundQueueComplete)
             .putBoolean("s_attention", np.soundAttention)
+            .putBoolean("s_app_upd", np.soundAppUpdate)
+            .putBoolean("s_tool_upd", np.soundToolUpdate)
             .putBoolean("s_dc", np.soundDeviceConnect)
             .putString("s_choice", np.soundChoice.key)
             .putInt("s_volume", np.soundVolumePercent.coerceIn(0, 100))

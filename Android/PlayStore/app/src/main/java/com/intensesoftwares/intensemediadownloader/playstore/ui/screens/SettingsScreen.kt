@@ -5,20 +5,20 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.PrivacyTip
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.intensesoftwares.intensemediadownloader.playstore.BuildConfig
 import com.intensesoftwares.intensemediadownloader.playstore.PlayStoreApp
@@ -27,6 +27,9 @@ import com.intensesoftwares.intensemediadownloader.playstore.model.NotificationS
 import com.intensesoftwares.intensemediadownloader.playstore.model.SaveLocationMode
 import com.intensesoftwares.intensemediadownloader.playstore.notify.PlayStoreNotifier
 import com.intensesoftwares.intensemediadownloader.playstore.ui.theme.GlassCard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val PRIVACY_POLICY_URL =
     "https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/"
@@ -46,10 +49,14 @@ fun SettingsScreen(
     onOpenAppSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var saveLocation by remember { mutableStateOf(app.prefs.saveLocationMode) }
     var maxConcurrent by remember { mutableIntStateOf(app.prefs.maxConcurrentDownloads) }
     var skipDuplicates by remember { mutableStateOf(app.prefs.skipDuplicateUrls) }
     var np by remember { mutableStateOf(app.prefs.getNotificationPrefs()) }
+    var showAdvancedAlerts by remember { mutableStateOf(false) }
+    var showAboutDetails by remember { mutableStateOf(false) }
+    var updatingEngine by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
     fun saveNp(next: NotificationPreferences, recreateChannels: Boolean = false) {
@@ -77,18 +84,19 @@ fun SettingsScreen(
             np.copy(soundChoice = NotificationSoundChoice.CUSTOM, customSoundUri = uri.toString(), customSoundName = name),
             recreateChannels = true,
         )
-        statusMsg = "Selected custom sound: $name."
+        statusMsg = "Custom sound: $name"
     }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
             Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         }
 
+        // 1. Appearance (compact)
         item {
             GlassCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -102,10 +110,11 @@ fun SettingsScreen(
             }
         }
 
+        // 2. Downloads & Storage (compact defaults; per-link overrides live on Home)
         item {
             GlassCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Save location", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("Downloads", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SaveLocationMode.entries.forEach { mode ->
                             FilterChip(
@@ -118,23 +127,26 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    Text(saveLocation.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    Text("Concurrent downloads: $maxConcurrent", style = MaterialTheme.typography.bodyMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1, 2, 3).forEach { count ->
-                            FilterChip(
-                                selected = maxConcurrent == count,
-                                onClick = {
-                                    maxConcurrent = count
-                                    app.prefs.maxConcurrentDownloads = count
-                                    statusMsg = "Applies to newly started downloads."
-                                },
-                                label = { Text("$count") },
-                            )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Concurrent downloads", style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(1, 2, 3).forEach { count ->
+                                FilterChip(
+                                    selected = maxConcurrent == count,
+                                    onClick = {
+                                        maxConcurrent = count
+                                        app.prefs.maxConcurrentDownloads = count
+                                    },
+                                    label = { Text("$count") },
+                                )
+                            }
                         }
                     }
-                    SwitchRow("Skip duplicate active links", skipDuplicates) {
+                    SwitchRow("Skip duplicate links", skipDuplicates) {
                         skipDuplicates = it
                         app.prefs.skipDuplicateUrls = it
                     }
@@ -142,20 +154,28 @@ fun SettingsScreen(
             }
         }
 
+        // 3. Notifications (minimal by default; full options expandable)
         item {
             GlassCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text("Notifications", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        AssistChip(onClick = {}, label = {
-                            Text(
-                                when {
-                                    hasNotificationPermission -> "Allowed"
-                                    notificationPermanentlyDenied -> "Blocked"
-                                    else -> "Off"
-                                },
-                            )
-                        })
+                        AssistChip(
+                            onClick = {},
+                            label = {
+                                Text(
+                                    when {
+                                        hasNotificationPermission -> "Allowed"
+                                        notificationPermanentlyDenied -> "Blocked"
+                                        else -> "Off"
+                                    },
+                                )
+                            },
+                        )
                     }
                     if (!hasNotificationPermission) {
                         if (!notificationPermanentlyDenied) {
@@ -164,104 +184,155 @@ fun SettingsScreen(
                             Button(onClick = onOpenAppSettings) { Text("Open App Settings") }
                         }
                     }
-                    SwitchRow("Completed downloads", np.notifyIndividualComplete) { saveNp(np.copy(notifyIndividualComplete = it)) }
-                    SwitchRow("Failed downloads", np.notifyIndividualFailed) { saveNp(np.copy(notifyIndividualFailed = it)) }
-                    SwitchRow("Queue completed", np.notifyQueueComplete) { saveNp(np.copy(notifyQueueComplete = it)) }
-                    SwitchRow("Device Connect alerts", np.notifyDeviceConnect) { saveNp(np.copy(notifyDeviceConnect = it)) }
-                    SwitchRow("Notification sounds", np.soundEnabled) { saveNp(np.copy(soundEnabled = it), recreateChannels = true) }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        NotificationSoundChoice.entries.forEach { choice ->
-                            FilterChip(
-                                selected = np.soundChoice == choice,
-                                onClick = {
-                                    if (choice == NotificationSoundChoice.CUSTOM && np.customSoundUri == null) {
-                                        soundPicker.launch(arrayOf("audio/*"))
-                                    } else {
-                                        saveNp(np.copy(soundChoice = choice), recreateChannels = true)
-                                    }
-                                },
-                                label = { Text(choice.label) },
+                    SwitchRow("Sounds", np.soundEnabled) {
+                        saveNp(np.copy(soundEnabled = it), recreateChannels = true)
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { showAdvancedAlerts = !showAdvancedAlerts }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Customize alerts & sounds",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Icon(
+                            if (showAdvancedAlerts) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    AnimatedVisibility(visible = showAdvancedAlerts) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HorizontalDivider(Modifier.padding(vertical = 2.dp))
+                            SwitchRow("Queue completed", np.notifyQueueComplete) { saveNp(np.copy(notifyQueueComplete = it)) }
+                            SwitchRow("Download failed", np.notifyIndividualFailed) { saveNp(np.copy(notifyIndividualFailed = it)) }
+                            SwitchRow("Attention required", np.notifyAttention) { saveNp(np.copy(notifyAttention = it)) }
+                            SwitchRow("Individual download completed", np.notifyIndividualComplete) { saveNp(np.copy(notifyIndividualComplete = it)) }
+                            SwitchRow("App update available", np.notifyAppUpdate) { saveNp(np.copy(notifyAppUpdate = it)) }
+                            SwitchRow("External tool updates", np.notifyToolUpdate) { saveNp(np.copy(notifyToolUpdate = it)) }
+                            SwitchRow("Device Connect alerts", np.notifyDeviceConnect) { saveNp(np.copy(notifyDeviceConnect = it)) }
+                            HorizontalDivider(Modifier.padding(vertical = 2.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                NotificationSoundChoice.entries.forEach { choice ->
+                                    FilterChip(
+                                        selected = np.soundChoice == choice,
+                                        onClick = {
+                                            if (choice == NotificationSoundChoice.CUSTOM && np.customSoundUri == null) {
+                                                soundPicker.launch(arrayOf("audio/*"))
+                                            } else {
+                                                saveNp(np.copy(soundChoice = choice), recreateChannels = true)
+                                            }
+                                        },
+                                        label = { Text(choice.label) },
+                                    )
+                                }
+                            }
+                            np.customSoundName?.let { Text("Custom: $it", style = MaterialTheme.typography.labelSmall) }
+                            Text("Preview volume: ${np.soundVolumePercent}%", style = MaterialTheme.typography.labelSmall)
+                            Slider(
+                                value = np.soundVolumePercent.toFloat(),
+                                onValueChange = { saveNp(np.copy(soundVolumePercent = it.toInt())) },
+                                valueRange = 0f..100f,
                             )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = {
+                                    app.notifications.previewSound(np)
+                                        .onSuccess { statusMsg = "Preview played." }
+                                        .onFailure { statusMsg = it.message }
+                                }) { Text("Preview") }
+                                OutlinedButton(onClick = { soundPicker.launch(arrayOf("audio/*")) }) { Text("Import") }
+                                OutlinedButton(onClick = { app.notifications.openChannelSettings(PlayStoreNotifier.CH_QUEUE) }) { Text("Channels") }
+                                OutlinedButton(onClick = {
+                                    app.notifications.notifyEvent("queue_complete", "Intense Media Downloader", "Notification test succeeded.")
+                                }) { Text("Test") }
+                                TextButton(onClick = {
+                                    saveNp(NotificationPreferences(), recreateChannels = true)
+                                    statusMsg = "Restored default alert settings."
+                                }) { Text("Defaults") }
+                            }
                         }
                     }
-                    np.customSoundName?.let { Text("Custom sound: $it", style = MaterialTheme.typography.labelSmall) }
-                    Text("Preview volume: ${np.soundVolumePercent}%", style = MaterialTheme.typography.labelSmall)
-                    Slider(
-                        value = np.soundVolumePercent.toFloat(),
-                        onValueChange = { saveNp(np.copy(soundVolumePercent = it.toInt())) },
-                        valueRange = 0f..100f,
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            app.notifications.previewSound(np).onFailure { statusMsg = it.message }
-                        }) { Text("Preview") }
-                        OutlinedButton(onClick = { soundPicker.launch(arrayOf("audio/*")) }) { Text("Import Sound") }
-                        OutlinedButton(onClick = { app.notifications.openChannelSettings(PlayStoreNotifier.CH_DONE) }) { Text("Channels") }
-                        TextButton(onClick = {
-                            saveNp(NotificationPreferences(), recreateChannels = true)
-                            statusMsg = "Notification settings restored to defaults."
-                        }) { Text("Defaults") }
-                    }
                 }
             }
         }
 
+        // 4. Media Engine (single compact row)
         item {
             GlassCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Legal & Policies", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    OutlinedButton(onClick = { openExternalUrl(PRIVACY_POLICY_URL, "Privacy Policy") }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Outlined.PrivacyTip, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Privacy Policy")
-                        Spacer(Modifier.weight(1f))
-                        Icon(Icons.Outlined.OpenInNew, null, Modifier.size(16.dp))
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Media Engine", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("yt-dlp & FFmpeg", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    OutlinedButton(onClick = { openExternalUrl(TERMS_CONDITIONS_URL, "Terms and Conditions") }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Outlined.Description, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Terms and Conditions")
-                        Spacer(Modifier.weight(1f))
-                        Icon(Icons.Outlined.OpenInNew, null, Modifier.size(16.dp))
-                    }
+                    OutlinedButton(
+                        enabled = !updatingEngine,
+                        onClick = {
+                            scope.launch {
+                                updatingEngine = true
+                                val res = withContext(Dispatchers.IO) { app.ytDlpEngine.updateYtDlp() }
+                                statusMsg = res.fold({ "yt-dlp status: $it" }, { "Update failed: ${it.message}" })
+                                updatingEngine = false
+                            }
+                        },
+                    ) { Text(if (updatingEngine) "Updating…" else "Update") }
                 }
             }
         }
 
+        // 5. About & Legal (minimal)
         item {
             GlassCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("About & Disclosure", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    DetailRow("Version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                    DetailRow("Edition", "Google Play Edition")
-                    Text(
-                        "App ID: ${BuildConfig.APPLICATION_ID}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "• Supported links: Publicly accessible HTTPS files, multimedia files, and compatible non-DRM streams. Live streams, encrypted/DRM streams, embedded credentials, and unsupported links are not downloaded on this device.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        "• Local tools: On-device image conversion (PNG, JPG, WebP), built-in Android media conversion/remux (M4A, WAV, MP4), and archive tools (ZIP, TAR.GZ).",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        "• Data & privacy: No ads, no analytics, no accounts, no developer-operated cloud servers. Download requests go directly from your device to the user-entered HTTPS URL. Optional Device Connect runs only on local Wi-Fi when enabled.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        "• Permissions: Internet, Network/Wi-Fi state (local Device Connect discovery), Foreground Service (active user-started downloads), and optional Notifications (Android 13+). No broad storage or media-library permissions are requested.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        "• Support: $SUPPORT_EMAIL",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Intense Media Downloader", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TextButton(
+                            onClick = { openExternalUrl(PRIVACY_POLICY_URL, "Privacy Policy") },
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
+                            Text("Privacy Policy", style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(14.dp))
+                        }
+                        TextButton(
+                            onClick = { openExternalUrl(TERMS_CONDITIONS_URL, "Terms") },
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
+                            Text("Terms", style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(14.dp))
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(
+                            onClick = { showAboutDetails = !showAboutDetails },
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
+                            Text(if (showAboutDetails) "Less" else "Info", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    AnimatedVisibility(visible = showAboutDetails) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 4.dp)) {
+                            Text("Downloads: Internal Storage/Download/IntenseMediaDownloader/", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("No ads, no analytics, no accounts, no cloud servers. Only download media you have permission to save.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Support: $SUPPORT_EMAIL", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
         }
@@ -269,21 +340,17 @@ fun SettingsScreen(
         statusMsg?.let { msg ->
             item {
                 Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         TextButton(onClick = { statusMsg = null }) { Text("OK") }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun DetailRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("$label:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(68.dp))
-        Text(value, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     }
 }
 

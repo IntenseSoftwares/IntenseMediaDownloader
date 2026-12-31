@@ -159,14 +159,28 @@ class HlsPlaylistParserTest {
         )
     }
 
+    @Test
+    fun httpSegmentsAreResolvedWhenUnencrypted() {
+        val playlist = HlsPlaylistParser.parse(
+            "http://cdn.example.org/vod/index.m3u8",
+            """
+                #EXTM3U
+                #EXTINF:4.0,
+                http://cdn.example.org/segment.ts
+                #EXT-X-ENDLIST
+            """.trimIndent(),
+        ) as ParsedHlsPlaylist.Media
+        assertEquals(listOf("http://cdn.example.org/segment.ts"), playlist.segmentUrls)
+    }
+
     @Test(expected = IllegalArgumentException::class)
-    fun httpSegmentsAreRejected() {
+    fun ftpSegmentsAreRejected() {
         HlsPlaylistParser.parse(
             "https://cdn.example.org/vod/index.m3u8",
             """
                 #EXTM3U
                 #EXTINF:4.0,
-                http://cdn.example.org/segment.ts
+                ftp://cdn.example.org/segment.ts
                 #EXT-X-ENDLIST
             """.trimIndent(),
         )

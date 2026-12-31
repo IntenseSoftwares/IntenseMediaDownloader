@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <external-path
+        name="public_downloads_imd"
+        path="Download/IntenseMediaDownloader/" />
     <external-files-path
         name="external_downloads_legacy"
         path="Download/IntenseLinkDownloader/" />

@@ -1,45 +1,30 @@
 package com.intensesoftwares.intensemediadownloader.playstore.engine
 
+import com.intensesoftwares.intensemediadownloader.playstore.model.RouteKind
 import java.net.URI
 
 enum class LocalSupportStatus {
     DIRECT_FILE,
     OPEN_HLS_STREAM,
-    SEND_TO_WINDOWS_ONLY,
+    PLATFORM_EXTRACTION,
     UNSUPPORTED,
 }
 
 data class LinkAnalysis(
     val url: String,
     val status: LocalSupportStatus,
+    val route: RouteKind,
     val label: String,
     val explanation: String,
 )
 
 /**
- * Classifies links honestly for the Google Play edition using neutral UI labels:
- * - Only direct publicly accessible HTTPS files and finite non-DRM HLS playlists are downloaded locally.
- * - Cleartext HTTP links and desktop-only streaming platforms are NOT extracted on this device;
- *   they are reported as unsupported for direct download (and may optionally be sent by the user
- *   to a paired desktop installation over local Wi-Fi via `IMD-DC-v1`).
+ * Classifies user-supplied links across all supported routes:
+ * YouTube, YouTube Music, Spotify (public oEmbed metadata -> YouTube Music match),
+ * Instagram, Threads, Facebook, M3U8/HLS streams, and direct HTTP(S) files.
  */
 object LinkClassifier {
     private val URL_REGEX = Regex("""https?://[^\s<>"'`]+""", RegexOption.IGNORE_CASE)
-
-    // Internal host list kept strictly for honest routing & policy compliance (not shown as a provider catalog in the UI).
-    private val DESKTOP_ONLY_HOSTS = listOf(
-        "youtube.com",
-        "youtu.be",
-        "music.youtube.com",
-        "spotify.com",
-        "spotify.link",
-        "instagram.com",
-        "threads.net",
-        "threads.com",
-        "facebook.com",
-        "fb.watch",
-        "fb.com",
-    )
 
     fun extractUrls(text: String): List<String> =
         URL_REGEX.findAll(text)
@@ -48,13 +33,16 @@ object LinkClassifier {
             .distinct()
             .toList()
 
+    fun classify(rawInput: String): RouteKind = analyze(rawInput).route
+
     fun analyze(rawInput: String): LinkAnalysis {
         val url = rawInput.trim()
         if (url.isEmpty() || url.length > 2048 || url.any { it.isISOControl() }) {
             return LinkAnalysis(
                 url,
                 LocalSupportStatus.UNSUPPORTED,
-                "Unsupported link",
+                RouteKind.UNSUPPORTED,
+                RouteKind.UNSUPPORTED.label,
                 "Enter a valid link.",
             )
         }
@@ -62,62 +50,98 @@ object LinkClassifier {
             ?: return LinkAnalysis(
                 url,
                 LocalSupportStatus.UNSUPPORTED,
-                "Unsupported link",
-                "Enter a valid HTTPS link.",
+                RouteKind.UNSUPPORTED,
+                RouteKind.UNSUPPORTED.label,
+                "Enter a valid HTTP or HTTPS link.",
             )
         if (!uri.userInfo.isNullOrEmpty()) {
             return LinkAnalysis(
                 url,
                 LocalSupportStatus.UNSUPPORTED,
-                "Unsupported link",
+                RouteKind.UNSUPPORTED,
+                RouteKind.UNSUPPORTED.label,
                 "Links containing embedded credentials are not supported.",
             )
         }
         val scheme = uri.scheme?.lowercase()
-        if (scheme != "https") {
+        if (scheme != "http" && scheme != "https") {
             return LinkAnalysis(
                 url,
-                if (scheme == "http") LocalSupportStatus.SEND_TO_WINDOWS_ONLY else LocalSupportStatus.UNSUPPORTED,
-                "Unsupported link",
-                if (scheme == "http") {
-                    "Only encrypted HTTPS links can be downloaded directly on this device."
-                } else {
-                    "Only HTTPS links are supported."
-                },
+                LocalSupportStatus.UNSUPPORTED,
+                RouteKind.UNSUPPORTED,
+                RouteKind.UNSUPPORTED.label,
+                "Only HTTP and HTTPS links are supported.",
             )
         }
-        val host = uri.host?.lowercase()?.removePrefix("www.")?.removePrefix("m.") ?: ""
+        val host = uri.host?.lowercase()?.removePrefix("www.") ?: ""
         if (host.isEmpty()) {
             return LinkAnalysis(
                 url,
                 LocalSupportStatus.UNSUPPORTED,
-                "Unsupported link",
-                "Enter a valid HTTPS link.",
+                RouteKind.UNSUPPORTED,
+                RouteKind.UNSUPPORTED.label,
+                "Enter a valid link with a host.",
             )
         }
         val path = uri.path?.lowercase().orEmpty()
 
-        if (DESKTOP_ONLY_HOSTS.any { host == it || host.endsWith(".$it") }) {
-            return LinkAnalysis(
+        return when {
+            host == "music.youtube.com" -> LinkAnalysis(
                 url,
-                LocalSupportStatus.SEND_TO_WINDOWS_ONLY,
-                "Unsupported link",
-                "This link cannot be downloaded directly on this device.",
+                LocalSupportStatus.PLATFORM_EXTRACTION,
+                RouteKind.YOUTUBE_MUSIC,
+                RouteKind.YOUTUBE_MUSIC.label,
+                "Audio or video ready to download.",
             )
-        }
-        if (path.endsWith(".m3u8") || url.contains(".m3u8?", ignoreCase = true)) {
-            return LinkAnalysis(
+            host == "youtube.com" || host == "m.youtube.com" || host == "youtu.be" || host.endsWith(".youtube.com") -> LinkAnalysis(
+                url,
+                LocalSupportStatus.PLATFORM_EXTRACTION,
+                RouteKind.YOUTUBE,
+                RouteKind.YOUTUBE.label,
+                "Choose audio or video format and quality.",
+            )
+            host == "open.spotify.com" || host == "play.spotify.com" || host == "spotify.link" -> LinkAnalysis(
+                url,
+                LocalSupportStatus.PLATFORM_EXTRACTION,
+                RouteKind.SPOTIFY,
+                RouteKind.SPOTIFY.label,
+                "Matches public Spotify metadata on YouTube Music (no DRM bypass).",
+            )
+            host == "instagram.com" || host == "m.instagram.com" || host.endsWith(".instagram.com") -> LinkAnalysis(
+                url,
+                LocalSupportStatus.PLATFORM_EXTRACTION,
+                RouteKind.INSTAGRAM,
+                RouteKind.INSTAGRAM.label,
+                "Public post, reel, or media ready to download.",
+            )
+            host == "threads.net" || host == "threads.com" || host.endsWith(".threads.net") || host.endsWith(".threads.com") -> LinkAnalysis(
+                url,
+                LocalSupportStatus.PLATFORM_EXTRACTION,
+                RouteKind.THREADS,
+                RouteKind.THREADS.label,
+                "Public Threads media ready to download.",
+            )
+            host == "facebook.com" || host == "m.facebook.com" || host == "fb.watch" || host == "fb.com" || host.endsWith(".facebook.com") -> LinkAnalysis(
+                url,
+                LocalSupportStatus.PLATFORM_EXTRACTION,
+                RouteKind.FACEBOOK,
+                RouteKind.FACEBOOK.label,
+                "Public Facebook video or audio ready to download.",
+            )
+            path.endsWith(".m3u8") || url.contains(".m3u8?", ignoreCase = true) -> LinkAnalysis(
                 url,
                 LocalSupportStatus.OPEN_HLS_STREAM,
-                "Media stream",
-                "Compatible stream ready to inspect and download.",
+                RouteKind.M3U8,
+                RouteKind.M3U8.label,
+                "Non-DRM HLS stream ready to inspect and download.",
+            )
+            else -> LinkAnalysis(
+                url,
+                LocalSupportStatus.DIRECT_FILE,
+                RouteKind.DIRECT,
+                RouteKind.DIRECT.label,
+                "Direct file download; optionally convert media format.",
             )
         }
-        return LinkAnalysis(
-            url,
-            LocalSupportStatus.DIRECT_FILE,
-            "Direct link",
-            "Ready to download if publicly accessible.",
-        )
     }
 }

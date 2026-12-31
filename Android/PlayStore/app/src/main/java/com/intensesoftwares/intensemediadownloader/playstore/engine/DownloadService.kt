@@ -12,8 +12,10 @@ import androidx.core.content.ContextCompat
 import com.intensesoftwares.intensemediadownloader.playstore.PlayStoreApp
 import com.intensesoftwares.intensemediadownloader.playstore.R
 import com.intensesoftwares.intensemediadownloader.playstore.data.DownloadHistory
-import com.intensesoftwares.intensemediadownloader.playstore.model.DownloadJob
+import com.intensesoftwares.intensemediadownloader.playstore.data.PlayStoreStorage
+import com.intensesoftwares.intensemediadownloader.playstore.data.PublishedMedia
 import com.intensesoftwares.intensemediadownloader.playstore.model.JobStatus
+import com.intensesoftwares.intensemediadownloader.playstore.model.MediaMode
 import com.intensesoftwares.intensemediadownloader.playstore.model.RouteKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -27,10 +29,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Foreground `dataSync` service strictly for user-initiated active downloads.
- * - Supports bounded concurrent downloads (1–3, configurable in Settings).
- * - Provides Pause and Cancel controls (including notification Cancel action).
- * - Stops foreground immediately once active work drains or `onTimeout` fires (Android 15/16).
+ * Foreground `dataSync` service for user-initiated downloads across all routes:
+ * direct HTTP(S) files (with Range resume), non-DRM HLS streams, and yt-dlp + FFmpeg platforms.
  */
 class DownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -56,6 +56,7 @@ class DownloadService : Service() {
             activeJobIds.forEach { id ->
                 cancelledIds.add(id)
                 app.engine.cancelActiveCall(id)
+                app.ytDlpEngine.cancel(id)
             }
             app.cancelAllActiveJobsInternal()
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -66,18 +67,20 @@ class DownloadService : Service() {
         if (action == ACTION_CANCEL && !jobId.isNullOrBlank()) {
             cancelledIds.add(jobId)
             app.engine.cancelActiveCall(jobId)
+            app.ytDlpEngine.cancel(jobId)
             return START_NOT_STICKY
         }
 
         if (action == ACTION_PAUSE && !jobId.isNullOrBlank()) {
             pausedIds.add(jobId)
             app.engine.cancelActiveCall(jobId)
+            app.ytDlpEngine.cancel(jobId)
             return START_NOT_STICKY
         }
 
         val notif = app.notifications.progressNotification(
             getString(R.string.app_name),
-            "Preparing…",
+            "Preparing download queue…",
             -1,
         )
         try {
@@ -107,15 +110,13 @@ class DownloadService : Service() {
                     if (remaining == 0) {
                         val done = completedInCycle.getAndSet(0)
                         val fail = failedInCycle.getAndSet(0)
-                        if (done + fail > 1 || (done + fail == 1 && fail == 0)) {
+                        if (done + fail > 0) {
                             val summary = if (fail > 0) {
-                                "$done completed, $fail failed."
+                                "Queue finished — $done completed, $fail failed."
                             } else {
-                                "$done download(s) completed."
+                                "All $done queued item(s) completed."
                             }
-                            if (done + fail > 1) {
-                                app.notifications.notifyEvent("queue_complete", "Downloads completed", summary)
-                            }
+                            app.notifications.notifyEvent("queue_complete", "Entire queue completed", summary)
                         }
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
@@ -135,6 +136,7 @@ class DownloadService : Service() {
         activeJobIds.forEach { id ->
             pausedIds.add(id)
             app.engine.cancelActiveCall(id)
+            app.ytDlpEngine.cancel(id)
             app.getJob(id)?.let { current ->
                 if (current.status.isActive) {
                     app.updateJob(
@@ -170,6 +172,7 @@ class DownloadService : Service() {
         }
         val isCancelled = { jobId in cancelledIds }
         val isPaused = { jobId in pausedIds }
+        val isStopped = { jobId in cancelledIds || jobId in pausedIds }
 
         val preparing = job.copy(
             status = JobStatus.PREPARING,
@@ -180,7 +183,7 @@ class DownloadService : Service() {
         updateForegroundNotification(app, preparing.title, "Preparing…", -1)
 
         try {
-            val saveMode = app.prefs.saveLocationMode
+            val saveMode = job.saveLocation ?: app.prefs.saveLocationMode
             val onProgress: (TransferProgress) -> Unit = { p ->
                 val updated = app.getJob(jobId)?.copy(
                     status = JobStatus.DOWNLOADING,
@@ -214,10 +217,74 @@ class DownloadService : Service() {
                 }
             }
 
-            val published = when (job.route) {
-                RouteKind.HLS -> app.engine.downloadHls(preparing, saveMode, isCancelled, isPaused, onProgress)
-                RouteKind.DIRECT -> app.engine.downloadDirect(preparing, saveMode, isCancelled, isPaused, onProgress)
-                else -> error("Unsupported link.")
+            val published: PublishedMedia = when (job.route) {
+                RouteKind.DIRECT -> {
+                    val raw = app.engine.downloadDirect(preparing, saveMode, isCancelled, isPaused, onProgress)
+                    maybeConvertDownloaded(app, jobId, raw, preparing, saveMode, isStopped)
+                }
+                RouteKind.M3U8 -> {
+                    val raw = runCatching {
+                        app.engine.downloadHls(preparing, saveMode, isCancelled, isPaused, onProgress)
+                    }.getOrElse { err ->
+                        if (err is CancellationException || isStopped()) throw err
+                        val msg = err.message.orEmpty()
+                        if (msg.contains("encrypted", true) || msg.contains("DRM", true)) throw err
+                        // Fall back to yt-dlp for non-DRM HLS playlists using discontinuity/advanced tags
+                        app.ytDlpEngine.download(
+                            job = preparing,
+                            saveMode = saveMode,
+                            isCancelled = isStopped,
+                            onProgress = { pct, _ ->
+                                app.updateJob(
+                                    (app.getJob(jobId) ?: preparing).copy(
+                                        status = JobStatus.DOWNLOADING,
+                                        progressPercent = pct,
+                                        updatedAt = System.currentTimeMillis(),
+                                    ),
+                                )
+                                val now = System.currentTimeMillis()
+                                if (now - lastProgressNotifMs >= 450L) {
+                                    lastProgressNotifMs = now
+                                    updateForegroundNotification(app, preparing.title, "HLS $pct%", pct)
+                                }
+                            },
+                        )
+                    }
+                    maybeConvertDownloaded(app, jobId, raw, preparing, saveMode, isStopped)
+                }
+                RouteKind.UNSUPPORTED -> error("Unsupported URL scheme.")
+                else -> app.ytDlpEngine.download(
+                    job = preparing,
+                    saveMode = saveMode,
+                    isCancelled = isStopped,
+                    onResolving = {
+                        app.updateJob(
+                            (app.getJob(jobId) ?: preparing).copy(
+                                status = JobStatus.RESOLVING,
+                                updatedAt = System.currentTimeMillis(),
+                            ),
+                        )
+                        updateForegroundNotification(app, preparing.title, "Resolving metadata…", -1)
+                    },
+                    onProgress = { pct, line ->
+                        val converting = line.contains("[ExtractAudio]", true) ||
+                            line.contains("[Merger]", true) ||
+                            line.contains("[VideoConvertor]", true)
+                        app.updateJob(
+                            (app.getJob(jobId) ?: preparing).copy(
+                                status = if (converting) JobStatus.CONVERTING else JobStatus.DOWNLOADING,
+                                progressPercent = pct,
+                                updatedAt = System.currentTimeMillis(),
+                            ),
+                        )
+                        val now = System.currentTimeMillis()
+                        if (now - lastProgressNotifMs >= 450L) {
+                            lastProgressNotifMs = now
+                            val label = if (converting) "Converting…" else "$pct%"
+                            updateForegroundNotification(app, preparing.title, label, pct)
+                        }
+                    },
+                )
             }
 
             if (isCancelled()) throw CancellationException("Cancelled.")
@@ -268,17 +335,67 @@ class DownloadService : Service() {
         } catch (e: Exception) {
             failedInCycle.incrementAndGet()
             val msg = sanitizeFailureMessage(e.message)
+            val needsAuth = msg.contains("login", true) || msg.contains("sign in", true) || msg.contains("private", true)
             Log.w(TAG, "Download failed id=$jobId route=${job.route.wire} ex=${e.javaClass.simpleName}")
             val latest = app.getJob(jobId) ?: preparing
             app.updateJob(
                 latest.copy(
-                    status = JobStatus.FAILED,
+                    status = if (needsAuth) JobStatus.AWAITING_ATTENTION else JobStatus.FAILED,
                     speedBps = 0L,
                     errorMessage = msg,
                     updatedAt = System.currentTimeMillis(),
                 ),
             )
-            app.notifications.notifyEvent("failure", "Download failed", "${latest.title} — $msg")
+            app.notifications.notifyEvent(
+                if (needsAuth) "attention" else "failure",
+                if (needsAuth) "Download requires attention" else "Download failed",
+                "${latest.title} — $msg",
+            )
+        }
+    }
+
+    private fun maybeConvertDownloaded(
+        app: PlayStoreApp,
+        jobId: String,
+        raw: PublishedMedia,
+        job: com.intensesoftwares.intensemediadownloader.playstore.model.DownloadJob,
+        saveMode: com.intensesoftwares.intensemediadownloader.playstore.model.SaveLocationMode,
+        isStopped: () -> Boolean,
+    ): PublishedMedia {
+        if (job.mode == MediaMode.AUTO) return raw
+        val targetExt = job.outputFormat.lowercase().trim()
+        if (targetExt.isBlank() || targetExt == "original") return raw
+        val rawExt = raw.displayName.substringAfterLast('.', "").lowercase()
+        val isMedia = raw.mimeType.startsWith("audio/") || raw.mimeType.startsWith("video/") ||
+            rawExt in setOf("mp3", "m4a", "opus", "flac", "wav", "aac", "ogg", "mp4", "mkv", "webm", "mov", "ts")
+        if (!isMedia) return raw
+        if (rawExt == targetExt && !(job.mode == MediaMode.AUDIO && raw.mimeType.startsWith("video/"))) {
+            return raw
+        }
+        if (isStopped()) throw CancellationException("Stopped.")
+        app.updateJob(
+            (app.getJob(jobId) ?: job).copy(
+                status = JobStatus.CONVERTING,
+                progressPercent = 96,
+                speedBps = 0L,
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+        updateForegroundNotification(app, raw.displayName, "Converting to ${targetExt.uppercase()}…", 96)
+        val converted = app.converter.convertMedia(
+            sourceUri = raw.contentUri,
+            displayName = raw.displayName,
+            targetExt = targetExt,
+            saveMode = saveMode,
+            qualityHint = job.qualityHint,
+            subfolder = PlayStoreStorage.categoryFolder(job.route),
+        )
+        return converted.getOrElse { err ->
+            error("Saved original (${raw.displayName}), but conversion to ${targetExt.uppercase()} failed: ${err.message}")
+        }.also { result ->
+            if (result.contentUri != raw.contentUri) {
+                PlayStoreStorage.deleteMedia(app, raw.contentUri.toString())
+            }
         }
     }
 

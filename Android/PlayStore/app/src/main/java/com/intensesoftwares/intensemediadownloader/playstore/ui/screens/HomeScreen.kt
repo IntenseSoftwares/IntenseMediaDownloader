@@ -5,7 +5,9 @@ import android.content.Context
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,33 +34,32 @@ import androidx.compose.ui.unit.dp
 import com.intensesoftwares.intensemediadownloader.playstore.PlayStoreApp
 import com.intensesoftwares.intensemediadownloader.playstore.data.DownloadHistory
 import com.intensesoftwares.intensemediadownloader.playstore.data.PlayStoreStorage
-import com.intensesoftwares.intensemediadownloader.playstore.deviceconnect.PairedDeviceView
 import com.intensesoftwares.intensemediadownloader.playstore.deviceconnect.TransferQueueItem
 import com.intensesoftwares.intensemediadownloader.playstore.engine.BulkImportParser
 import com.intensesoftwares.intensemediadownloader.playstore.engine.DirectPreview
 import com.intensesoftwares.intensemediadownloader.playstore.engine.DirectVariantOption
 import com.intensesoftwares.intensemediadownloader.playstore.engine.LinkClassifier
-import com.intensesoftwares.intensemediadownloader.playstore.engine.LocalSupportStatus
 import com.intensesoftwares.intensemediadownloader.playstore.model.DownloadJob
 import com.intensesoftwares.intensemediadownloader.playstore.model.JobStatus
+import com.intensesoftwares.intensemediadownloader.playstore.model.MediaMode
+import com.intensesoftwares.intensemediadownloader.playstore.model.RouteKind
+import com.intensesoftwares.intensemediadownloader.playstore.model.SaveLocationMode
 import com.intensesoftwares.intensemediadownloader.playstore.ui.theme.GlassCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Minimal universal one-input home screen:
- * - One prominent input field ("Paste or enter a link")
- * - One primary "Download" action
- * - Automatic link validation, media-type detection, and internal route selection
- * - Zero provider names, logos, source-specific tabs, or website lists.
+ * Single-input universal downloader home screen:
+ * - One input area with placeholder "Input link to download"
+ * - Per-download settings card appears automatically after putting a link
+ * - Supports all routes (YouTube, YouTube Music, Spotify, Instagram, Threads, Facebook, M3U8/HLS, Direct, Bulk exports)
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     app: PlayStoreApp,
     jobs: List<DownloadJob>,
-    pairedDevices: List<PairedDeviceView>,
     incomingUrl: String?,
     onConsumed: () -> Unit,
     onOpenDownloads: () -> Unit,
@@ -67,49 +69,69 @@ fun HomeScreen(
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
-    var linkText by remember { mutableStateOf("") }
-    var preparing by remember { mutableStateOf(false) }
-    var pendingPreview by remember { mutableStateOf<DirectPreview?>(null) }
+    var inputText by remember { mutableStateOf("") }
+    var mode by remember { mutableStateOf(MediaMode.AUTO) }
+    var audioFormat by remember { mutableStateOf(app.prefs.defaultAudioFormat) }
+    var videoFormat by remember { mutableStateOf(app.prefs.defaultVideoFormat) }
+    var videoQuality by remember { mutableStateOf(app.prefs.defaultVideoQuality) }
+    var audioQuality by remember { mutableStateOf("best") }
+    var customFileName by remember { mutableStateOf("") }
+    var saveLocation by remember { mutableStateOf(app.prefs.saveLocationMode) }
+    var showMoreOptions by remember { mutableStateOf(false) }
+
+    var lastConfiguredSignature by remember { mutableStateOf("") }
+    var inspectingHls by remember { mutableStateOf(false) }
+    var hlsPreview by remember { mutableStateOf<DirectPreview?>(null) }
     var selectedVariant by remember { mutableStateOf<DirectVariantOption?>(null) }
-    var unsupportedMessage by remember { mutableStateOf<String?>(null) }
-    var unsupportedUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var statusIsError by remember { mutableStateOf(false) }
     var lastStartedJobId by remember { mutableStateOf<String?>(null) }
 
-    val extractedUrls = remember(linkText) { LinkClassifier.extractUrls(linkText) }
-    val singleAnalysis = remember(linkText, extractedUrls) {
-        if (extractedUrls.size == 1 && !linkText.trim().contains('\n')) {
-            LinkClassifier.analyze(extractedUrls.first())
-        } else if (linkText.isNotBlank() && extractedUrls.isEmpty()) {
-            LinkClassifier.analyze(linkText)
-        } else {
-            null
+    val detectedLinks = remember(inputText) { LinkClassifier.extractUrls(inputText) }
+    val singleAnalysis = remember(inputText, detectedLinks) {
+        when {
+            detectedLinks.size == 1 -> LinkClassifier.analyze(detectedLinks.first())
+            inputText.isNotBlank() && detectedLinks.isEmpty() -> LinkClassifier.analyze(inputText)
+            else -> null
         }
     }
-    val batchSummary = remember(extractedUrls) {
-        if (extractedUrls.size > 1) {
-            var compatible = 0
-            var unsupported = 0
-            for (u in extractedUrls) {
-                when (LinkClassifier.analyze(u).status) {
-                    LocalSupportStatus.DIRECT_FILE, LocalSupportStatus.OPEN_HLS_STREAM -> compatible++
-                    else -> unsupported++
-                }
+    val validLinks = remember(detectedLinks) {
+        detectedLinks.filter { LinkClassifier.classify(it) != RouteKind.UNSUPPORTED }
+    }
+
+    // Apply smart per-link defaults whenever the user puts a new link or batch into the input area.
+    LaunchedEffect(detectedLinks) {
+        if (detectedLinks.isEmpty()) {
+            lastConfiguredSignature = ""
+            hlsPreview = null
+            selectedVariant = null
+            customFileName = ""
+            showMoreOptions = false
+            return@LaunchedEffect
+        }
+        val firstRoute = LinkClassifier.classify(detectedLinks.first())
+        val sig = if (detectedLinks.size == 1) detectedLinks.first() else "batch:${detectedLinks.size}:${firstRoute.wire}"
+        if (sig != lastConfiguredSignature) {
+            lastConfiguredSignature = sig
+            hlsPreview = null
+            selectedVariant = null
+            customFileName = ""
+            saveLocation = app.prefs.saveLocationMode
+            mode = when {
+                detectedLinks.size == 1 && (firstRoute == RouteKind.SPOTIFY || firstRoute == RouteKind.YOUTUBE_MUSIC) -> MediaMode.AUDIO
+                detectedLinks.size == 1 && firstRoute in setOf(RouteKind.YOUTUBE, RouteKind.INSTAGRAM, RouteKind.THREADS, RouteKind.FACEBOOK) -> MediaMode.VIDEO
+                else -> MediaMode.AUTO
             }
-            compatible to unsupported
-        } else {
-            null
+            audioFormat = app.prefs.defaultAudioFormat
+            videoFormat = app.prefs.defaultVideoFormat
+            videoQuality = app.prefs.defaultVideoQuality
+            audioQuality = "best"
         }
     }
 
     LaunchedEffect(incomingUrl) {
         if (!incomingUrl.isNullOrBlank()) {
-            linkText = incomingUrl.trim()
-            pendingPreview = null
-            selectedVariant = null
-            unsupportedMessage = null
-            unsupportedUrls = emptyList()
+            inputText = incomingUrl.trim()
             statusMessage = null
             onConsumed()
         }
@@ -119,169 +141,116 @@ fun HomeScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "links.txt"
+                ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "export.txt"
             val res = withContext(Dispatchers.IO) { BulkImportParser.extractFromUri(context, uri, name) }
             res.onSuccess { links ->
-                pendingPreview = null
-                selectedVariant = null
-                unsupportedMessage = null
                 if (links.isEmpty()) {
                     statusIsError = true
                     statusMessage = "No links found in $name."
                 } else {
-                    linkText = links.joinToString("\n")
+                    inputText = links.joinToString("\n")
                     statusIsError = false
-                    statusMessage = "Imported ${links.size} link(s) from $name."
+                    statusMessage = "Extracted ${links.size} link(s) from $name."
                 }
             }.onFailure {
                 statusIsError = true
-                statusMessage = it.message ?: "Could not read selected file."
+                statusMessage = it.message ?: "Could not parse export file."
             }
         }
     }
 
-    fun startPrimaryDownload() {
-        focusManager.clearFocus()
-        statusMessage = null
-        statusIsError = false
-        unsupportedMessage = null
-        unsupportedUrls = emptyList()
+    val activeFormat = when (mode) {
+        MediaMode.AUDIO -> audioFormat
+        MediaMode.VIDEO -> videoFormat
+        MediaMode.AUTO -> "original"
+    }
+    val activeQuality = when (mode) {
+        MediaMode.AUDIO -> if (audioQuality == "best") "" else audioQuality
+        MediaMode.VIDEO -> if (videoQuality == "best") "" else videoQuality
+        MediaMode.AUTO -> ""
+    }
 
-        // If user already chose a stream quality variant, start immediately.
-        val existingPreview = pendingPreview
-        if (existingPreview != null && selectedVariant != null && !existingPreview.isDrmHls) {
-            if (app.prefs.skipDuplicateUrls && app.hasActiveDuplicate(existingPreview.url)) {
-                statusIsError = false
-                statusMessage = "This link is already in the download queue."
-                return
+    fun inspectCurrentHls(onReady: ((DirectPreview) -> Unit)? = null) {
+        val url = detectedLinks.singleOrNull() ?: return
+        scope.launch {
+            inspectingHls = true
+            statusMessage = null
+            val res = withContext(Dispatchers.IO) { app.engine.inspect(url) }
+            inspectingHls = false
+            res.onSuccess { prev ->
+                if (prev.isDrmHls) {
+                    statusIsError = true
+                    statusMessage = "DRM or encrypted HLS stream detected. This app does not bypass DRM."
+                } else {
+                    hlsPreview = prev
+                    selectedVariant = prev.variants.firstOrNull()
+                    if (onReady != null) onReady(prev)
+                }
+            }.onFailure { err ->
+                statusIsError = true
+                statusMessage = err.message ?: "Could not inspect stream."
+            }
+        }
+    }
+
+    fun enqueueAll(variantUrl: String? = selectedVariant?.url, qualityOverride: String? = null) {
+        var queued = 0
+        var skippedDupes = 0
+        val singleCustomName = if (validLinks.size == 1) customFileName.trim().takeIf { it.isNotEmpty() } else null
+        val qHint = qualityOverride ?: selectedVariant?.label?.takeIf { mode == MediaMode.AUTO } ?: activeQuality
+        for (url in validLinks) {
+            if (app.prefs.skipDuplicateUrls && app.hasActiveDuplicate(url)) {
+                skippedDupes++
+                continue
             }
             val job = app.enqueueUrl(
-                rawUrl = existingPreview.url,
-                titleOverride = existingPreview.fileName,
-                selectedVariantUrl = selectedVariant?.url,
-                qualityHint = selectedVariant?.label.orEmpty(),
+                rawUrl = url,
+                titleOverride = singleCustomName ?: if (validLinks.size == 1) hlsPreview?.fileName else null,
+                selectedVariantUrl = if (validLinks.size == 1) variantUrl else null,
+                qualityHint = qHint,
+                mode = mode,
+                outputFormat = activeFormat,
+                saveLocation = saveLocation,
             )
             if (job != null) {
                 lastStartedJobId = job.id
-                pendingPreview = null
-                selectedVariant = null
-                linkText = ""
-                statusIsError = false
-                statusMessage = "Preparing download…"
+                queued++
             }
-            return
         }
+        if (queued > 0) {
+            inputText = ""
+            statusIsError = false
+            statusMessage = buildString {
+                append("Queued $queued item(s).")
+                if (skippedDupes > 0) append(" Skipped $skippedDupes duplicate(s).")
+            }
+            onOpenDownloads()
+        } else {
+            statusIsError = false
+            statusMessage = if (skippedDupes > 0) "Already in the download queue." else "No valid links to download."
+        }
+    }
 
-        val candidates = if (extractedUrls.isNotEmpty()) extractedUrls else listOf(linkText.trim()).filter { it.isNotEmpty() }
-        if (candidates.isEmpty()) {
+    fun startDownload() {
+        focusManager.clearFocus()
+        if (validLinks.isEmpty()) {
             statusIsError = true
-            statusMessage = "Paste or enter a link first."
+            statusMessage = "Enter a valid HTTP or HTTPS link first."
             return
         }
-
-        if (candidates.size > 1) {
-            var queued = 0
-            var skippedDupes = 0
-            var skippedUnsupported = 0
-            val rejected = mutableListOf<String>()
-            for (u in candidates) {
-                val res = LinkClassifier.analyze(u)
-                if (res.status == LocalSupportStatus.DIRECT_FILE || res.status == LocalSupportStatus.OPEN_HLS_STREAM) {
-                    if (app.prefs.skipDuplicateUrls && app.hasActiveDuplicate(res.url)) {
-                        skippedDupes++
-                    } else {
-                        val j = app.enqueueUrl(res.url)
-                        if (j != null) {
-                            lastStartedJobId = j.id
-                            queued++
-                        }
-                    }
-                } else {
-                    skippedUnsupported++
-                    rejected += res.url
-                }
-            }
-            if (queued > 0) {
-                linkText = ""
-                statusIsError = false
-                statusMessage = buildString {
-                    append("Queued $queued item(s).")
-                    if (skippedDupes > 0) append(" Skipped $skippedDupes duplicate(s).")
-                    if (skippedUnsupported > 0) append(" Skipped $skippedUnsupported unsupported link(s).")
-                }
-            } else {
-                statusIsError = true
-                statusMessage = buildString {
-                    if (skippedUnsupported > 0) append("No supported links found ($skippedUnsupported unsupported).")
-                    else append("All compatible links are already in the queue.")
-                }
-            }
-            if (rejected.isNotEmpty()) {
-                unsupportedUrls = rejected
-                unsupportedMessage = "$skippedUnsupported link(s) could not be downloaded directly on this device."
-            }
-            return
-        }
-
-        // Single-link automatic inspect + route + start
-        val url = candidates.first()
-        val analysis = LinkClassifier.analyze(url)
-        when (analysis.status) {
-            LocalSupportStatus.UNSUPPORTED -> {
-                unsupportedMessage = analysis.explanation
-                unsupportedUrls = emptyList()
-                statusIsError = true
-                statusMessage = "Unsupported link"
-            }
-            LocalSupportStatus.SEND_TO_WINDOWS_ONLY -> {
-                unsupportedMessage = analysis.explanation
-                unsupportedUrls = listOf(analysis.url)
-                statusIsError = true
-                statusMessage = "Unsupported link"
-            }
-            LocalSupportStatus.DIRECT_FILE, LocalSupportStatus.OPEN_HLS_STREAM -> {
-                if (app.prefs.skipDuplicateUrls && app.hasActiveDuplicate(analysis.url)) {
+        // For single M3U8 links in Auto mode not yet inspected, check variants first if multiple exist.
+        if (validLinks.size == 1 && LinkClassifier.classify(validLinks.first()) == RouteKind.M3U8 && mode == MediaMode.AUTO && hlsPreview == null) {
+            inspectCurrentHls { prev ->
+                if (prev.variants.size > 1) {
                     statusIsError = false
-                    statusMessage = "This link is already in the download queue."
-                    return
-                }
-                scope.launch {
-                    preparing = true
-                    val previewRes = withContext(Dispatchers.IO) { app.engine.inspect(analysis.url) }
-                    preparing = false
-                    previewRes.onSuccess { prev ->
-                        if (prev.isDrmHls) {
-                            unsupportedMessage = "Encrypted or DRM-protected streams are not supported."
-                            unsupportedUrls = emptyList()
-                            statusIsError = true
-                            statusMessage = "Unsupported link"
-                        } else if (prev.variants.size > 1) {
-                            // Present only genuinely necessary choice: quality variant for multi-bitrate streams.
-                            pendingPreview = prev
-                            selectedVariant = prev.variants.first()
-                            statusIsError = false
-                            statusMessage = "Select a file format option, then tap Download."
-                        } else {
-                            val job = app.enqueueUrl(
-                                rawUrl = prev.url,
-                                titleOverride = prev.fileName,
-                            )
-                            if (job != null) {
-                                lastStartedJobId = job.id
-                                pendingPreview = null
-                                selectedVariant = null
-                                linkText = ""
-                                statusIsError = false
-                                statusMessage = "Download started."
-                            }
-                        }
-                    }.onFailure { err ->
-                        statusIsError = true
-                        statusMessage = err.message ?: "Could not check this link."
-                    }
+                    statusMessage = "Choose a stream quality, then tap Download."
+                } else {
+                    enqueueAll(variantUrl = prev.variants.firstOrNull()?.url)
                 }
             }
+            return
         }
+        enqueueAll()
     }
 
     val latestJob = remember(jobs, lastStartedJobId) {
@@ -296,7 +265,7 @@ fun HomeScreen(
             .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -305,8 +274,8 @@ fun HomeScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
@@ -314,55 +283,40 @@ fun HomeScreen(
                     Icons.Outlined.Download,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "Intense Media Downloader",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    "Media Downloader",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Text(
+                "Intense Media Downloader",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
 
+        // ONE input area with literal placeholder "Input link to download"
         GlassCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
-                    value = linkText,
+                    value = inputText,
                     onValueChange = {
-                        linkText = it
-                        pendingPreview = null
-                        selectedVariant = null
-                        unsupportedMessage = null
-                        unsupportedUrls = emptyList()
+                        inputText = it
                         statusMessage = null
                     },
-                    placeholder = { Text("Paste or enter a link") },
+                    placeholder = { Text("Input link to download") },
                     minLines = 1,
-                    maxLines = 4,
-                    singleLine = false,
+                    maxLines = 5,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Done,
                     ),
-                    keyboardActions = KeyboardActions(onDone = { startPrimaryDownload() }),
+                    keyboardActions = KeyboardActions(onDone = { if (validLinks.isNotEmpty()) startDownload() }),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics { contentDescription = "Paste or enter a link" },
+                        .semantics { contentDescription = "Input link to download" },
                     trailingIcon = {
-                        if (linkText.isNotEmpty()) {
+                        if (inputText.isNotEmpty()) {
                             IconButton(onClick = {
-                                linkText = ""
-                                pendingPreview = null
-                                selectedVariant = null
-                                unsupportedMessage = null
-                                unsupportedUrls = emptyList()
+                                inputText = ""
                                 statusMessage = null
                             }) {
                                 Icon(Icons.Outlined.Clear, contentDescription = "Clear link")
@@ -371,97 +325,31 @@ fun HomeScreen(
                     },
                 )
 
-                // Compact live validation / detection readout
-                if (singleAnalysis != null && linkText.isNotBlank()) {
-                    val tone = when (singleAnalysis.status) {
-                        LocalSupportStatus.DIRECT_FILE, LocalSupportStatus.OPEN_HLS_STREAM -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.error
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = when (singleAnalysis.status) {
-                                LocalSupportStatus.DIRECT_FILE -> Icons.Outlined.CheckCircle
-                                LocalSupportStatus.OPEN_HLS_STREAM -> Icons.Outlined.Stream
-                                else -> Icons.Outlined.ErrorOutline
-                            },
-                            contentDescription = null,
-                            tint = tone,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            singleAnalysis.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tone,
-                        )
-                    }
-                } else if (batchSummary != null) {
-                    val (compatible, unsupported) = batchSummary
-                    Text(
-                        buildString {
-                            append("${extractedUrls.size} links detected")
-                            append(" · $compatible ready")
-                            if (unsupported > 0) append(" · $unsupported unsupported")
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (compatible > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                    )
-                }
-
-                // Primary action button
-                Button(
-                    enabled = linkText.isNotBlank() && !preparing,
-                    onClick = { startPrimaryDownload() },
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
-                ) {
-                    if (preparing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Preparing")
-                    } else {
-                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (extractedUrls.size > 1) "Download (${extractedUrls.size})" else "Download")
-                    }
-                }
-
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let { clip ->
-                                val cleaned = clip.trim()
-                                if (cleaned.isNotEmpty()) {
-                                    linkText = cleaned
-                                    pendingPreview = null
-                                    selectedVariant = null
-                                    unsupportedMessage = null
-                                    unsupportedUrls = emptyList()
-                                    statusMessage = null
-                                }
+                            val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().trim()
+                            if (clip.isNotBlank()) {
+                                inputText = clip
+                                statusMessage = null
                             }
                         },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.Outlined.ContentPaste, null, Modifier.size(16.dp))
+                        Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Paste")
                     }
                     OutlinedButton(
                         onClick = {
                             bulkFilePicker.launch(
-                                arrayOf("text/plain", "text/csv", "text/html", "application/json", "application/zip", "*/*"),
+                                arrayOf("application/zip", "text/html", "application/json", "text/plain", "text/csv", "*/*"),
                             )
                         },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.Outlined.UploadFile, null, Modifier.size(16.dp))
+                        Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Import file")
                     }
@@ -469,25 +357,242 @@ fun HomeScreen(
             }
         }
 
-        // Optional quality selector — shown ONLY when a multi-variant compatible stream requires a choice.
-        pendingPreview?.let { prev ->
-            if (prev.variants.size > 1 && !prev.isDrmHls) {
-                GlassCard(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("File format", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        // Settings for this specific download — revealed ONLY after putting a link.
+        AnimatedVisibility(visible = inputText.isNotBlank()) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // Detection badge / summary
+                    if (detectedLinks.size > 1) {
+                        val grouped = detectedLinks.groupingBy { LinkClassifier.classify(it).label }.eachCount()
                         Text(
-                            prev.fileName,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            "${detectedLinks.size} link(s): " + grouped.entries.joinToString(", ") { "${it.value} ${it.key}" },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            prev.variants.forEach { opt ->
-                                FilterChip(
-                                    selected = selectedVariant?.url == opt.url,
-                                    onClick = { selectedVariant = opt },
-                                    label = { Text(opt.label) },
+                    } else if (singleAnalysis != null) {
+                        val supported = singleAnalysis.route != RouteKind.UNSUPPORTED
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (supported) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                                contentDescription = null,
+                                tint = if (supported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                singleAnalysis.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (supported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (!supported || singleAnalysis.route == RouteKind.SPOTIFY) {
+                            Text(
+                                singleAnalysis.explanation,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (supported) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+
+                    if (validLinks.isNotEmpty()) {
+                        Text("Download settings", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+
+                        // Mode chips
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FilterChip(
+                                selected = mode == MediaMode.AUDIO,
+                                onClick = { mode = MediaMode.AUDIO },
+                                label = { Text("Audio") },
+                                leadingIcon = { Icon(Icons.Outlined.MusicNote, null, Modifier.size(16.dp)) },
+                            )
+                            FilterChip(
+                                selected = mode == MediaMode.VIDEO,
+                                onClick = { mode = MediaMode.VIDEO },
+                                label = { Text("Video") },
+                                leadingIcon = { Icon(Icons.Outlined.Videocam, null, Modifier.size(16.dp)) },
+                            )
+                            FilterChip(
+                                selected = mode == MediaMode.AUTO,
+                                onClick = { mode = MediaMode.AUTO },
+                                label = { Text("Auto") },
+                            )
+                        }
+
+                        // Format & Quality chips tailored to selected mode
+                        if (mode == MediaMode.AUDIO) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf("mp3", "m4a", "opus", "flac", "wav").forEach { f ->
+                                    FilterChip(
+                                        selected = audioFormat == f,
+                                        onClick = { audioFormat = f },
+                                        label = { Text(f.uppercase()) },
+                                    )
+                                }
+                            }
+                            if (audioFormat in setOf("mp3", "m4a", "opus")) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    listOf("best" to "Best", "320" to "320k", "192" to "192k", "128" to "128k").forEach { (key, label) ->
+                                        FilterChip(
+                                            selected = audioQuality == key,
+                                            onClick = { audioQuality = key },
+                                            label = { Text(label) },
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (mode == MediaMode.VIDEO) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf("mp4", "mkv", "webm").forEach { f ->
+                                    FilterChip(
+                                        selected = videoFormat == f,
+                                        onClick = { videoFormat = f },
+                                        label = { Text(f.uppercase()) },
+                                    )
+                                }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf("best", "1080", "720", "480").forEach { q ->
+                                    FilterChip(
+                                        selected = videoQuality == q,
+                                        onClick = { videoQuality = q },
+                                        label = { Text(if (q == "best") "Best" else "${q}p") },
+                                    )
+                                }
+                            }
+                        }
+
+                        // Optional HLS stream variant inspection for single .m3u8 links
+                        if (validLinks.size == 1 && LinkClassifier.classify(validLinks.first()) == RouteKind.M3U8) {
+                            val variants = hlsPreview?.variants.orEmpty()
+                            if (variants.size > 1) {
+                                Text("Stream quality", style = MaterialTheme.typography.labelMedium)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    variants.forEach { opt ->
+                                        FilterChip(
+                                            selected = selectedVariant?.url == opt.url,
+                                            onClick = { selectedVariant = opt },
+                                            label = { Text(opt.label) },
+                                        )
+                                    }
+                                }
+                            } else if (hlsPreview == null) {
+                                TextButton(
+                                    enabled = !inspectingHls,
+                                    onClick = { inspectCurrentHls() },
+                                    contentPadding = PaddingValues(0.dp),
+                                ) {
+                                    Text(if (inspectingHls) "Checking qualities…" else "Check available qualities", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+
+                        // Expandable per-download overrides (custom filename & save location)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { showMoreOptions = !showMoreOptions }
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "More options",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Icon(
+                                if (showMoreOptions) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        AnimatedVisibility(visible = showMoreOptions) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (validLinks.size == 1) {
+                                    OutlinedTextField(
+                                        value = customFileName,
+                                        onValueChange = { customFileName = it },
+                                        label = { Text("File name (optional)") },
+                                        placeholder = { Text("Auto from source") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                Text("Save to", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SaveLocationMode.entries.forEach { loc ->
+                                        FilterChip(
+                                            selected = saveLocation == loc,
+                                            onClick = { saveLocation = loc },
+                                            label = { Text(loc.label) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Primary actions
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                enabled = !inspectingHls,
+                                onClick = { startDownload() },
+                                modifier = Modifier.weight(1f).height(48.dp),
+                            ) {
+                                if (inspectingHls) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Checking…")
+                                } else {
+                                    Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (validLinks.size > 1) "Download (${validLinks.size})" else "Download")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val items = validLinks.mapIndexed { idx, u ->
+                                        TransferQueueItem(
+                                            itemId = "mob_$idx",
+                                            url = u,
+                                            mode = mode.wire,
+                                            outputFormat = activeFormat,
+                                            qualityHint = activeQuality,
+                                            clientCategoryHint = LinkClassifier.classify(u).wire,
+                                        )
+                                    }
+                                    onSendToDevice(items, "Intense Media Downloader")
+                                },
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                Icon(Icons.Outlined.Devices, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Send")
+                            }
+                        }
+
+                        if (detectedLinks.size > 1) {
+                            HorizontalDivider(Modifier.padding(top = 4.dp))
+                            detectedLinks.take(15).forEach { u ->
+                                Text(
+                                    "${LinkClassifier.classify(u).label} · $u",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (detectedLinks.size > 15) {
+                                Text(
+                                    "…and ${detectedLinks.size - 15} more",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -496,52 +601,22 @@ fun HomeScreen(
             }
         }
 
-        // Honest unsupported link message + optional paired device action (only when a device is paired)
-        unsupportedMessage?.let { msg ->
-            GlassCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                        Text("Unsupported link", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
-                    }
-                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (pairedDevices.isNotEmpty() && unsupportedUrls.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = {
-                                val items = unsupportedUrls.mapIndexed { idx, u ->
-                                    TransferQueueItem(itemId = "ps_$idx", url = u, mode = "auto")
-                                }
-                                onSendToDevice(items, "Media Downloader")
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Outlined.Devices, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Send to paired device")
-                        }
-                    }
-                }
-            }
-        }
-
         statusMessage?.let { msg ->
-            if (msg != "Unsupported link") {
-                Surface(
-                    color = if (statusIsError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        msg,
-                        modifier = Modifier.padding(12.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (statusIsError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
+            Surface(
+                color = if (statusIsError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    msg,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (statusIsError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                )
             }
         }
 
-        // Live active / most recent download status card
+        // Compact active / most recent download card
         latestJob?.let { job ->
             GlassCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -556,25 +631,23 @@ fun HomeScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = when (job.status) {
                                 JobStatus.COMPLETED -> MaterialTheme.colorScheme.primary
-                                JobStatus.FAILED -> MaterialTheme.colorScheme.error
+                                JobStatus.FAILED, JobStatus.AWAITING_ATTENTION -> MaterialTheme.colorScheme.error
                                 else -> MaterialTheme.colorScheme.onSurface
                             },
                         )
                         TextButton(onClick = onOpenDownloads, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                            Text("Downloads")
+                            Text("Queue")
                         }
                     }
                     Text(job.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (job.status == JobStatus.DOWNLOADING || job.status == JobStatus.PREPARING) {
+                    if (job.status.isActive && job.status != JobStatus.QUEUED) {
                         if (job.progressPercent >= 0) {
                             LinearProgressIndicator(
                                 progress = { job.progressPercent / 100f },
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
                             )
                         } else {
-                            LinearProgressIndicator(
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
-                            )
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)))
                         }
                         val detail = buildString {
                             if (job.progressPercent >= 0) append("${job.progressPercent}%")
@@ -621,7 +694,7 @@ fun HomeScreen(
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Icon(Icons.Outlined.OpenInNew, null, Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Open")
                             }
@@ -637,7 +710,7 @@ fun HomeScreen(
                                 Text("Share")
                             }
                         }
-                    } else if (job.status == JobStatus.FAILED) {
+                    } else if (job.status == JobStatus.FAILED || job.status == JobStatus.AWAITING_ATTENTION) {
                         job.errorMessage?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }

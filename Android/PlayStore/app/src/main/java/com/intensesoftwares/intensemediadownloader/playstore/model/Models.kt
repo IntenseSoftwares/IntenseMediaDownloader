@@ -1,9 +1,9 @@
 package com.intensesoftwares.intensemediadownloader.playstore.model
 
 enum class MediaMode(val wire: String) {
-    AUTO("auto"),
     AUDIO("audio"),
     VIDEO("video"),
+    AUTO("auto"),
     ;
 
     companion object {
@@ -14,16 +14,21 @@ enum class MediaMode(val wire: String) {
 
 enum class JobStatus(val wire: String, val label: String) {
     QUEUED("queued", "Queued"),
+    RESOLVING("resolving", "Resolving"),
     PREPARING("preparing", "Preparing"),
     DOWNLOADING("downloading", "Downloading"),
+    CONVERTING("converting", "Converting"),
     PAUSED("paused", "Paused"),
     COMPLETED("completed", "Completed"),
     FAILED("failed", "Failed"),
     CANCELLED("cancelled", "Cancelled"),
+    AWAITING_ATTENTION("awaiting_attention", "Attention needed"),
     ;
 
     val isTerminal: Boolean get() = this == COMPLETED || this == FAILED || this == CANCELLED
-    val isActive: Boolean get() = this == QUEUED || this == PREPARING || this == DOWNLOADING
+    val isActive: Boolean
+        get() = this == QUEUED || this == RESOLVING || this == PREPARING ||
+            this == DOWNLOADING || this == CONVERTING
 
     companion object {
         fun fromWire(value: String): JobStatus =
@@ -32,15 +37,23 @@ enum class JobStatus(val wire: String, val label: String) {
 }
 
 enum class RouteKind(val wire: String, val label: String) {
-    DIRECT("direct", "Direct file"),
-    HLS("hls", "Media stream"),
-    PAIRED_ONLY("paired_only", "Unsupported link"),
-    UNSUPPORTED("unsupported", "Unsupported link"),
+    YOUTUBE("youtube", "YouTube"),
+    YOUTUBE_MUSIC("youtube_music", "YouTube Music"),
+    SPOTIFY("spotify", "Spotify"),
+    INSTAGRAM("instagram", "Instagram"),
+    THREADS("threads", "Threads"),
+    FACEBOOK("facebook", "Facebook"),
+    M3U8("m3u8", "M3U8 / HLS"),
+    DIRECT("direct", "Direct File"),
+    UNSUPPORTED("unsupported", "Unsupported"),
     ;
 
     companion object {
-        fun fromWire(value: String): RouteKind =
-            entries.firstOrNull { it.wire == value } ?: DIRECT
+        fun fromWire(value: String): RouteKind = when (value) {
+            "hls" -> M3U8
+            "paired_only" -> UNSUPPORTED
+            else -> entries.firstOrNull { it.wire == value } ?: DIRECT
+        }
     }
 }
 
@@ -48,7 +61,7 @@ enum class SaveLocationMode(val key: String, val label: String, val description:
     PUBLIC_DOWNLOADS(
         "public_downloads",
         "Public Downloads",
-        "Saves to Download/IntenseMediaDownloader so files appear in your device's Files app.",
+        "Saves to Download/IntenseMediaDownloader/<Category>/ so files appear in your Files app.",
     ),
     APP_STORAGE(
         "app_storage",
@@ -85,8 +98,20 @@ data class DownloadJob(
     val lastModified: String? = null,
     val partPath: String? = null,
     val selectedVariantUrl: String? = null,
+    val saveLocation: SaveLocationMode? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+)
+
+data class LibraryAudioItem(
+    val id: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val sizeBytes: Long,
+    val contentUri: String,
+    val mimeType: String,
 )
 
 enum class NotificationSoundChoice(val key: String, val label: String) {
@@ -104,16 +129,20 @@ enum class NotificationSoundChoice(val key: String, val label: String) {
 }
 
 data class NotificationPreferences(
-    val notifyIndividualComplete: Boolean = true,
+    val notifyIndividualComplete: Boolean = false,
     val notifyIndividualFailed: Boolean = true,
     val notifyQueueComplete: Boolean = true,
     val notifyAttention: Boolean = true,
+    val notifyAppUpdate: Boolean = true,
+    val notifyToolUpdate: Boolean = false,
     val notifyDeviceConnect: Boolean = true,
     val soundEnabled: Boolean = true,
-    val soundIndividualComplete: Boolean = true,
+    val soundIndividualComplete: Boolean = false,
     val soundIndividualFailed: Boolean = true,
     val soundQueueComplete: Boolean = true,
     val soundAttention: Boolean = true,
+    val soundAppUpdate: Boolean = false,
+    val soundToolUpdate: Boolean = false,
     val soundDeviceConnect: Boolean = true,
     val soundChoice: NotificationSoundChoice = NotificationSoundChoice.SOFT_CHIME,
     val soundVolumePercent: Int = 70,

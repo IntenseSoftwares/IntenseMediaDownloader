@@ -107,7 +107,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        (application as PlayStoreApp).deviceConnect.pauseListener()
         super.onStop()
     }
 
@@ -187,7 +186,7 @@ private fun PlayStoreShell(
                 NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Outlined.Download, null) }, label = { Text("Home") })
                 NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Outlined.Queue, null) }, label = { Text("Queue") })
                 NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Outlined.Build, null) }, label = { Text("Tools") })
-                NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Outlined.Devices, null) }, label = { Text("Connect") })
+                NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Outlined.Devices, null) }, label = { Text("Devices") })
                 NavigationBarItem(selected = tab == 4, onClick = { tab = 4 }, icon = { Icon(Icons.Outlined.Settings, null) }, label = { Text("Settings") })
             }
         },
@@ -197,7 +196,6 @@ private fun PlayStoreShell(
                 0 -> HomeScreen(
                     app = app,
                     jobs = jobs,
-                    pairedDevices = dcSnap.pairedDevices,
                     incomingUrl = incomingUrl,
                     onConsumed = onConsumed,
                     onOpenDownloads = { tab = 1 },
@@ -331,8 +329,10 @@ private fun PlayStoreShell(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${itemsToSend.size} link(s) from $sendLabel", style = MaterialTheme.typography.bodySmall)
-                    if (dcSnap.pairedDevices.isEmpty()) {
-                        Text("No paired devices yet. Pair a device in the Connect tab.")
+                    if (!dcSnap.running) {
+                        Text("Enable Device Connect in the Devices tab first.", color = MaterialTheme.colorScheme.error)
+                    } else if (dcSnap.pairedDevices.isEmpty()) {
+                        Text("No paired devices yet. Pair a PC or phone in the Devices tab.")
                     } else {
                         dcSnap.pairedDevices.forEach { dev ->
                             OutlinedCard(Modifier.fillMaxWidth()) {
@@ -349,7 +349,7 @@ private fun PlayStoreShell(
                                         )
                                     }
                                     Button(
-                                        enabled = !dev.requiresRepair,
+                                        enabled = dev.online && !dev.requiresRepair,
                                         onClick = {
                                             scope.launch {
                                                 val res = app.deviceConnect.sendQueue(dev.deviceId, itemsToSend)
