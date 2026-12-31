@@ -13,6 +13,10 @@
 1. Download `Intense-Media-Downloader-<version>-Windows-x64-Portable.zip`.
 2. Extract it to any writable folder and run `intense-media-downloader.exe`.
 
+## Microsoft Store Submission MSI
+
+Each release (`v6.0.0+`) also attaches an offline-WebView2 `.msi` (`Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi` when Authenticode signing secrets are absent) intended for manual Microsoft Partner Center submission. Normal GitHub users should use the NSIS installer or Portable ZIP above. See [MICROSOFT_STORE_BUILD.md](MICROSOFT_STORE_BUILD.md).
+
 ## Data Directory
 
 All local data is stored in `%APPDATA%\Intense Media Downloader`:

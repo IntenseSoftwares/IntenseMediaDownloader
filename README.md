@@ -14,11 +14,11 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
   &nbsp;
   <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Plus-Android-Uncensored.apk"><img src="docs/assets/buttons/android-uncensored.svg" width="212" height="60" alt="Android Uncensored + — Download APK"></a>
   &nbsp;
-  <a href="https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/#downloads"><img src="docs/assets/buttons/android-play-store.svg" width="212" height="60" alt="Android Play Store — Coming Soon · Info and Policy"></a>
+  <a href="https://play.google.com/store/apps/details?id=com.intensesoftwares.intensemediadownloader"><img src="docs/assets/buttons/android-play-store.svg" width="212" height="60" alt="Android Play Store — Testing Access"></a>
 </p>
 
 <p>
-  <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v5.1.0)</strong></a>
+  <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v6.0.0)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/">Product Website</a>
   &nbsp;·&nbsp;
@@ -40,7 +40,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 
 <br>
 
-<img src="docs/assets/imd-readme-hero.svg" alt="Intense Media Downloader v5.1.0 — Abstract Liquid Glass ecosystem illustration" width="100%">
+<img src="docs/assets/imd-readme-hero.svg" alt="Intense Media Downloader v6.0.0 — Abstract Liquid Glass ecosystem illustration" width="100%">
 
 </div>
 
@@ -60,7 +60,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 | :--- | :--- | :--- | :--- |
 | **Windows Desktop** | Windows 10 & 11 (x64)<br>`com.intensesoftwares.mediadownloader` | [Installer (`.exe`)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-setup.exe) · [Portable (`.zip`)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-Portable.zip) | Full Tauri 2 / Rust / Svelte 5 app: Spotify lookup, YouTube / YouTube Music, public Instagram / Threads / Facebook, bulk Telegram imports, direct HTTP/HTTPS & HLS, local converter, Music Library, **Liquid Glass** theme, signed auto-updates, native notification sounds, and Device Connect. |
 | **Intense Media Downloader +**<br>*(Android Uncensored)* | Android 8.0+ (API 26–35)<br>`com.intensesoftwares.intensemediadownloader.uncensored` | [APK (GitHub Releases)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Plus-Android-Uncensored.apk) *(CI-built)* | Native Jetpack Compose app with **`IMD+`** icon, saving to public `Download/IMD/`. Includes `youtubedl-android` (`yt-dlp` + FFmpeg), Spotify lookup, direct/M3U8 downloads, bulk export parsing, offline converter, audio-only Music Library scan, **Liquid Glass** theme, custom notification sounds, and Device Connect. |
-| **Intense Media Downloader**<br>*(Android Play Store)* | Android 8.0+ (API 26–36)<br>`com.intensesoftwares.intensemediadownloader` | Source-only (`Android/PlayStore/`) — **not yet published on Google Play** | Separate compliant project with minimal universal one-input UX, full queue/history/pause/resume/retry, finite non-DRM HTTPS HLS (byte-range + separate audio muxing), bulk link file import, on-device image/media/archive tools, **Liquid Glass** theme, notifications, legal links, and in-process Device Connect. **Never built in CI.** |
+| **Intense Media Downloader**<br>*(Android Play Store)* | Android 8.0+ (API 26–36)<br>`com.intensesoftwares.intensemediadownloader` | [Google Play Testing Access](#android-play-store-intense-media-downloader) *(manual Android Studio builds — never built in CI)* | Full-parity Android edition with minimal one-input UX, full queue/history/pause/resume/retry, `yt-dlp` + FFmpeg, Spotify lookup, bulk imports, offline tools, **Liquid Glass** theme, notifications, occasional Google Play In-App Review prompts, and background-capable Device Connect. |
 
 <p align="center">
   <sub>Verify downloads with <code>SHA256SUMS.txt</code> (Windows) and <code>SHA256SUMS-Android-Uncensored-Plus.txt</code> (Android Uncensored +) on the <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest">Latest Release</a>.</sub>
@@ -84,11 +84,23 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 
 > **APK shows "App not installed" when updating?**  
 > Uncensored CI APKs are currently debug-signed with an ephemeral key when signing secrets are absent. Uninstall the previous Uncensored build first if signatures differ, or install the matching `arm64-v8a` / universal APK. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#android-uncensored-apk-installation-issues) for details.  
-> Because v5.1.0 gives Uncensored its own ID (`.uncensored`), it installs side by side with the Play Store edition.
+> Because v5.1.0+ gives Uncensored its own ID (`.uncensored`), it installs side by side with the Play Store edition.
 
 ### Android Play Store (`Intense Media Downloader`)
 
-Not yet published on Google Play. Open `Android/PlayStore/` directly in Android Studio (`compileSdk/targetSdk 36`, JDK 17/21), configure a local `keystore.properties` (or `IMD_PLAYSTORE_*` env vars), and run `.\build-release.ps1 -RequireSigning`. See [PLAY_STORE_RELEASE_CHECKLIST.md](Android/PlayStore/PLAY_STORE_RELEASE_CHECKLIST.md).
+Published on Google Play! While testing access is active, follow these three steps to install:
+
+1. **Join the Google Group:** https://groups.google.com/g/intensemediadownloader
+2. **Register as a tester:** https://play.google.com/apps/testing/com.intensesoftwares.intensemediadownloader
+3. **Wait about a minute, then open Google Play:** https://play.google.com/store/apps/details?id=com.intensesoftwares.intensemediadownloader
+
+> Looking for more frequent updates on Android? Use the [Android Uncensored + APK](#android-uncensored-intense-media-downloader--apk) from GitHub Releases. Need desktop? Grab the [Windows Installer or Portable ZIP](#windows-10--11-64-bit).
+
+To build from source, open `Android/PlayStore/` directly in Android Studio (`compileSdk/targetSdk 36`, JDK 17/21), configure a local `keystore.properties` (or `IMD_PLAYSTORE_*` env vars), and run `.\build-release.ps1 -RequireSigning`. See [PLAY_STORE_RELEASE_CHECKLIST.md](Android/PlayStore/PLAY_STORE_RELEASE_CHECKLIST.md).
+
+### Microsoft Store Submission MSI (Windows)
+
+Each `v6.0.0+` GitHub Release also attaches an offline-WebView2 Windows x64 MSI (`Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi` when Authenticode signing secrets are not configured, or without `-UNSIGNED` once signed) intended for manual Microsoft Partner Center submission. **Normal GitHub Windows users should use the NSIS installer or Portable ZIP above.** See [docs/MICROSOFT_STORE_BUILD.md](docs/MICROSOFT_STORE_BUILD.md).
 
 ---
 
@@ -120,6 +132,7 @@ Not yet published on Google Play. Open `Android/PlayStore/` directly in Android 
 [Architecture](ARCHITECTURE.md) ·
 [Building](BUILDING.md) ·
 [Releases](docs/RELEASING.md) ·
+[Microsoft Store MSI](docs/MICROSOFT_STORE_BUILD.md) ·
 [Troubleshooting](TROUBLESHOOTING.md) ·
 [Security](SECURITY.md) ·
 [Changelog](CHANGELOG.md)

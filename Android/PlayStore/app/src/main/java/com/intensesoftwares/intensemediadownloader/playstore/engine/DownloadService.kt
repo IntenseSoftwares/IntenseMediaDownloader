@@ -291,6 +291,7 @@ class DownloadService : Service() {
             if (isPaused()) throw CancellationException("Paused.")
 
             completedInCycle.incrementAndGet()
+            app.prefs.incrementCompletedDownloads()
             val done = (app.getJob(jobId) ?: preparing).copy(
                 title = published.displayName.ifBlank { job.title },
                 status = JobStatus.COMPLETED,

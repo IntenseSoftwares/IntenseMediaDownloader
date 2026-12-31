@@ -3,29 +3,42 @@
 **Display Name:** `Intense Media Downloader`  
 **Package ID:** `com.intensesoftwares.intensemediadownloader`  
 **Namespace:** `com.intensesoftwares.intensemediadownloader.playstore`  
-**Version:** `5.1.0` (`versionCode 50100`)  
+**Version:** `6.0.0` (`versionCode 60000`)  
 **Minimum Android:** Android 8.0 (API 26) · **Target SDK:** Android 16 (API 36)  
 **Source Directory:** `Android/PlayStore/`  
 **Privacy Policy (all editions):** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/  
 **Terms of Use (all editions):** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms/  
-**Distribution:** Source-only Android Studio project for manual builds and Google Play submission. **Not yet published on Google Play.**
+**Distribution:** Manual Android Studio builds and Google Play submission (never built in CI). **Published via testing access.**
 
-## Design & Policy Compliance
+## How to Access on Google Play (Testing Access)
 
-This edition is strictly separated from `Android/Uncensored/` (own Gradle root, package ID, clean dot-free `IMD` launcher icon, signing config, SQLite database, and storage):
+1. Join the Google Group: https://groups.google.com/g/intensemediadownloader
+2. Opt in to testing: https://play.google.com/apps/testing/com.intensesoftwares.intensemediadownloader
+3. Wait about a minute, then open the Google Play Store listing: https://play.google.com/store/apps/details?id=com.intensesoftwares.intensemediadownloader
 
-- **Never** compiled by GitHub Actions.
-- Contains **no** `yt-dlp`, **no** `youtubedl-android`, **no** bundled FFmpeg binaries, **no** YouTube/Spotify/Meta platform extraction logic, **no** cookie/auth extraction, and **no** DRM or anti-bot bypasses.
-- **Minimal 5-tab Jetpack Compose interface** (**Home**, **Queue**, **Tools**, **Connect**, **Settings**) with **System**, **Light**, **Dark**, and **Liquid Glass** themes (seamless radial backdrop with translucent specular-bordered surfaces and higher-opacity fallback below Android 12).
-- **One-input universal Home screen:** Single link input (`Paste or enter a link`), live validation, **Download** action, optional format selector shown only for multi-variant streams, **Paste**, **Import file**, and active status card — zero provider grids, logos, or website lists.
-- **Queue & history management:** Local SQLite database (`imd_playstore.db`), persistent queue recovery across restarts, HTTP `Range` + `If-Range` pause/resume, retry/cancel, configurable concurrency (1–3), duplicate link skipping, and **Open / Location / Share / Delete** actions.
-- **Direct HTTPS & finite non-DRM HLS downloads:** Supports publicly accessible HTTPS files (with `Content-Disposition`, MIME extension inference, retry/backoff, and size verification) and finite non-DRM HTTPS HLS playlists (including `#EXT-X-MAP`, `#EXT-X-BYTERANGE`, quality variants, and separate non-DRM audio muxing via Android `MediaExtractor`/`MediaMuxer`). Rejects live, encrypted/DRM, discontinuity, LL-HLS, and cleartext HTTP streams.
+> Need more frequent updates on Android? Grab **[[Android Uncensored]]** (`Intense Media Downloader +`). Using desktop? Download **[[Windows Application]]**.
+
+## Rating & Cross-Edition Discovery
+
+- Includes policy-compliant Google Play In-App Review prompts (`com.google.android.play:review-ktx:2.0.2`) triggered occasionally after completed-download milestones (first prompt after 3 completed downloads, then at most once every 30 days and 10 new downloads, max 5 auto prompts, with no pre-gate questions).
+- **Settings → About** includes a manual **Rate on Play Store** link.
+- **Settings → Other Editions** points users to the Windows desktop edition and Android Uncensored (`+`) for more frequent updates.
+
+## Features & Separation
+
+This edition is strictly separated from `Android/Uncensored/` (own Gradle root, package ID, clean dot-free `IMD` launcher icon, signing config, SQLite database `imd_playstore.db`, preferences, notification channels, and storage root `Download/IntenseMediaDownloader/`):
+
+- **Never** compiled by GitHub Actions. Open `Android/PlayStore/` directly in Android Studio to build and sign manually.
+- **Full feature parity with `Android/Uncensored/`:** Bundles `youtubedl-android` (`yt-dlp` + FFmpeg `0.18.1`) for YouTube, YouTube Music, public Spotify oEmbed metadata matching, public Instagram/Threads/Facebook, direct HTTP/HTTPS, and non-DRM HLS playlists (including `#EXT-X-MAP`, `#EXT-X-BYTERANGE`, quality variants, and separate non-DRM audio muxing via Android `MediaExtractor`/`MediaMuxer`), plus offline image (`PNG`, `JPG`, `WebP`), media (`MP3`, `M4A`, `OPUS`, `FLAC`, `WAV`, `MP4`, `MKV`, `WebM` with Android codec fallback), and archive (`ZIP`, `TAR.GZ` / `TGZ`) conversion, and on-demand Music Library scan.
+- **Minimal 5-tab Jetpack Compose interface** (**Home**, **Queue**, **Tools**, **Devices**, **Settings**) with **System**, **Light**, **Dark**, and **Liquid Glass** themes (seamless radial backdrop with translucent specular-bordered surfaces and higher-opacity fallback below Android 12).
+- **One-input universal Home screen:** Single link input (`"Input link to download"`) revealing per-download settings after link entry, **Paste**, **Import file**, and active status card.
+- **Queue & history management:** Local SQLite database (`imd_playstore.db`), persistent queue recovery across restarts, pause/resume/retry/cancel, configurable concurrency (1–3), duplicate link skipping, and **Open / Share / Delete** actions.
 - **Bulk link file import:** Local in-memory extractor for `.txt`, `.csv`, `.md`, `.html`, `.json`, and `.zip` via Android's Storage Access Framework (`OpenDocument`).
-- **On-device Tools (zero native binaries):** Image conversion (`PNG`, `JPG`, `WebP`), native Android media conversion/remux (`M4A`, `WAV`, `MP4`), and pure-Java archive extraction/creation (`ZIP`, `TAR.GZ` / `TGZ` via `commons-compress` with path-traversal and 512 MB size guards).
-- **Storage & permissions:** Zero broad storage or media-library permissions (`READ_MEDIA_*` / `READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE`). Saves to public `Download/IntenseMediaDownloader/` via `MediaStore.Downloads` (API 29+) or app-specific storage (retaining legacy internal path compatibility). Declares `INTERNET`, normal Wi-Fi discovery permissions (`ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`), `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC` (`DownloadService` with `onTimeout()` handling), and optional `POST_NOTIFICATIONS`.
-- **Notifications & sounds:** Versioned Android 8+ Notification Channels (`channelEpoch`), 4 built-in chimes, custom SAF audio import, preview volume slider, and channel settings shortcut.
-- **In-app legal links:** Settings links directly to the canonical **Privacy Policy** and **Terms and Conditions** pages.
-- **Device Connect (`IMD-DC-v1`, in-process while open):** Optional local Wi-Fi pairing and encrypted link transfer without an idle background foreground service. Receivers always re-classify URLs locally.
+- **Storage & permissions:** Saves to public `Download/IntenseMediaDownloader/` via `MediaStore.Downloads` (API 29+) or app-specific storage. Declares `INTERNET`, Wi-Fi discovery permissions (`ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`), `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC`, optional `POST_NOTIFICATIONS`, on-demand `READ_MEDIA_AUDIO` (API 33+) / `READ_EXTERNAL_STORAGE` (max SDK 32) for Music Library scan, and `WRITE_EXTERNAL_STORAGE` (max SDK 28).
+- **Notifications & sounds:** Versioned Android 8+ Notification Channels (`channelEpoch`), built-in chimes, custom SAF audio import, preview volume slider, and channel settings shortcut.
+- **In-app legal links:** Settings links directly to the canonical **Privacy Policy** and **Terms of Use** pages.
+- **Device Connect (`IMD-DC-v1`):** Optional background-capable local Wi-Fi pairing and encrypted queue transfer (off by default). Receivers always re-classify URLs locally.
+- **Google Play policy note:** Bundling `yt-dlp`/self-updating executables, platform extractors (YouTube/Instagram/etc.), `READ_MEDIA_AUDIO`, `extractNativeLibs=true`, and background `DeviceConnectHostService` carries Google Play review risk and may require policy adjustments or Play Console declarations over time.
 
 ## Building & Signing Manually in Android Studio
 

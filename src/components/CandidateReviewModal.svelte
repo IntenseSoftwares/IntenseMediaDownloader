@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import { dialogFocusTrap } from '../lib/a11y';
   import { formatDuration } from '../lib/format';
   import type { MatchCandidate, TrackJob } from '../lib/types';
 
@@ -172,7 +173,7 @@
   }
 </script>
 
-<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Review Audio Source">
+<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Review Audio Source" use:dialogFocusTrap={{ onClose }}>
   <div class="modal">
     <div class="modal-header">
       <h2>Review Audio Source</h2>
@@ -221,8 +222,8 @@
                 {@const valReasons = validationReasons(c)}
                 {@const pct = Math.round(c.confidence * 100)}
                 {@const diag = c.validation_diagnostics}
-                <tr onclick={() => selectCandidate(idx)} style="cursor: pointer;">
-                  <td><input type="radio" name="cand" checked={selectedIdx === idx} onchange={() => selectCandidate(idx)} /></td>
+                <tr onclick={() => selectCandidate(idx)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectCandidate(idx); } }} style="cursor: pointer;">
+                  <td><input type="radio" name="cand" aria-label="Select {c.title}" checked={selectedIdx === idx} onchange={() => selectCandidate(idx)} /></td>
                   <td>
                     <span
                       class="badge {scoreBadgeClass(c)}"
@@ -322,6 +323,7 @@
         <div class="row">
           <input
             class="input"
+            aria-label="Custom authorized audio URL"
             bind:value={customUrl}
             placeholder="https://music.youtube.com/watch?v=... or direct audio URL"
           />

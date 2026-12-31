@@ -86,9 +86,9 @@ Once the secrets are saved and `src-tauri/tauri.conf.json` contains your real pu
 
 The latest published **stable** GitHub Release (non-draft, non-prerelease) is used as the baseline:
 
-- **Initial release:** uses the repository version (currently `5.1.0` / Android `versionCode 50100`).
-- **Normal `main` updates:** increments the patch version automatically (e.g., `5.1.0` → `5.1.1`).
-- **Major / minor bumps:** if a developer intentionally raises the major or minor version (for example, `5.2.0` or `6.0.0`) or explicitly sets a higher patch version, the workflow respects it.
+- **Initial release:** uses the repository version (currently `6.0.0` / Android `versionCode 60000`).
+- **Normal `main` updates:** increments the patch version automatically (e.g., `6.0.0` → `6.0.1`).
+- **Major / minor bumps:** if a developer intentionally raises the major or minor version (for example, `6.1.0` or `7.0.0`) or explicitly sets a higher patch version, the workflow respects it.
 - **Collision prevention:** checks all existing GitHub Releases (including drafts and prereleases) and all Git tags so no tag or version is ever reused.
 - **Synchronized metadata:** automatically updates and commits back to `main` (with `[skip ci]` and `Source-Commit: <sha>`):
   - `package.json`
@@ -110,7 +110,8 @@ Every published release (`draft: false`, `prerelease: false`) is staged privatel
 - `Intense-Media-Downloader-<version>-Windows-x64-setup.exe` and versionless alias `Intense-Media-Downloader-Windows-x64-setup.exe` — Windows x64 per-user NSIS installer (also used as the Tauri v2 updater installation bundle)
 - `Intense-Media-Downloader-<version>-Windows-x64-setup.exe.sig` — Ed25519 signature for the installer
 - `Intense-Media-Downloader-<version>-Windows-x64-Portable.zip` and versionless alias `Intense-Media-Downloader-Windows-x64-Portable.zip` — portable Windows x64 bundle (`intense-media-downloader.exe`, any companion runtime DLLs if emitted, `README.md`, `INSTALLATION.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`)
-- `latest.json` — Tauri updater manifest pointing to the public `releases/download/v<version>/...` URL with version, notes, UTC timestamp, and cryptographic signature for `windows-x86_64` and `windows-x86_64-nsis`
+- `Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi` *(or without `-UNSIGNED` when Authenticode signing secrets `WINDOWS_SIGN_CERT_BASE64` / `WINDOWS_SIGN_CERT_PASSWORD` are configured)* — offline-WebView2 Windows x64 MSI for manual Microsoft Partner Center submission (see [MICROSOFT_STORE_BUILD.md](MICROSOFT_STORE_BUILD.md); not the recommended normal GitHub download)
+- `latest.json` — Tauri updater manifest pointing to the public `releases/download/v<version>/...` URL with version, notes, UTC timestamp, and cryptographic signature for `windows-x86_64` and `windows-x86_64-nsis` (never points to the Store MSI)
 - `Intense-Media-Downloader-<version>-Release-Notes.md` — release notes matching the GitHub Release page
 - `SHA256SUMS.txt` — SHA-256 checksums for Windows distributed files
 - **Android Uncensored + (`Intense Media Downloader +`):** attached by the `android_uncensored` job after the Windows release publishes:

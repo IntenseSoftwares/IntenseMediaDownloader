@@ -2,6 +2,29 @@
 
 All notable changes to **Intense Media Downloader** are documented here.
 
+## [6.0.0] — Cross-Edition Links, Play Store Access & Reviews, Microsoft Store MSI & Windows Accessibility
+
+### Added
+- **Microsoft Store submission MSI pipeline (`src-tauri/tauri.microsoftstore.conf.json`, `scripts/release/`, `.github/workflows/release.yml`, `docs/MICROSOFT_STORE_BUILD.md`):**
+  - Two-stage Tauri v2 MSI build bundling the offline WebView2 installer (`webviewInstallMode.type: "offlineInstaller"`), locked WiX `upgradeCode` (`b6a67bb2-93b8-5421-a3f4-99169fedfbba`), and `microsoft-store` Cargo feature disabling GitHub self-updates so Store-distributed builds rely on Microsoft Store updates.
+  - Preserves the normal NSIS installer, `.sig`, Portable ZIP, and `latest.json` updater channel intact, attaching the Store MSI (`-UNSIGNED.msi` when Authenticode signing secrets are absent) to the exact same draft/verified GitHub Release and `SHA256SUMS.txt`.
+  - Backward-compatible asset validation keeps historical releases (`< 6.0.0`) valid without an MSI while requiring it for `6.0.0+`.
+  - Release workflow checks VBScript capability, inspects MSI metadata (`ProductName`, `Manufacturer`, `ProductVersion`, `UpgradeCode`), and tests silent install/uninstall (`msiexec /i ... /quiet /norestart`).
+- **Windows Accessibility Upgrades (`src/app.css`, `src/lib/a11y.ts`, `src/App.svelte`, modals & views):**
+  - WCAG 2.1 AA contrast compliance (`>= 4.5:1`) verified across all 9 theme × accent combinations (Dark, Light, Liquid Glass × Intense Indigo, Neutral Slate, Emerald) using dedicated `--accent-solid` primary button fills and adjusted muted/status colors.
+  - Reusable `dialogFocusTrap` Svelte action for focus saving/restoring, Tab/Shift+Tab trapping, and Escape dismissal across all modal dialogs.
+  - Skip-to-content link, `aria-current="page"` navigation states, `aria-live="polite"` status/toast/feedback announcements, `forced-colors: active` Windows Contrast Theme support, explicit `aria-label`s on icon-only controls, keyboard-activated table rows, and `autoLabelSettingRows` wiring `.setting-row` names/descriptions onto Settings controls.
+- **Cross-edition discovery across all three apps:**
+  - Windows **Settings → About & Privacy** highlights Android Google Play access with the 3-step testing instructions and buttons.
+  - Android Uncensored (`+`) **Settings → Other Editions** links to Windows downloads and Google Play 3-step access instructions.
+  - Android Play Store **Settings → Other Editions** links to Windows desktop and Android Uncensored (`+`) for more frequent updates.
+- **Google Play In-App Review flow (`Android/PlayStore/`):**
+  - Added `com.google.android.play:review-ktx:2.0.2`, policy-compliant `PlayStoreReviewHelper` (first prompt after 3 completed downloads, then >= 30 days and >= 10 new downloads, max 5 automatic prompts, no pre-gate questions), JUnit tests, and manual **Rate on Play Store** link in Settings.
+
+### Changed
+- **Version bumped to `6.0.0` across all editions** (`versionCode 60000` for both Android editions; Windows `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, `constants.rs`, Svelte fallbacks, both `SpotifyResolver.kt`, docs, wiki, and website).
+- Documented Google Play testing access steps (Google Group → Opt-in → Play Store listing after ~1 minute) across GitHub README, release notes, docs, wiki, and website.
+
 ## [Unreleased]
 
 ### Added

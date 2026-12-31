@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 540" width="1200" height="540" role="img" aria-labelledby="imd-hero-title imd-hero-desc">
-  <title id="imd-hero-title">Intense Media Downloader v5.1.0 — Desktop and Mobile Ecosystem</title>
+  <title id="imd-hero-title">Intense Media Downloader v6.0.0 — Desktop and Mobile Ecosystem</title>
   <desc id="imd-hero-desc">Abstract Liquid Glass illustration showing Intense Media Downloader running across Windows desktop and Android mobile connected over local Wi-Fi Device Connect.</desc>
   <defs>
     <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -85,7 +85,7 @@
         <path d="M 558 258 L 650 258 A 249 249 0 0 1 650 756 L 558 756 Z M 644 346 L 644 668 L 650 668 A 161 161 0 0 0 650 346 Z" fill="#F5F7FC" fill-rule="evenodd" />
       </g>
       <text x="54" y="19" fill="#f3f6fd" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="16" font-weight="700" letter-spacing="-0.2">INTENSE SOFTWARES</text>
-      <text x="54" y="34" fill="#9fb2d4" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="500">Intense Media Downloader · v5.1.0</text>
+      <text x="54" y="34" fill="#9fb2d4" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="12" font-weight="500">Intense Media Downloader · v6.0.0</text>
     </g>
 
     <!-- Status Pills (Top Right) -->

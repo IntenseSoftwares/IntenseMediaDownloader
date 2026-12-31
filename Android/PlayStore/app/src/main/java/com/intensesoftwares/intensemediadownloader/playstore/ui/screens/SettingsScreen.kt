@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.intensesoftwares.intensemediadownloader.playstore.BuildConfig
 import com.intensesoftwares.intensemediadownloader.playstore.PlayStoreApp
+import com.intensesoftwares.intensemediadownloader.playstore.PlayStoreReviewHelper
 import com.intensesoftwares.intensemediadownloader.playstore.model.NotificationPreferences
 import com.intensesoftwares.intensemediadownloader.playstore.model.NotificationSoundChoice
 import com.intensesoftwares.intensemediadownloader.playstore.model.SaveLocationMode
@@ -35,6 +36,10 @@ private const val PRIVACY_POLICY_URL =
     "https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/"
 private const val TERMS_CONDITIONS_URL =
     "https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms/"
+private const val PRODUCT_DOWNLOADS_URL =
+    "https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/#downloads"
+private const val GITHUB_RELEASES_URL =
+    "https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"
 private const val SUPPORT_EMAIL = "contact.intensenetwork@gmail.com"
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -289,7 +294,33 @@ fun SettingsScreen(
             }
         }
 
-        // 5. About & Legal (minimal)
+        // 5. Other Editions (Windows & Uncensored for more frequent updates)
+        item {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Other Editions", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Get Intense Media Downloader for Windows, or get the Android Uncensored edition (+) for more frequent updates.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { openExternalUrl(GITHUB_RELEASES_URL, "GitHub Releases") }) {
+                            Text("Uncensored + & Windows")
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(14.dp))
+                        }
+                        OutlinedButton(onClick = { openExternalUrl(PRODUCT_DOWNLOADS_URL, "Product Page") }) {
+                            Text("All Downloads")
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(14.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. About & Legal (minimal)
         item {
             GlassCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -301,7 +332,18 @@ fun SettingsScreen(
                         Text("Intense Media Downloader", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = {
+                                PlayStoreReviewHelper.openPlayStoreListing(context)
+                                    .onFailure { statusMsg = "Could not open Google Play Store listing." }
+                            },
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
+                            Text("Rate on Play Store", style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(14.dp))
+                        }
                         TextButton(
                             onClick = { openExternalUrl(PRIVACY_POLICY_URL, "Privacy Policy") },
                             contentPadding = PaddingValues(0.dp),

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import { dialogFocusTrap } from '../lib/a11y';
   import type { PendingPairingRequest, TransferRecord } from '../lib/types';
 
   interface Props {
@@ -67,7 +68,7 @@
 </script>
 
 {#if pairingRequest && pairingRequest.direction === 'incoming' && pairingRequest.status === 'awaiting_confirmation'}
-  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="dc-pair-title">
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="dc-pair-title" use:dialogFocusTrap={{ onClose: () => decidePair(false) }}>
     <div class="modal" style="width: min(480px, 100%);">
       <div class="modal-header">
         <div class="row">
@@ -105,7 +106,7 @@
     </div>
   </div>
 {:else if incomingTransfer && incomingTransfer.status === 'awaiting_approval'}
-  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="dc-tx-title">
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="dc-tx-title" use:dialogFocusTrap={{ onClose: onDismissTransfer }}>
     <div class="modal" style="width: min(560px, 100%);">
       <div class="modal-header">
         <div class="row">

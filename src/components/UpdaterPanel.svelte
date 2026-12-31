@@ -8,12 +8,13 @@
   interface Props {
     status: AppUpdateStatus | null;
     repoUrl: string;
+    distributionChannel?: 'github' | 'microsoft_store';
     dismissedVersion: string | null;
     onDismissVersion: (version: string) => void;
     onStatusChange: (next: AppUpdateStatus) => void;
   }
 
-  let { status, repoUrl, dismissedVersion, onDismissVersion, onStatusChange }: Props = $props();
+  let { status, repoUrl, distributionChannel = 'github', dismissedVersion, onDismissVersion, onStatusChange }: Props = $props();
 
   let busy = $derived(
     status?.state === 'checking' ||
@@ -64,11 +65,25 @@
 </script>
 
 <div class="panel" style="display: flex; flex-direction: column; gap: 10px;">
+  {#if distributionChannel === 'microsoft_store'}
+    <div class="section-head" style="margin-bottom: 0;">
+      <div>
+        <h3 class="section-title">Application Updates</h3>
+        <p class="muted" style="margin: 2px 0 0;">
+          Intense Media Downloader v{status?.current_version || '6.0.0'} · Microsoft Store edition
+        </p>
+      </div>
+    </div>
+    <div class="notice notice-info">
+      <Icon name="info" size={14} />
+      <div>Updates for this edition are managed automatically by the Microsoft Store. External self-updates are disabled.</div>
+    </div>
+  {:else}
   <div class="section-head" style="margin-bottom: 0;">
     <div>
       <h3 class="section-title">Application Updates</h3>
       <p class="muted" style="margin: 2px 0 0;">
-        Intense Media Downloader v{status?.current_version || '5.1.0'} · GitHub Releases (signed via Tauri updater)
+        Intense Media Downloader v{status?.current_version || '6.0.0'} · GitHub Releases (signed via Tauri updater)
       </p>
     </div>
     <div class="row">
@@ -144,5 +159,6 @@
         </button>
       </div>
     </div>
+  {/if}
   {/if}
 </div>

@@ -22,8 +22,9 @@ Published release assets:
 - `Intense-Media-Downloader-<version>-Windows-x64-setup.exe` (Windows x64 NSIS installer & updater bundle)
 - `Intense-Media-Downloader-<version>-Windows-x64-setup.exe.sig` (Ed25519 signature)
 - `Intense-Media-Downloader-<version>-Windows-x64-Portable.zip` (portable Windows x64 bundle)
-- `latest.json` (Tauri updater manifest)
+- `Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi` (or signed without `-UNSIGNED` — offline-WebView2 MSI for manual Microsoft Partner Center submission; see [MICROSOFT_STORE_BUILD.md](MICROSOFT_STORE_BUILD.md))
+- `latest.json` (Tauri updater manifest — NSIS only)
 - `Intense-Media-Downloader-<version>-Release-Notes.md` (release notes)
 - `SHA256SUMS.txt` (SHA-256 checksums)
 
-See [RELEASING.md](RELEASING.md) and `.github/workflows/release.yml` for full details and one-time signing setup.
+See [RELEASING.md](RELEASING.md), [MICROSOFT_STORE_BUILD.md](MICROSOFT_STORE_BUILD.md), and `.github/workflows/release.yml` for full details and one-time signing setup.

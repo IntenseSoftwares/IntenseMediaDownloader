@@ -1,6 +1,7 @@
 <script lang="ts">
   import imdIcon from '../assets/imd-icon.svg';
   import Icon from './Icon.svelte';
+  import { dialogFocusTrap } from '../lib/a11y';
 
   interface Props {
     onStart: () => void;
@@ -10,7 +11,7 @@
   let { onStart, onSkip }: Props = $props();
 </script>
 
-<div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="welcome-tour-title">
+<div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="welcome-tour-title" use:dialogFocusTrap={{ onClose: onSkip }}>
   <div class="modal" style="width: min(460px, 100%);">
     <div class="modal-header" style="border-bottom: none; padding-bottom: 6px;">
       <div class="row" style="gap: 10px;">

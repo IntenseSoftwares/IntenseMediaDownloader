@@ -186,6 +186,157 @@ jobs:
 
           "zip_path=$zipPath" >> $env:GITHUB_OUTPUT
 
+      - name: Preserve NSIS installer artifacts before Store MSI build
+        id: nsis_stage
+        if: steps.plan.outputs.action != 'skip'
+        shell: pwsh
+        run: |
+          $nsisSrc = "src-tauri/target/release/bundle/nsis"
+          $nsisStage = Join-Path $env:RUNNER_TEMP "imd-nsis-stage"
+          Remove-Item -Recurse -Force $nsisStage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $nsisStage | Out-Null
+          $files = Get-ChildItem -Path $nsisSrc -File | Where-Object { $_.Name -like "*-setup.exe" -or $_.Name -like "*-setup.exe.sig" }
+          if (-not $files) {
+            throw "No NSIS installer or signature files found in $nsisSrc"
+          }
+          foreach ($f in $files) {
+            Copy-Item -Path $f.FullName -Destination $nsisStage -Force
+          }
+          Get-ChildItem -Path $nsisStage -File | ForEach-Object { Write-Host "Staged NSIS artifact: $($_.Name) ($($_.Length) bytes)" }
+          "nsis_dir=$nsisStage" >> $env:GITHUB_OUTPUT
+
+      - name: Build, inspect, and test Microsoft Store MSI (offline WebView2)
+        id: store_msi
+        if: steps.plan.outputs.action != 'skip'
+        shell: pwsh
+        env:
+          WIN_SIGN_CERT_B64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
+          WIN_SIGN_CERT_PW: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ steps.plan.outputs.version }}"
+
+          # Check VBScript availability required by Tauri's WiX MSI bundler.
+          $cscript = Get-Command cscript.exe -ErrorAction SilentlyContinue
+          if (-not $cscript) {
+            Write-Host "Attempting to verify/enable Windows VBScript capability..."
+            $cap = Get-WindowsCapability -Online -Name "VBSCRIPT*" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cap -and $cap.State -ne "Installed") {
+              Add-WindowsCapability -Online -Name $cap.Name | Out-Null
+            }
+          }
+          $cscript = Get-Command cscript.exe -ErrorAction SilentlyContinue
+          if (-not $cscript) {
+            throw "VBScript (cscript.exe) is required by Tauri's WiX MSI bundler and is missing on this runner."
+          }
+
+          $hasCert = (-not [string]::IsNullOrWhiteSpace($env:WIN_SIGN_CERT_B64)) -and (-not [string]::IsNullOrWhiteSpace($env:WIN_SIGN_CERT_PW))
+          $pfxPath = $null
+          $signtool = $null
+          if ($hasCert) {
+            $pfxPath = Join-Path $env:RUNNER_TEMP "imd-codesign.pfx"
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WIN_SIGN_CERT_B64))
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match "\\x64\\" } |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) { throw "signtool.exe not found on runner to sign with configured WINDOWS_SIGN_CERT_BASE64." }
+          }
+
+          try {
+            # Stage 1: build the Store-configured binary without bundling (microsoft-store disables GitHub self-updater).
+            npx tauri build --no-bundle --features microsoft-store --config src-tauri/tauri.microsoftstore.conf.json
+            if ($LASTEXITCODE -ne 0) { throw "Store binary build failed with exit code $LASTEXITCODE" }
+
+            $storeExe = "src-tauri/target/release/intense-media-downloader.exe"
+            if (-not (Test-Path $storeExe)) { throw "Expected Store executable missing: $storeExe" }
+
+            if ($hasCert) {
+              & $signtool sign /f $pfxPath /p $env:WIN_SIGN_CERT_PW /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 $storeExe
+              if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed for $storeExe" }
+              & $signtool verify /pa /v $storeExe
+              if ($LASTEXITCODE -ne 0) { throw "Authenticode verification failed for $storeExe" }
+            }
+
+            # Stage 2: bundle MSI with offline WebView2 installer and locked WiX upgrade code.
+            $bundleArgs = @("tauri", "bundle", "--bundles", "msi", "--features", "microsoft-store", "--config", "src-tauri/tauri.microsoftstore.conf.json")
+            if ($hasCert) { $bundleArgs += "--no-binary-patching" }
+            npx @bundleArgs
+            if ($LASTEXITCODE -ne 0) { throw "Store MSI bundling failed with exit code $LASTEXITCODE" }
+
+            $msiOutDir = "src-tauri/target/release/bundle/msi"
+            $msiFiles = Get-ChildItem -Path $msiOutDir -Filter "*.msi" -File -ErrorAction SilentlyContinue
+            if (-not $msiFiles -or $msiFiles.Count -ne 1) {
+              throw "Expected exactly 1 generated MSI in $msiOutDir, found: $(($msiFiles.Name) -join ', ')"
+            }
+            $generatedMsi = $msiFiles[0].FullName
+
+            $msiStage = Join-Path $env:RUNNER_TEMP "imd-msi-stage"
+            Remove-Item -Recurse -Force $msiStage -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $msiStage | Out-Null
+            $stagedMsi = Join-Path $msiStage $msiFiles[0].Name
+            Copy-Item -Path $generatedMsi -Destination $stagedMsi -Force
+
+            $msiSigned = "false"
+            if ($hasCert) {
+              & $signtool sign /f $pfxPath /p $env:WIN_SIGN_CERT_PW /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 $stagedMsi
+              if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed for $stagedMsi" }
+              & $signtool verify /pa /v $stagedMsi
+              if ($LASTEXITCODE -ne 0) { throw "Authenticode verification failed for $stagedMsi" }
+              $msiSigned = "true"
+            } else {
+              Write-Host "::warning::No trusted Windows Authenticode signing certificate configured. Labeling Store MSI as UNSIGNED."
+            }
+
+            # Inspect MSI metadata via Windows Installer COM.
+            $installer = New-Object -ComObject WindowsInstaller.Installer
+            $db = $installer.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $installer, @($stagedMsi, 0))
+            $props = @{}
+            foreach ($name in @("ProductName", "ProductVersion", "Manufacturer", "UpgradeCode")) {
+              $view = $db.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $db, @("SELECT Value FROM Property WHERE Property='$name'"))
+              $null = $view.GetType().InvokeMember("Execute", "InvokeMethod", $null, $view, $null)
+              $rec = $view.GetType().InvokeMember("Fetch", "InvokeMethod", $null, $view, $null)
+              if ($rec -ne $null) { $props[$name] = [string]$rec.GetType().InvokeMember("StringData", "GetProperty", $null, $rec, @(1)) }
+              $null = $view.GetType().InvokeMember("Close", "InvokeMethod", $null, $view, $null)
+            }
+            Write-Host "MSI Metadata: $($props | ConvertTo-Json -Compress)"
+            if ($props["ProductVersion"] -ne $ver) {
+              throw "MSI ProductVersion ($($props['ProductVersion'])) does not match release version ($ver)."
+            }
+            if ($props["UpgradeCode"].ToUpper() -ne "{B6A67BB2-93B8-5421-A3F4-99169FEDFBBA}") {
+              throw "MSI UpgradeCode mismatch: $($props['UpgradeCode'])"
+            }
+
+            # Test silent install and uninstall on the disposable runner.
+            $installLog = Join-Path $env:RUNNER_TEMP "msi-install.log"
+            $uninstallLog = Join-Path $env:RUNNER_TEMP "msi-uninstall.log"
+            $pInstall = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/i", "`"$stagedMsi`"", "/quiet", "/norestart", "/L*V", "`"$installLog`"") -Wait -PassThru
+            if ($pInstall.ExitCode -ne 0) {
+              Get-Content $installLog -Tail 40 -ErrorAction SilentlyContinue | Write-Host
+              throw "Silent MSI install failed with exit code $($pInstall.ExitCode)"
+            }
+            $installedCandidates = @(
+              "$env:ProgramFiles\Intense Media Downloader\intense-media-downloader.exe",
+              "$env:LOCALAPPDATA\Intense Media Downloader\intense-media-downloader.exe"
+            )
+            $foundInstalled = $installedCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $foundInstalled) {
+              throw "Silent MSI install exited 0 but executable was not found in expected directories."
+            }
+            Write-Host "Verified silent MSI install at: $foundInstalled"
+            $pUninstall = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/x", "`"$stagedMsi`"", "/quiet", "/norestart", "/L*V", "`"$uninstallLog`"") -Wait -PassThru
+            if ($pUninstall.ExitCode -ne 0) {
+              Get-Content $uninstallLog -Tail 40 -ErrorAction SilentlyContinue | Write-Host
+              throw "Silent MSI uninstall failed with exit code $($pUninstall.ExitCode)"
+            }
+            Write-Host "Verified silent MSI uninstall (exit code 0)."
+
+            "msi_dir=$msiStage" >> $env:GITHUB_OUTPUT
+            "msi_signed=$msiSigned" >> $env:GITHUB_OUTPUT
+          } finally {
+            if ($pfxPath -and (Test-Path $pfxPath)) { Remove-Item -Force $pfxPath -ErrorAction SilentlyContinue }
+          }
+
       - name: Prepare and validate release assets & updater manifest
         if: steps.plan.outputs.action != 'skip'
         env:
@@ -196,8 +347,10 @@ jobs:
           --version "${{ steps.plan.outputs.version }}"
           --source-sha "${{ github.sha }}"
           --prev-tag "${{ steps.plan.outputs.previous_tag }}"
-          --installer-dir "src-tauri/target/release/bundle/nsis"
+          --installer-dir "${{ steps.nsis_stage.outputs.nsis_dir }}"
           --portable-zip "${{ steps.portable.outputs.zip_path }}"
+          --msi-dir "${{ steps.store_msi.outputs.msi_dir }}"
+          --msi-signed "${{ steps.store_msi.outputs.msi_signed }}"
           --out-dir "${{ runner.temp }}\imd-release-assets"
 
       - name: Commit synchronized version and push release tag
@@ -236,6 +389,7 @@ jobs:
           SRC_SHA: ${{ github.sha }}
           VER_SHA: ${{ steps.git_tag.outputs.versioned_sha }}
           ASSETS_DIR: ${{ runner.temp }}\imd-release-assets
+          MSI_SIGNED: ${{ steps.store_msi.outputs.msi_signed }}
         run: |
           $lines = @(
             "### Published Intense Media Downloader $($env:REL_TAG)",
@@ -244,6 +398,7 @@ jobs:
             "- **Version:** ``$($env:REL_VERSION)``",
             "- **Triggering commit:** ``$($env:SRC_SHA)``",
             "- **Versioned tag commit:** ``$($env:VER_SHA)``",
+            "- **Microsoft Store MSI Authenticode status:** $(if ($env:MSI_SIGNED -eq 'true') { 'Signed (ready for next Partner Center step)' } else { 'UNSIGNED (requires local Authenticode signing before Partner Center submission)' })",
             "",
             "#### Uploaded Assets"
           )

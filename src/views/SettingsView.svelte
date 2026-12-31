@@ -7,6 +7,7 @@
   import BrowserCookieImportModal from '../components/BrowserCookieImportModal.svelte';
   import imdIcon from '../assets/imd-icon.svg';
   import { api } from '../lib/api';
+  import { autoLabelSettingRows } from '../lib/a11y';
   import {
     applySocialCookieProfileSelection,
     applyYouTubeCookieProfileSelection,
@@ -456,7 +457,7 @@
   </div>
   <div class="row">
     {#if feedback}
-      <span class="badge {feedbackKind === 'ok' ? 'badge-ok' : feedbackKind === 'err' ? 'badge-err' : 'badge-info'}" style="max-width: 340px; overflow: hidden; text-overflow: ellipsis;">
+      <span role="status" aria-live="polite" class="badge {feedbackKind === 'ok' ? 'badge-ok' : feedbackKind === 'err' ? 'badge-err' : 'badge-info'}" style="max-width: 340px; overflow: hidden; text-overflow: ellipsis;">
         {feedback}
       </span>
     {/if}
@@ -473,7 +474,9 @@
   <nav class="settings-nav" aria-label="Settings categories" data-tour="settings-nav">
     {#each sections as sec}
       <button
+        type="button"
         class:active={activeSection === sec.id}
+        aria-current={activeSection === sec.id ? 'true' : undefined}
         data-tour="settings-nav-{sec.id}"
         onclick={() => (activeSection = sec.id)}
       >
@@ -482,7 +485,7 @@
     {/each}
   </nav>
 
-  <div class="settings-content">
+  <div class="settings-content" use:autoLabelSettingRows>
     {#if activeSection === 'general'}
       <div class="panel">
         <div class="setting-row">
@@ -1363,6 +1366,7 @@
       <UpdaterPanel
         status={updateStatus}
         repoUrl={appInfo?.repo_url || 'https://github.com/IntenseSoftwares/IntenseMediaDownloader'}
+        distributionChannel={appInfo?.distribution_channel || 'github'}
         dismissedVersion={draft.dismissed_update_version}
         onDismissVersion={handleDismissUpdateVersion}
         onStatusChange={onUpdateStatusChange}
@@ -1768,7 +1772,7 @@
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '5.1.0'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '6.0.0'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>
@@ -1784,10 +1788,48 @@
       <UpdaterPanel
         status={updateStatus}
         repoUrl={appInfo?.repo_url || 'https://github.com/IntenseSoftwares/IntenseMediaDownloader'}
+        distributionChannel={appInfo?.distribution_channel || 'github'}
         dismissedVersion={draft.dismissed_update_version}
         onDismissVersion={handleDismissUpdateVersion}
         onStatusChange={onUpdateStatusChange}
       />
+
+      <div class="panel" aria-labelledby="other-editions-heading">
+        <div class="section-head">
+          <h3 id="other-editions-heading" class="section-title"><Icon name="devices" size={14} /> Also Available on Android</h3>
+        </div>
+        <p class="muted" style="margin: 0 0 10px; line-height: 1.55;">
+          Get <strong>Intense Media Downloader</strong> on Android via Google Play Store. While testing access is active, follow these three steps to install:
+        </p>
+        <ol class="muted" style="margin: 0 0 12px; padding-left: 20px; line-height: 1.65;">
+          <li>Join the Google Group first.</li>
+          <li>Visit the testing opt-in page to register your Google account.</li>
+          <li>Wait about a minute, then open the Google Play Store listing to install.</li>
+        </ol>
+        <div class="row-wrap">
+          <button
+            type="button"
+            class="btn btn-sm btn-primary"
+            onclick={() => api.openExternalUrl('https://groups.google.com/g/intensemediadownloader')}
+          >
+            <Icon name="external" size={13} /> 1. Join Google Group
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            onclick={() => api.openExternalUrl('https://play.google.com/apps/testing/com.intensesoftwares.intensemediadownloader')}
+          >
+            <Icon name="external" size={13} /> 2. Opt In for Testing
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            onclick={() => api.openExternalUrl('https://play.google.com/store/apps/details?id=com.intensesoftwares.intensemediadownloader')}
+          >
+            <Icon name="external" size={13} /> 3. Open Play Store
+          </button>
+        </div>
+      </div>
 
       <div class="panel">
         <div class="section-head"><h3 class="section-title"><Icon name="shield" size={14} /> Privacy &amp; Local Storage</h3></div>

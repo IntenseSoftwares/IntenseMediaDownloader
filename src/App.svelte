@@ -410,7 +410,7 @@
       ...tutorialState,
       first_run_completed: true,
       initial_tutorial_choice: 'started',
-      last_tutorial_version: appInfo?.version ?? '5.1.0',
+      last_tutorial_version: appInfo?.version ?? '6.0.0',
     });
     startFullTour();
   }
@@ -421,7 +421,7 @@
       ...tutorialState,
       first_run_completed: true,
       initial_tutorial_choice: 'skipped',
-      last_tutorial_version: appInfo?.version ?? '5.1.0',
+      last_tutorial_version: appInfo?.version ?? '6.0.0',
     });
   }
 
@@ -469,7 +469,7 @@
         ...tutorialState,
         first_run_completed: true,
         full_tutorial_completed: true,
-        last_tutorial_version: appInfo?.version ?? '5.1.0',
+        last_tutorial_version: appInfo?.version ?? '6.0.0',
       });
       pushToast('Tour complete', 'You can replay the tour or any page tutorial from Settings → Tutorials & Help.', 'ok');
     } else if (tut.page) {
@@ -477,7 +477,7 @@
       await persistTutorial({
         ...tutorialState,
         completed_tutorials: done,
-        last_tutorial_version: appInfo?.version ?? '5.1.0',
+        last_tutorial_version: appInfo?.version ?? '6.0.0',
       });
     }
   }
@@ -780,7 +780,7 @@
         showWelcomeModal = true;
       }
 
-      if (s.check_app_updates_on_startup) {
+      if (s.check_app_updates_on_startup && info.distribution_channel !== 'microsoft_store') {
         api.checkAppUpdate().then((u) => (updateStatus = u)).catch(() => {});
       }
 
@@ -891,6 +891,7 @@
   });
 </script>
 
+<a class="skip-link" href="#main-content">Skip to main content</a>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="app-shell"
@@ -898,9 +899,9 @@
   ondragleave={(e) => { if (e.currentTarget === e.target) isDragOver = false; }}
   ondrop={handleWindowDrop}
 >
-  <aside class="sidebar">
+  <aside class="sidebar" aria-label="Application navigation">
     <div class="brand">
-      <img src={imdIcon} alt="Intense Media Downloader" />
+      <img src={imdIcon} alt="" />
       <div style="min-width: 0;">
         <div class="brand-name">Intense Media<br />Downloader</div>
         <div class="brand-sub">Intense Softwares</div>
@@ -910,8 +911,10 @@
     <nav class="nav-list" aria-label="Main navigation">
       <div class="nav-section-label">Sources</div>
       <button
+        type="button"
         class="nav-item"
         class:active={activePage === 'music_video'}
+        aria-current={activePage === 'music_video' ? 'page' : undefined}
         data-tour="nav-music_video"
         title="Download music and videos from Spotify, YouTube and YouTube Music"
         onclick={() => navigateTo('music_video')}
@@ -919,8 +922,10 @@
         <Icon name="music_video" /> <span>Music &amp; Video</span>
       </button>
       <button
+        type="button"
         class="nav-item"
         class:active={activePage === 'bulk'}
+        aria-current={activePage === 'bulk' ? 'page' : undefined}
         data-tour="nav-bulk"
         title="Import Telegram exports, pasted paragraphs, and mixed link lists"
         onclick={() => navigateTo('bulk')}
@@ -928,44 +933,52 @@
         <Icon name="upload" /> <span>Bulk Import</span>
       </button>
       <button
+        type="button"
         class="nav-item"
         class:active={activePage === 'social'}
+        aria-current={activePage === 'social' ? 'page' : undefined}
         data-tour="nav-social"
         title="Download public Instagram, Threads, and Facebook posts and carousels"
         onclick={() => navigateTo('social')}
       >
         <Icon name="social" /> <span>Social Media</span>
         {#if activeSocialCount > 0}
-          <span class="nav-badge">{activeSocialCount}</span>
+          <span class="nav-badge" aria-label="{activeSocialCount} active">{activeSocialCount}</span>
         {/if}
       </button>
       <button
+        type="button"
         class="nav-item"
         class:active={activePage === 'universal'}
+        aria-current={activePage === 'universal' ? 'page' : undefined}
         data-tour="nav-universal"
         title="Inspect URLs/webpages, download files, and optionally convert on download"
         onclick={() => navigateTo('universal')}
       >
         <Icon name="globe" /> <span>Universal Downloader</span>
         {#if activeUniversalCount > 0}
-          <span class="nav-badge">{activeUniversalCount}</span>
+          <span class="nav-badge" aria-label="{activeUniversalCount} active">{activeUniversalCount}</span>
         {/if}
       </button>
       <button
+        type="button"
         class="nav-item"
         class:active={activePage === 'converter'}
+        aria-current={activePage === 'converter' ? 'page' : undefined}
         data-tour="nav-converter"
         title="Batch-convert local images, video, audio, documents, and archives privately"
         onclick={() => navigateTo('converter')}
       >
         <Icon name="swap" /> <span>Converter</span>
         {#if activeConverterCount > 0}
-          <span class="nav-badge">{activeConverterCount}</span>
+          <span class="nav-badge" aria-label="{activeConverterCount} active">{activeConverterCount}</span>
         {/if}
       </button>
       <button
+        type="button"
         class="nav-item"
         class:active={activePage === 'm3u8'}
+        aria-current={activePage === 'm3u8' ? 'page' : undefined}
         data-tour="nav-m3u8"
         title="Direct HTTP downloads and HLS (.m3u8) playlists"
         onclick={() => navigateTo('m3u8')}
@@ -975,34 +988,40 @@
 
       <div class="nav-section-label">Activity</div>
       <button
+        type="button"
         class="nav-item"
         class:active={activePage === 'downloads'}
+        aria-current={activePage === 'downloads' ? 'page' : undefined}
         data-tour="nav-downloads"
         title="Unified Downloads activity (Active, Completed, and All)"
         onclick={() => { downloadsInitialTab = 'active'; navigateTo('downloads'); }}
       >
         <Icon name="download" /> <span>Downloads</span>
         {#if activeCount > 0}
-          <span class="nav-badge">{activeCount}</span>
+          <span class="nav-badge" aria-label="{activeCount} active">{activeCount}</span>
         {/if}
       </button>
       <button
+        type="button"
         class="nav-item"
         class:active={activePage === 'failed'}
+        aria-current={activePage === 'failed' ? 'page' : undefined}
         data-tour="nav-failed"
         title="Failures and items awaiting review across all providers"
         onclick={() => navigateTo('failed')}
       >
         <Icon name="alert" /> <span>Failed</span>
         {#if attentionCount > 0}
-          <span class="nav-badge warn">{attentionCount}</span>
+          <span class="nav-badge warn" aria-label="{attentionCount} need attention">{attentionCount}</span>
         {/if}
       </button>
 
       <div class="nav-section-label">Library</div>
       <button
+        type="button"
         class="nav-item"
         class:active={activePage === 'library'}
+        aria-current={activePage === 'library' ? 'page' : undefined}
         data-tour="nav-library"
         title="Scan local music folders, edit tags, artwork, and detect duplicates"
         onclick={() => navigateTo('library')}
@@ -1012,8 +1031,10 @@
 
       <div class="nav-section-label">Application</div>
       <button
+        type="button"
         class="nav-item"
         class:active={activePage === 'settings'}
+        aria-current={activePage === 'settings' ? 'page' : undefined}
         data-tour="nav-settings"
         title="Configure preferences, dependencies, appearance, privacy, and tutorials"
         onclick={() => openSettingsSection('general')}
@@ -1023,35 +1044,35 @@
     </nav>
 
     <div class="sidebar-footer">
-      {#if updateAvailableNotDismissed}
-        <button class="dep-summary-btn" style="color: var(--accent);" onclick={() => openSettingsSection('dependencies')}>
+      {#if updateAvailableNotDismissed && appInfo?.distribution_channel !== 'microsoft_store'}
+        <button type="button" class="dep-summary-btn" style="color: var(--accent);" onclick={() => openSettingsSection('dependencies')}>
           <Icon name="arrow-up" size={14} />
           <span>Update v{updateStatus?.available_version}</span>
         </button>
       {/if}
-      <button class="dep-summary-btn" title={depReport?.summary || 'Checking media tools…'} onclick={() => openSettingsSection('dependencies')}>
-        <span class="dot {depDotClass}"></span>
+      <button type="button" class="dep-summary-btn" title={depReport?.summary || 'Checking media tools…'} onclick={() => openSettingsSection('dependencies')}>
+        <span class="dot {depDotClass}" aria-hidden="true"></span>
         <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '5.1.0'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '6.0.0'}</div>
     </div>
   </aside>
 
-  <main class="main-col">
+  <main id="main-content" class="main-col" tabindex="-1">
     {#if showRecoveryBanner && appInfo}
-      <div class="context-banner">
+      <div class="context-banner" role="region" aria-label="Interrupted downloads recovery" aria-live="polite">
         <span>Found <strong>{appInfo.incomplete_queue_count}</strong> interrupted download(s) from a previous session.</span>
         <div class="row">
-          <button class="btn btn-primary btn-sm" onclick={handleResumeInterrupted}>Resume</button>
-          <button class="btn btn-ghost btn-sm" onclick={() => (showRecoveryBanner = false)}>Dismiss</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick={handleResumeInterrupted}>Resume</button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick={() => (showRecoveryBanner = false)}>Dismiss</button>
         </div>
       </div>
     {/if}
 
     {#if clipboardOfferUrl}
-      <div class="context-banner">
+      <div class="context-banner" role="region" aria-label="Clipboard link detected" aria-live="polite">
         <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
           <Icon name="paste" size={13} /> Detected supported link in clipboard: <span class="mono">{clipboardOfferUrl}</span>
         </span>
@@ -1194,8 +1215,8 @@
       </div>
     {/if}
 
-    <footer class="status-bar">
-      <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{statusText}</span>
+    <footer class="status-bar" aria-label="Application status">
+      <span aria-live="polite" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{statusText}</span>
       <div class="row" style="gap: 10px;">
         {#if dcStatus?.running}
           <button
@@ -1230,7 +1251,7 @@
             <div style="font-weight: 600; font-size: 12.5px;">{t.title}</div>
             {#if t.body}<div class="muted" style="font-size: 11.5px; margin-top: 2px;">{t.body}</div>{/if}
           </div>
-          <button class="btn btn-ghost btn-sm" style="padding: 2px 4px;" onclick={() => (toasts = toasts.filter((x) => x.id !== t.id))}>
+          <button type="button" class="btn btn-ghost btn-sm" style="padding: 2px 4px;" aria-label="Dismiss notification" onclick={() => (toasts = toasts.filter((x) => x.id !== t.id))}>
             <Icon name="x" size={12} />
           </button>
         </div>

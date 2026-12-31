@@ -8,7 +8,8 @@ Automated releases are built and published from `.github/workflows/release.yml` 
 - `Intense-Media-Downloader-<version>-Windows-x64-setup.exe` (and stable alias `Intense-Media-Downloader-Windows-x64-setup.exe`)
 - `Intense-Media-Downloader-<version>-Windows-x64-setup.exe.sig`
 - `Intense-Media-Downloader-<version>-Windows-x64-Portable.zip` (and stable alias `Intense-Media-Downloader-Windows-x64-Portable.zip`)
-- `latest.json` (Ed25519-signed Tauri updater manifest)
+- `Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi` *(or signed without `-UNSIGNED` when Authenticode signing secrets are configured)* — offline-WebView2 MSI for manual Microsoft Partner Center submission (not the recommended normal GitHub download)
+- `latest.json` (Ed25519-signed Tauri updater manifest for the NSIS installer only)
 - `SHA256SUMS.txt`
 
 ### Android Uncensored (`Intense Media Downloader +`)

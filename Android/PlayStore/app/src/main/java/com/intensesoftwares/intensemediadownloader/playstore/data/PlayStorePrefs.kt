@@ -93,6 +93,37 @@ class PlayStorePrefs(context: Context) {
         get() = prefs.getInt("notif_channel_epoch", 1)
         set(value) = prefs.edit().putInt("notif_channel_epoch", value).apply()
 
+    // Occasional Play Store In-App Review milestones
+    var completedDownloadsCount: Int
+        get() = prefs.getInt("review_completed_downloads", 0)
+        set(value) = prefs.edit().putInt("review_completed_downloads", value.coerceAtLeast(0)).apply()
+
+    var lastReviewPromptAtMs: Long
+        get() = prefs.getLong("review_last_prompt_at_ms", 0L)
+        private set(value) = prefs.edit().putLong("review_last_prompt_at_ms", value).apply()
+
+    var lastReviewPromptDownloadCount: Int
+        get() = prefs.getInt("review_last_prompt_dl_count", 0)
+        private set(value) = prefs.edit().putInt("review_last_prompt_dl_count", value).apply()
+
+    var reviewPromptCount: Int
+        get() = prefs.getInt("review_prompt_count", 0)
+        private set(value) = prefs.edit().putInt("review_prompt_count", value).apply()
+
+    fun incrementCompletedDownloads(): Int {
+        val next = completedDownloadsCount + 1
+        completedDownloadsCount = next
+        return next
+    }
+
+    fun recordReviewPrompt(nowMs: Long, completedCount: Int) {
+        prefs.edit()
+            .putLong("review_last_prompt_at_ms", nowMs)
+            .putInt("review_last_prompt_dl_count", completedCount)
+            .putInt("review_prompt_count", reviewPromptCount + 1)
+            .apply()
+    }
+
     fun getNotificationPrefs(): NotificationPreferences = NotificationPreferences(
         notifyIndividualComplete = prefs.getBoolean("n_complete", false),
         notifyIndividualFailed = prefs.getBoolean("n_failed", true),

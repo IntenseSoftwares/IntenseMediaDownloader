@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import { dialogFocusTrap } from '../lib/a11y';
   import type { DeviceConnectStatus, TransferQueueItem } from '../lib/types';
 
   interface Props {
@@ -46,7 +47,7 @@
 </script>
 
 {#if open}
-  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="send-dc-title">
+  <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="send-dc-title" use:dialogFocusTrap={{ onClose }}>
     <div class="modal" style="width: min(520px, 100%);">
       <div class="modal-header">
         <div>

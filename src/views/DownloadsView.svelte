@@ -389,7 +389,7 @@
   {#if feedback}
     <div class="notice notice-info" style="justify-content: space-between;">
       <span>{feedback}</span>
-      <button class="btn btn-ghost btn-sm" onclick={() => (feedback = '')}><Icon name="x" size={12} /></button>
+      <button type="button" class="btn btn-ghost btn-sm" aria-label="Dismiss message" onclick={() => (feedback = '')}><Icon name="x" size={12} /></button>
     </div>
   {/if}
 
@@ -553,7 +553,7 @@
   {:else}
     <!-- Filters -->
     <div class="row-wrap" data-tour="downloads-filters">
-      <input class="input" style="width: 210px;" bind:value={search} placeholder="Search title, URL, path…" />
+      <input class="input" style="width: 210px;" aria-label="Search downloads" bind:value={search} placeholder="Search title, URL, path…" />
       <select class="select" style="width: 138px;" bind:value={categoryFilter} aria-label="Filter by media category">
         <option value="all">All categories</option>
         <option value="music">Music</option>
@@ -815,7 +815,7 @@
     <div class="modal" style="width: min(640px, 100%);">
       <div class="modal-header">
         <h2>{selectedItem.title}</h2>
-        <button class="btn btn-ghost btn-sm" onclick={() => (selectedItem = null)}><Icon name="x" /></button>
+        <button type="button" class="btn btn-ghost btn-sm" aria-label="Close details" onclick={() => (selectedItem = null)}><Icon name="x" /></button>
       </div>
       <div class="modal-body">
         <div class="grid-2">

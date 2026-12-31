@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import { dialogFocusTrap } from '../lib/a11y';
 
   interface Props {
     onEnable: () => void;
@@ -10,7 +11,7 @@
   let { onEnable, onNotNow, onOpenSettings }: Props = $props();
 </script>
 
-<div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="clip-consent-title">
+<div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="clip-consent-title" use:dialogFocusTrap={{ onClose: onNotNow }}>
   <div class="modal" style="width: min(460px, 100%);">
     <div class="modal-header">
       <div class="row">

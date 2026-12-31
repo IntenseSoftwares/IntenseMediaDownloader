@@ -276,7 +276,7 @@
           {#if inspected.total_duration_seconds}<span class="badge">{formatDuration(inspected.total_duration_seconds)}</span>{/if}
           {#if inspected.is_live}<span class="badge badge-warn">LIVE</span>{/if}
         </div>
-        <button class="btn btn-ghost btn-sm" onclick={() => (inspected = null)}><Icon name="x" size={13} /></button>
+        <button type="button" class="btn btn-ghost btn-sm" aria-label="Close stream preview" onclick={() => (inspected = null)}><Icon name="x" size={13} /></button>
       </div>
 
       {#if inspected.error}
@@ -397,9 +397,9 @@
                 <div class="row" style="gap: 3px;">
                   {#if d.status === 'downloading'}
                     {#if d.kind === 'direct' && d.accepts_ranges}
-                      <button class="btn btn-ghost btn-sm" title="Pause" onclick={() => api.directPause(d.id)}><Icon name="pause" size={13} /></button>
+                      <button type="button" class="btn btn-ghost btn-sm" title="Pause" aria-label="Pause download" onclick={() => api.directPause(d.id)}><Icon name="pause" size={13} /></button>
                     {/if}
-                    <button class="btn btn-ghost btn-sm" title={d.is_live ? 'Stop & Save' : 'Cancel'} onclick={() => api.directCancel(d.id)}><Icon name="x" size={13} /></button>
+                    <button type="button" class="btn btn-ghost btn-sm" title={d.is_live ? 'Stop & Save' : 'Cancel'} aria-label={d.is_live ? 'Stop and save stream' : 'Cancel download'} onclick={() => api.directCancel(d.id)}><Icon name="x" size={13} /></button>
                   {:else}
                     {#if ['failed', 'paused', 'cancelled'].includes(d.status)}
                       <button class="btn btn-sm" onclick={() => api.directRetry(d.id)}>
@@ -407,9 +407,9 @@
                       </button>
                     {/if}
                     {#if d.output_path}
-                      <button class="btn btn-ghost btn-sm" title="Open File Location" onclick={() => api.openFolder(d.output_path || d.destination_dir)}><Icon name="folder" size={13} /></button>
+                      <button type="button" class="btn btn-ghost btn-sm" title="Open File Location" aria-label="Open file location" onclick={() => api.openFolder(d.output_path || d.destination_dir)}><Icon name="folder" size={13} /></button>
                     {/if}
-                    <button class="btn btn-ghost btn-sm" title="Remove record" onclick={() => api.directRemoveBulk([d.id]).then(onRefresh)}><Icon name="trash" size={13} /></button>
+                    <button type="button" class="btn btn-ghost btn-sm" title="Remove record" aria-label="Remove download record" onclick={() => api.directRemoveBulk([d.id]).then(onRefresh)}><Icon name="trash" size={13} /></button>
                   {/if}
                 </div>
               </td>

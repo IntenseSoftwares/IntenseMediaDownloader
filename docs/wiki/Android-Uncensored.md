@@ -3,7 +3,7 @@
 **Display Name:** `Intense Media Downloader +`  
 **Package ID:** `com.intensesoftwares.intensemediadownloader.uncensored`  
 **Namespace:** `com.intensesoftwares.intensemediadownloader`  
-**Version:** `5.1.0` (`versionCode 50100`)  
+**Version:** `6.0.0` (`versionCode 60000`)  
 **Minimum Android:** Android 8.0 (API 26) · **Target SDK:** Android 15 (API 35)  
 **Source Directory:** `Android/Uncensored/`  
 **Distribution:** Automatically compiled by GitHub Actions and attached to GitHub Releases.
@@ -24,6 +24,7 @@
 - Foreground Service for ongoing downloads with persistent SQLite v2 queue recovery across app restarts.
 - Android 8+ Notification Channels, one-time startup `POST_NOTIFICATIONS` rationale & prompt (Android 13+), live Settings permission refresh, built-in chimes, custom SAF audio import, preview, and volume control.
 - **Device Connect (`IMD-DC-v1`)** for encrypted LAN pairing and queue transfers with Windows and Android devices (opt-in auto-accept controls, both default OFF).
+- **Other Editions** in Settings linking to the **Windows** desktop downloads and the **Google Play Store** edition (3-step testing access).
 
 ## Installing & Troubleshooting the APK
 

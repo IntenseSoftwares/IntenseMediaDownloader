@@ -4,13 +4,23 @@ pub const APP_NAME: &str = "Intense Media Downloader";
 pub const COMPANY_NAME: &str = "Intense Softwares";
 /// Private compatibility alias for one-time migration of legacy app data.
 pub const LEGACY_APP_NAME: &str = "SpotifYT";
-pub const APP_VERSION: &str = "5.1.0";
+pub const APP_VERSION: &str = "6.0.0";
+pub const DISTRIBUTION_CHANNEL: &str = if cfg!(feature = "microsoft-store") {
+    "microsoft_store"
+} else {
+    "github"
+};
 pub const REPO_URL: &str = "https://github.com/IntenseSoftwares/IntenseMediaDownloader";
 pub const WEBSITE_URL: &str = "https://intensesoftwares.github.io/IntenseSoftwares/";
+pub const PLAY_STORE_GROUP_URL: &str = "https://groups.google.com/g/intensemediadownloader";
+pub const PLAY_STORE_TESTING_URL: &str =
+    "https://play.google.com/apps/testing/com.intensesoftwares.intensemediadownloader";
+pub const PLAY_STORE_LISTING_URL: &str =
+    "https://play.google.com/store/apps/details?id=com.intensesoftwares.intensemediadownloader";
 pub const UPDATER_LATEST_JSON_URL: &str =
     "https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/latest.json";
 pub const USER_AGENT: &str =
-    "IntenseMediaDownloader/5.1.0 (https://intensesoftwares.github.io/IntenseSoftwares/; desktop-media-manager)";
+    "IntenseMediaDownloader/6.0.0 (https://intensesoftwares.github.io/IntenseSoftwares/; desktop-media-manager)";
 pub const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 pub const SUPPORTED_OUTPUT_FORMATS: &[&str] = &["mp3", "m4a", "aac", "opus", "flac", "wav"];

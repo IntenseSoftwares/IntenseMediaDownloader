@@ -1,6 +1,7 @@
 package com.intensesoftwares.intensemediadownloader.ui.screens
 
 import android.content.Intent
+import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +26,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val WINDOWS_RELEASES_URL =
+    "https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"
+private const val PLAY_STORE_GROUP_URL =
+    "https://groups.google.com/g/intensemediadownloader"
+private const val PLAY_STORE_TESTING_URL =
+    "https://play.google.com/apps/testing/com.intensesoftwares.intensemediadownloader"
+private const val PLAY_STORE_LISTING_URL =
+    "https://play.google.com/store/apps/details?id=com.intensesoftwares.intensemediadownloader"
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -46,6 +56,14 @@ fun SettingsScreen(
         np = next
         app.prefs.saveNotificationPrefs(next)
         if (recreateChannels) app.notifications.ensureChannels(recreateForNewSound = true)
+    }
+
+    fun openExternalUrl(url: String, label: String) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            statusMsg = "Could not open $label: no browser app found."
+        }
     }
 
     val soundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -213,6 +231,38 @@ fun SettingsScreen(
                             }
                         },
                     ) { Text(if (updatingEngine) "Updating yt-dlp…" else "Update yt-dlp") }
+                }
+            }
+        }
+
+        item {
+            ImdCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Other Editions", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "You can also download Intense Media Downloader for Windows (installer & portable ZIP from GitHub Releases), or try the Google Play Store edition on Android.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(onClick = { openExternalUrl(WINDOWS_RELEASES_URL, "Windows downloads") }) {
+                            Text("Download for Windows")
+                        }
+                        OutlinedButton(onClick = { openExternalUrl(PLAY_STORE_GROUP_URL, "Google Group") }) {
+                            Text("1. Join Group")
+                        }
+                        OutlinedButton(onClick = { openExternalUrl(PLAY_STORE_TESTING_URL, "Play Store opt-in") }) {
+                            Text("2. Opt In")
+                        }
+                        OutlinedButton(onClick = { openExternalUrl(PLAY_STORE_LISTING_URL, "Google Play Store") }) {
+                            Text("3. Play Store")
+                        }
+                    }
+                    Text(
+                        "For Play Store access: join the Google Group, opt in on the testing page, wait ~1 minute, then open the Play Store link.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

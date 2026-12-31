@@ -751,13 +751,13 @@
   {#if errorMsg}
     <div class="notice notice-err" style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
       <span>{errorMsg}</span>
-      <button class="btn btn-ghost btn-sm" onclick={() => (errorMsg = '')}><Icon name="x" size={12} /></button>
+      <button type="button" class="btn btn-ghost btn-sm" aria-label="Dismiss error" onclick={() => (errorMsg = '')}><Icon name="x" size={12} /></button>
     </div>
   {/if}
   {#if feedback}
     <div class="notice notice-ok" style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
       <span>{feedback}</span>
-      <button class="btn btn-ghost btn-sm" onclick={() => (feedback = '')}><Icon name="x" size={12} /></button>
+      <button type="button" class="btn btn-ghost btn-sm" aria-label="Dismiss message" onclick={() => (feedback = '')}><Icon name="x" size={12} /></button>
     </div>
   {/if}
 

@@ -114,8 +114,8 @@
   {/if}
 
   <div class="row" data-tour="lib-filters">
-    <input class="input" style="max-width: 300px;" bind:value={search} placeholder="Search title, artist, album…" />
-    <select class="select" style="max-width: 140px;" bind:value={formatFilter}>
+    <input class="input" style="max-width: 300px;" aria-label="Search music library" bind:value={search} placeholder="Search title, artist, album…" />
+    <select class="select" style="max-width: 140px;" aria-label="Filter by audio format" bind:value={formatFilter}>
       <option value="all">All formats</option>
       <option value="mp3">MP3</option>
       <option value="m4a">M4A</option>
@@ -187,10 +187,10 @@
               </td>
               <td>
                 <div class="row" style="gap: 4px;">
-                  <button class="btn btn-ghost btn-sm" title="Edit tags" onclick={() => (editing = entry)}><Icon name="edit" size={13} /></button>
+                  <button type="button" class="btn btn-ghost btn-sm" title="Edit tags" aria-label="Edit tags" onclick={() => (editing = entry)}><Icon name="edit" size={13} /></button>
                   <button class="btn btn-sm" onclick={() => repairEntry(entry)}>Repair</button>
                   <button class="btn btn-sm" onclick={() => renameEntry(entry)}>Rename</button>
-                  <button class="btn btn-ghost btn-sm" title="Open folder" onclick={() => api.openFolder(entry.file_path)}><Icon name="folder" size={13} /></button>
+                  <button type="button" class="btn btn-ghost btn-sm" title="Open folder" aria-label="Open folder" onclick={() => api.openFolder(entry.file_path)}><Icon name="folder" size={13} /></button>
                 </div>
               </td>
             </tr>

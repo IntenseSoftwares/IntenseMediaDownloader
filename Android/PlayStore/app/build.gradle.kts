@@ -42,8 +42,8 @@ android {
         applicationId = "com.intensesoftwares.intensemediadownloader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 50100
-        versionName = "5.1.0"
+        versionCode = 60000
+        versionName = "6.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -140,6 +140,9 @@ dependencies {
 
     // Pure-Java local archive support (ZIP / TAR.GZ / TGZ)
     implementation("org.apache.commons:commons-compress:1.27.1")
+
+    // Google Play In-App Review API for occasional Play Store rating prompts
+    implementation("com.google.android.play:review-ktx:2.0.2")
 
     testImplementation("junit:junit:4.13.2")
 }

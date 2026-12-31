@@ -371,7 +371,7 @@
           {:else}
             <input class="input" value={settings.output_dir} readonly aria-label="Output directory" />
           {/if}
-          <button class="btn" title="Open output folder" onclick={() => api.openFolder(settings.output_dir)}>
+          <button type="button" class="btn" title="Open output folder" aria-label="Open output folder" onclick={() => api.openFolder(settings.output_dir)}>
             <Icon name="external" size={14} />
           </button>
           <button class="btn" onclick={browseOutputDir}><Icon name="folder" size={14} /> Browse</button>
@@ -379,9 +379,9 @@
       </div>
 
       {#if mode === 'audio'}
-        <div class="field">
+        <label class="field">
           <span class="field-label">Format</span>
-          <select class="select" value={settings.audio_format} onchange={(e) => updateAudioFormat((e.currentTarget as HTMLSelectElement).value)}>
+          <select class="select" aria-label="Audio output format" value={settings.audio_format} onchange={(e) => updateAudioFormat((e.currentTarget as HTMLSelectElement).value)}>
             <option value="mp3">MP3</option>
             <option value="m4a">M4A</option>
             <option value="aac">AAC</option>
@@ -389,11 +389,12 @@
             <option value="flac">FLAC</option>
             <option value="wav">WAV</option>
           </select>
-        </div>
-        <div class="field">
+        </label>
+        <label class="field">
           <span class="field-label">Bitrate</span>
           <select
             class="select"
+            aria-label="Audio bitrate"
             value={String(settings.bitrate_kbps)}
             disabled={['flac', 'wav'].includes(settings.audio_format)}
             onchange={(e) => updateBitrate((e.currentTarget as HTMLSelectElement).value)}
@@ -405,11 +406,11 @@
             <option value="96">96 kbps</option>
             <option value="64">64 kbps</option>
           </select>
-        </div>
+        </label>
       {:else}
-        <div class="field">
+        <label class="field">
           <span class="field-label">Max Resolution</span>
-          <select class="select" value={settings.video_resolution} onchange={(e) => updateVideoRes((e.currentTarget as HTMLSelectElement).value)}>
+          <select class="select" aria-label="Maximum video resolution" value={settings.video_resolution} onchange={(e) => updateVideoRes((e.currentTarget as HTMLSelectElement).value)}>
             <option value="best">Best Available</option>
             <option value="2160">2160p (4K)</option>
             <option value="1440">1440p (2K)</option>
@@ -418,15 +419,15 @@
             <option value="480">480p</option>
             <option value="360">360p</option>
           </select>
-        </div>
-        <div class="field">
+        </label>
+        <label class="field">
           <span class="field-label">Container</span>
-          <select class="select" value={settings.video_container} onchange={(e) => updateVideoContainer((e.currentTarget as HTMLSelectElement).value)}>
+          <select class="select" aria-label="Video container format" value={settings.video_container} onchange={(e) => updateVideoContainer((e.currentTarget as HTMLSelectElement).value)}>
             <option value="mp4">MP4 (recommended)</option>
             <option value="mkv">MKV</option>
             <option value="webm">WebM</option>
           </select>
-        </div>
+        </label>
       {/if}
     </div>
 
@@ -589,8 +590,8 @@
             </thead>
             <tbody>
               {#each preview.collection.sub_playlists as pl}
-                <tr onclick={() => togglePlaylist(pl.playlist_id)} style="cursor: pointer;">
-                  <td><input type="checkbox" checked={selectedPlaylistIds.has(pl.playlist_id)} onchange={() => togglePlaylist(pl.playlist_id)} /></td>
+                <tr onclick={() => togglePlaylist(pl.playlist_id)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); togglePlaylist(pl.playlist_id); } }} style="cursor: pointer;">
+                  <td><input type="checkbox" aria-label="Select playlist {pl.title}" checked={selectedPlaylistIds.has(pl.playlist_id)} onchange={() => togglePlaylist(pl.playlist_id)} /></td>
                   <td>
                     <div class="row" style="gap: 8px; align-items: center;">
                       {#if pl.artwork_url}
@@ -625,8 +626,8 @@
             </thead>
             <tbody>
               {#each preview.collection.tracks as t, idx}
-                <tr onclick={() => toggleTrack(idx)} style="cursor: pointer;">
-                  <td><input type="checkbox" checked={selectedTrackIdxs.has(idx)} onchange={() => toggleTrack(idx)} /></td>
+                <tr onclick={() => toggleTrack(idx)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleTrack(idx); } }} style="cursor: pointer;">
+                  <td><input type="checkbox" aria-label="Select track {t.title}" checked={selectedTrackIdxs.has(idx)} onchange={() => toggleTrack(idx)} /></td>
                   <td class="muted">{t.collection_position ?? idx + 1}</td>
                   <td class="cell-truncate">{t.title}</td>
                   <td class="cell-truncate muted">{t.artists.join(', ') || t.primary_artist || t.channel_name || '—'}</td>

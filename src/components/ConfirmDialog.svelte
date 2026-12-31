@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import { dialogFocusTrap } from '../lib/a11y';
 
   interface Props {
     title: string;
@@ -22,7 +23,7 @@
   }: Props = $props();
 </script>
 
-<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label={title}>
+<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label={title} use:dialogFocusTrap={{ onClose: onCancel }}>
   <div class="modal" style="width: min(460px, 100%);">
     <div class="modal-header">
       <h2>{title}</h2>

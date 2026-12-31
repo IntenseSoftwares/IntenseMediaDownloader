@@ -596,6 +596,7 @@ export interface AppInfo {
   app_name: string;
   company_name: string;
   version: string;
+  distribution_channel?: 'github' | 'microsoft_store';
   repo_url: string;
   website_url: string;
   data_dir: string;

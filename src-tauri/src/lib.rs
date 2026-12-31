@@ -39,7 +39,7 @@ pub mod ytm_aeri_resolver;
 pub mod ytm_scraper;
 
 use crate::artwork::ArtworkManager;
-use crate::constants::{APP_NAME, APP_VERSION, COMPANY_NAME, REPO_URL, WEBSITE_URL};
+use crate::constants::{APP_NAME, APP_VERSION, COMPANY_NAME, DISTRIBUTION_CHANNEL, REPO_URL, WEBSITE_URL};
 use crate::cookies::CookieManager;
 use crate::db::Database;
 use crate::deps::DependencyManager;
@@ -103,6 +103,7 @@ pub struct AppInfo {
     pub app_name: &'static str,
     pub company_name: &'static str,
     pub version: &'static str,
+    pub distribution_channel: &'static str,
     pub repo_url: &'static str,
     pub website_url: &'static str,
     pub data_dir: String,
@@ -118,6 +119,7 @@ fn get_app_info(state: State<'_, AppState>) -> AppInfo {
         app_name: APP_NAME,
         company_name: COMPANY_NAME,
         version: APP_VERSION,
+        distribution_channel: DISTRIBUTION_CHANNEL,
         repo_url: REPO_URL,
         website_url: WEBSITE_URL,
         data_dir: get_app_data_dir().to_string_lossy().to_string(),
@@ -2615,6 +2617,22 @@ async fn check_app_update(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AppUpdateStatus, String> {
+    if cfg!(feature = "microsoft-store") {
+        let managed = state
+            .updater
+            .set_state(|u| {
+                u.state = AppUpdateState::NoUpdate;
+                u.updater_configured = false;
+                u.available_version = None;
+                u.release_notes = None;
+                u.release_date = None;
+                u.last_checked_at = Some(utc_now_iso());
+                u.error_message = None;
+            })
+            .await;
+        let _ = app.emit("updater-status", &managed);
+        return Ok(managed);
+    }
     if !state.updater.try_begin().await {
         return Ok(state.updater.get_status().await);
     }
@@ -2763,6 +2781,21 @@ async fn install_app_update(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AppUpdateStatus, String> {
+    if cfg!(feature = "microsoft-store") {
+        let managed = state
+            .updater
+            .set_state(|u| {
+                u.state = AppUpdateState::Failed;
+                u.updater_configured = false;
+                u.error_message = Some(
+                    "Updates for the Microsoft Store edition are managed automatically by the Microsoft Store."
+                        .to_string(),
+                );
+            })
+            .await;
+        let _ = app.emit("updater-status", &managed);
+        return Ok(managed);
+    }
     if !state.updater.try_begin().await {
         return Ok(state.updater.get_status().await);
     }
@@ -3072,14 +3105,15 @@ pub fn run() {
         .setup(move |app| {
             let handle: AppHandle = app.handle().clone();
             // Wire updater configured flag from actual tauri.conf.json pubkey
-            let pubkey_ok = app
-                .config()
-                .plugins
-                .0
-                .get("updater")
-                .and_then(|v| v.get("pubkey"))
-                .and_then(|v| v.as_str())
-                .is_some_and(is_pubkey_configured);
+            let pubkey_ok = !cfg!(feature = "microsoft-store")
+                && app
+                    .config()
+                    .plugins
+                    .0
+                    .get("updater")
+                    .and_then(|v| v.get("pubkey"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(is_pubkey_configured);
             let h_upd = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let st = h_upd.state::<AppState>();

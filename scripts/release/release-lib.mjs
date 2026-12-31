@@ -22,7 +22,9 @@ export const VERSION_FILES = [
   'src/components/UpdaterPanel.svelte',
   'src/views/SettingsView.svelte',
   'Android/Uncensored/app/build.gradle.kts',
+  'Android/Uncensored/app/src/main/java/com/intensesoftwares/intensemediadownloader/engine/SpotifyResolver.kt',
   'Android/PlayStore/app/build.gradle.kts',
+  'Android/PlayStore/app/src/main/java/com/intensesoftwares/intensemediadownloader/playstore/engine/SpotifyResolver.kt',
 ];
 
 const CORE_VERSION_FILES = [
@@ -34,6 +36,11 @@ const CORE_VERSION_FILES = [
 
 export const STABLE_INSTALLER_ALIAS = 'Intense-Media-Downloader-Windows-x64-setup.exe';
 export const STABLE_PORTABLE_ALIAS = 'Intense-Media-Downloader-Windows-x64-Portable.zip';
+export const MICROSOFT_STORE_MSI_MIN_VERSION = '6.0.0';
+export const MICROSOFT_STORE_PRODUCT_NAME = 'Intense Media Downloader';
+export const MICROSOFT_STORE_PUBLISHER = 'Intense Softwares';
+export const MICROSOFT_STORE_UPGRADE_CODE = '{B6A67BB2-93B8-5421-A3F4-99169FEDFBBA}';
+export const OLE_COMPOUND_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 
 export function assetNamesForVersion(version) {
   const clean = normalizeVersion(version);
@@ -43,15 +50,38 @@ export function assetNamesForVersion(version) {
     signature: `Intense-Media-Downloader-${clean}-Windows-x64-setup.exe.sig`,
     portableZip: `Intense-Media-Downloader-${clean}-Windows-x64-Portable.zip`,
     portableZipLatest: STABLE_PORTABLE_ALIAS,
+    storeMsi: `Intense-Media-Downloader-${clean}-Windows-x64-Microsoft-Store.msi`,
+    storeMsiUnsigned: `Intense-Media-Downloader-${clean}-Windows-x64-Microsoft-Store-UNSIGNED.msi`,
     updaterManifest: 'latest.json',
     releaseNotes: `Intense-Media-Downloader-${clean}-Release-Notes.md`,
     checksums: 'SHA256SUMS.txt',
   };
 }
 
-export function requiredAssetNames(version) {
+export function shouldRequireStoreMsi(version, includeStoreMsi) {
+  if (typeof includeStoreMsi === 'boolean') return includeStoreMsi;
+  return compareSemver(normalizeVersion(version), MICROSOFT_STORE_MSI_MIN_VERSION) >= 0;
+}
+
+export function storeMsiAssetName(version, { signed = false } = {}) {
   const names = assetNamesForVersion(version);
-  return [
+  return signed ? names.storeMsi : names.storeMsiUnsigned;
+}
+
+export function findStoreMsiAsset(assets, version) {
+  const names = assetNamesForVersion(version);
+  const list = Array.isArray(assets) ? assets : [];
+  const signed = list.find((a) => a && a.name === names.storeMsi);
+  const unsigned = list.find((a) => a && a.name === names.storeMsiUnsigned);
+  if (signed && unsigned) return { asset: signed, signed: true, duplicate: true };
+  if (signed) return { asset: signed, signed: true, duplicate: false };
+  if (unsigned) return { asset: unsigned, signed: false, duplicate: false };
+  return null;
+}
+
+export function requiredAssetNames(version, { includeStoreMsi, storeMsiSigned } = {}) {
+  const names = assetNamesForVersion(version);
+  const list = [
     names.installer,
     names.signature,
     names.portableZip,
@@ -59,6 +89,61 @@ export function requiredAssetNames(version) {
     names.releaseNotes,
     names.checksums,
   ];
+  if (shouldRequireStoreMsi(version, includeStoreMsi)) {
+    list.push(storeMsiAssetName(version, { signed: Boolean(storeMsiSigned) }));
+  }
+  return list;
+}
+
+export function isValidMsiFile(filePath) {
+  if (!fs.existsSync(filePath)) {
+    return { ok: false, reason: `MSI file does not exist: ${filePath}` };
+  }
+  const stat = fs.statSync(filePath);
+  if (!stat.isFile() || stat.size < OLE_COMPOUND_MAGIC.length) {
+    return { ok: false, reason: `MSI file is empty or too small: ${filePath} (${stat.size} bytes)` };
+  }
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const header = Buffer.alloc(OLE_COMPOUND_MAGIC.length);
+    const bytesRead = fs.readSync(fd, header, 0, header.length, 0);
+    if (bytesRead < OLE_COMPOUND_MAGIC.length || !header.equals(OLE_COMPOUND_MAGIC)) {
+      return { ok: false, reason: `File is not a valid Windows Installer (OLE/MSI) package: ${filePath}` };
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return { ok: true, size: stat.size };
+}
+
+export function validateMsiMetadata(metadata, {
+  expectedVersion,
+  expectedProductName = MICROSOFT_STORE_PRODUCT_NAME,
+  expectedPublisher = MICROSOFT_STORE_PUBLISHER,
+  expectedUpgradeCode = MICROSOFT_STORE_UPGRADE_CODE,
+}) {
+  const errors = [];
+  const clean = normalizeVersion(expectedVersion);
+  const actualVer = String(metadata?.ProductVersion ?? '').trim();
+  const normActualVer = actualVer.replace(/\.0$/, '') === clean && /^\d+\.\d+\.\d+\.0$/.test(actualVer)
+    ? clean
+    : actualVer;
+  if (normActualVer !== clean) {
+    errors.push(`MSI ProductVersion mismatch: expected "${clean}", got "${actualVer || '<missing>'}".`);
+  }
+  const actualName = String(metadata?.ProductName ?? '').trim();
+  if (actualName !== expectedProductName) {
+    errors.push(`MSI ProductName mismatch: expected "${expectedProductName}", got "${actualName || '<missing>'}".`);
+  }
+  const actualPublisher = String(metadata?.Manufacturer ?? '').trim();
+  if (actualPublisher !== expectedPublisher) {
+    errors.push(`MSI Manufacturer mismatch: expected "${expectedPublisher}", got "${actualPublisher || '<missing>'}".`);
+  }
+  const actualUpgrade = String(metadata?.UpgradeCode ?? '').trim().toUpperCase();
+  if (actualUpgrade !== expectedUpgradeCode.toUpperCase()) {
+    errors.push(`MSI UpgradeCode mismatch: expected "${expectedUpgradeCode}", got "${actualUpgrade || '<missing>'}".`);
+  }
+  return { ok: errors.length === 0, errors };
 }
 
 export function parseSemver(raw) {
@@ -260,6 +345,16 @@ export function readRepoVersions(rootDir) {
       return m ? parseSemver(m[1])?.raw ?? null : null;
     });
   }
+  for (const ktRel of [
+    'Android/Uncensored/app/src/main/java/com/intensesoftwares/intensemediadownloader/engine/SpotifyResolver.kt',
+    'Android/PlayStore/app/src/main/java/com/intensesoftwares/intensemediadownloader/playstore/engine/SpotifyResolver.kt',
+  ]) {
+    const val = tryRead(ktRel, (t) => {
+      const m = /IntenseMediaDownloader\/(\d+\.\d+\.\d+)\s+\(Android\)/.exec(t);
+      return m ? parseSemver(m[1])?.raw ?? null : null;
+    });
+    if (val !== null) versions[ktRel] = val;
+  }
 
   const coreParsed = CORE_VERSION_FILES
     .map((k) => versions[k])
@@ -393,9 +488,13 @@ export function syncVersionInRepo(rootDir, version) {
     return next;
   });
 
-  updateFile('src/App.svelte', (text, rel) =>
-    replaceOrThrow(text, /(appInfo\?\.version \|\| ')([^']+)(')/g, keepWrap, rel),
-  );
+  updateFile('src/App.svelte', (text, rel) => {
+    let next = replaceOrThrow(text, /(appInfo\?\.version \|\| ')([^']+)(')/g, keepWrap, rel);
+    if (/appInfo\?\.version \?\? '[^']+'/.test(next)) {
+      next = next.replace(/(appInfo\?\.version \?\? ')([^']+)(')/g, keepWrap);
+    }
+    return next;
+  });
 
   updateFile('src/components/UpdaterPanel.svelte', (text, rel) =>
     replaceOrThrow(text, /(status\?\.current_version \|\| ')([^']+)(')/g, keepWrap, rel),
@@ -427,6 +526,19 @@ export function syncVersionInRepo(rootDir, version) {
       return next;
     });
   }
+  for (const ktRel of [
+    'Android/Uncensored/app/src/main/java/com/intensesoftwares/intensemediadownloader/engine/SpotifyResolver.kt',
+    'Android/PlayStore/app/src/main/java/com/intensesoftwares/intensemediadownloader/playstore/engine/SpotifyResolver.kt',
+  ]) {
+    updateFile(ktRel, (text, rel) =>
+      replaceOrThrow(
+        text,
+        /(IntenseMediaDownloader\/)(\d+\.\d+\.\d+)(\s+\(Android\))/,
+        keepWrap,
+        `${rel} (User-Agent)`,
+      ),
+    );
+  }
 
   const verification = verifyVersionInRepo(rootDir, clean);
   if (!verification.ok) {
@@ -452,18 +564,39 @@ export function verifyVersionInRepo(rootDir, expectedVersion) {
   return { ok: mismatches.length === 0, mismatches, versions };
 }
 
-export function hasCompleteReleaseAssets(release, version) {
-  const required = requiredAssetNames(version);
+export function hasCompleteReleaseAssets(release, version, { includeStoreMsi, storeMsiSigned } = {}) {
+  const requireMsi = shouldRequireStoreMsi(version, includeStoreMsi);
+  const baseRequired = requiredAssetNames(version, { includeStoreMsi: false });
   const assets = Array.isArray(release?.assets) ? release.assets : [];
   const missing = [];
   const empty = [];
 
-  for (const name of required) {
+  for (const name of baseRequired) {
     const found = assets.find((a) => a.name === name);
     if (!found) {
       missing.push(name);
     } else if (!Number.isFinite(found.size) || found.size <= 0) {
       empty.push(name);
+    }
+  }
+
+  if (requireMsi) {
+    const names = assetNamesForVersion(version);
+    if (typeof storeMsiSigned === 'boolean') {
+      const expectedMsi = storeMsiAssetName(version, { signed: storeMsiSigned });
+      const found = assets.find((a) => a.name === expectedMsi);
+      if (!found) {
+        missing.push(expectedMsi);
+      } else if (!Number.isFinite(found.size) || found.size <= 0) {
+        empty.push(expectedMsi);
+      }
+    } else {
+      const msiMatch = findStoreMsiAsset(assets, version);
+      if (!msiMatch) {
+        missing.push(`${names.storeMsi} (or ${names.storeMsiUnsigned})`);
+      } else if (!Number.isFinite(msiMatch.asset.size) || msiMatch.asset.size <= 0) {
+        empty.push(msiMatch.asset.name);
+      }
     }
   }
 
@@ -793,6 +926,8 @@ export function buildReleaseNotes({
   previousTag = null,
   commits = [],
   githubGeneratedBody = '',
+  includeStoreMsi,
+  storeMsiSigned = false,
   owner = DEFAULT_OWNER,
   repo = DEFAULT_REPO,
 }) {
@@ -846,23 +981,46 @@ export function buildReleaseNotes({
     );
   }
 
-  sections.push(
-    [
-      '## Downloads (Windows 10 / 11 x64)',
+  const showStoreMsi = shouldRequireStoreMsi(clean, includeStoreMsi);
+  const msiName = storeMsiAssetName(clean, { signed: storeMsiSigned });
+  const msiStatusLine = storeMsiSigned
+    ? `**Authenticode signed** and ready for the next manual Microsoft Partner Center submission step. (Not yet published on Microsoft Store.)`
+    : `**Unsigned (` + '`UNSIGNED`' + `)** — requires local Authenticode code signing with a trusted certificate before Microsoft Partner Center submission. (Not yet published on Microsoft Store.)`;
+
+  const downloadLines = [
+    '## Downloads (Windows 10 / 11 x64)',
+    '',
+    `- **Installer (Recommended):** \`${names.installer}\` — per-user NSIS installer with automatic signed updates enabled.`,
+    `- **Portable ZIP:** \`${names.portableZip}\` — extract to any writable folder and run \`intense-media-downloader.exe\`.`,
+    `- **Updater Manifest & Signature:** \`${names.updaterManifest}\` and \`${names.signature}\` — used automatically by installed NSIS copies of ${APP_NAME}.`,
+    `- **Release Notes & Checksums:** \`${names.releaseNotes}\` and \`${names.checksums}\`.`,
+  ];
+
+  if (showStoreMsi) {
+    downloadLines.push(
       '',
-      `- **Installer (Recommended):** \`${names.installer}\` — per-user NSIS installer with automatic signed updates enabled.`,
-      `- **Portable ZIP:** \`${names.portableZip}\` — extract to any writable folder and run \`intense-media-downloader.exe\`.`,
-      `- **Updater Manifest & Signature:** \`${names.updaterManifest}\` and \`${names.signature}\` — used automatically by installed copies of ${APP_NAME}.`,
-      `- **Release Notes & Checksums:** \`${names.releaseNotes}\` and \`${names.checksums}\`.`,
+      '### Microsoft Store submission MSI',
       '',
-      '## Downloads (Android Uncensored +)',
-      '',
-      `- **Universal APK (\`Intense Media Downloader +\`):** \`Intense-Media-Downloader-Plus-Android-Uncensored.apk\` (or versioned \`Intense-Media-Downloader-Plus-${clean}-Android-Uncensored*.apk\`) — attached automatically by GitHub Actions after the Windows release publishes.`,
-      '- **Play Store Edition (`Intense Media Downloader`):** Maintained as a separate source-only Android Studio project under `Android/PlayStore/` (not compiled by CI).',
-      '',
-      'Verify downloaded files against `SHA256SUMS.txt` / `SHA256SUMS-Android-Uncensored-Plus.txt` if desired. Application updates are completely separate from `yt-dlp`, `FFmpeg`, and `Deno` dependency updates inside Settings.',
-    ].join('\n'),
+      `- **Asset:** \`${msiName}\` (publicly downloadable from this public repository release; **not** the recommended normal GitHub download — normal Windows users should use the NSIS installer or Portable ZIP above).`,
+      `- **Status:** ${msiStatusLine}`,
+      '- **WebView2 & updates:** Bundles the offline WebView2 installer as required by Tauri\'s Microsoft Store EXE/MSI guidance. In-app GitHub self-updates are disabled in this build because Microsoft Store manages updates for Store-distributed copies.',
+    );
+  }
+
+  downloadLines.push(
+    '',
+    '## Downloads (Android)',
+    '',
+    `- **Android Uncensored + (\`Intense Media Downloader +\`):** \`Intense-Media-Downloader-Plus-Android-Uncensored.apk\` (or versioned \`Intense-Media-Downloader-Plus-${clean}-Android-Uncensored*.apk\`) — attached automatically by GitHub Actions after the Windows release publishes.`,
+    '- **Android Play Store (\`Intense Media Downloader\`):** Published as a separate Google Play edition (never compiled by CI). To access it right now:',
+    '  1. Join the Google Group: https://groups.google.com/g/intensemediadownloader',
+    '  2. Opt in as a tester: https://play.google.com/apps/testing/com.intensesoftwares.intensemediadownloader',
+    '  3. Wait about a minute, then open Google Play: https://play.google.com/store/apps/details?id=com.intensesoftwares.intensemediadownloader',
+    '',
+    'Verify downloaded files against `SHA256SUMS.txt` / `SHA256SUMS-Android-Uncensored-Plus.txt` if desired. Application updates are completely separate from `yt-dlp`, `FFmpeg`, and `Deno` dependency updates inside Settings.',
   );
+
+  sections.push(downloadLines.join('\n'));
 
   sections.push(sourceCommitMarker(sourceSha));
   return `${sections.join('\n\n')}\n`;

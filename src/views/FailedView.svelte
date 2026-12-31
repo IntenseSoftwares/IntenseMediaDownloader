@@ -216,7 +216,7 @@
   {#if feedback}
     <div class="notice notice-info" style="justify-content: space-between;">
       <span>{feedback}</span>
-      <button class="btn btn-ghost btn-sm" onclick={() => (feedback = '')}><Icon name="x" size={12} /></button>
+      <button type="button" class="btn btn-ghost btn-sm" aria-label="Dismiss message" onclick={() => (feedback = '')}><Icon name="x" size={12} /></button>
     </div>
   {/if}
 
@@ -232,7 +232,7 @@
         Needs Review / Auth ({reviewCount})
       </button>
     </div>
-    <input class="input" style="width: 220px;" bind:value={search} placeholder="Search errors or items…" />
+    <input class="input" style="width: 220px;" aria-label="Search failed items" bind:value={search} placeholder="Search errors or items…" />
     <select class="select" style="width: 150px;" bind:value={providerFilter} aria-label="Filter by provider">
       <option value="all">All providers</option>
       {#each availableProviders as [key, label]}

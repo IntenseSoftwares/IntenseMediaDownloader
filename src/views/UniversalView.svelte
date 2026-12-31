@@ -529,7 +529,7 @@
             {#if inspected.accepts_ranges}<span class="badge badge-ok">Resumable</span>{/if}
             {#if inspected.is_live}<span class="badge badge-warn">LIVE</span>{/if}
           </div>
-          <button class="btn btn-ghost btn-sm" onclick={() => (inspected = null)}><Icon name="x" size={13} /></button>
+          <button type="button" class="btn btn-ghost btn-sm" aria-label="Close URL inspection" onclick={() => (inspected = null)}><Icon name="x" size={13} /></button>
         </div>
 
         {#if inspected.kind === 'specialized'}
@@ -758,9 +758,9 @@
                 <div class="row" style="gap: 3px;">
                   {#if isActive(j.status)}
                     {#if j.status === 'downloading' && j.kind === 'direct_url' && j.accepts_ranges}
-                      <button class="btn btn-ghost btn-sm" title="Pause" onclick={() => api.universalPause(j.id)}><Icon name="pause" size={13} /></button>
+                      <button type="button" class="btn btn-ghost btn-sm" title="Pause" aria-label="Pause download" onclick={() => api.universalPause(j.id)}><Icon name="pause" size={13} /></button>
                     {/if}
-                    <button class="btn btn-ghost btn-sm" title="Cancel" onclick={() => api.universalCancel(j.id)}><Icon name="x" size={13} /></button>
+                    <button type="button" class="btn btn-ghost btn-sm" title="Cancel" aria-label="Cancel download" onclick={() => api.universalCancel(j.id)}><Icon name="x" size={13} /></button>
                   {:else}
                     {#if ['failed', 'paused', 'cancelled'].includes(j.status)}
                       <button class="btn btn-sm" onclick={() => api.universalRetry(j.id)}>
@@ -768,12 +768,12 @@
                       </button>
                     {/if}
                     {#if j.output_path}
-                      <button class="btn btn-ghost btn-sm" title="Open File Location" onclick={() => api.openFolder(j.output_path || j.destination_dir)}><Icon name="folder" size={13} /></button>
+                      <button type="button" class="btn btn-ghost btn-sm" title="Open File Location" aria-label="Open file location" onclick={() => api.openFolder(j.output_path || j.destination_dir)}><Icon name="folder" size={13} /></button>
                     {/if}
                     {#if j.error_message || j.warnings.length > 0}
-                      <button class="btn btn-ghost btn-sm" title="Details" onclick={() => (expandedJobId = expandedJobId === j.id ? null : j.id)}><Icon name="info" size={13} /></button>
+                      <button type="button" class="btn btn-ghost btn-sm" title="Details" aria-label="Toggle download details" onclick={() => (expandedJobId = expandedJobId === j.id ? null : j.id)}><Icon name="info" size={13} /></button>
                     {/if}
-                    <button class="btn btn-ghost btn-sm" title="Remove record" onclick={() => api.universalRemoveBulk([j.id]).then(onRefresh)}><Icon name="trash" size={13} /></button>
+                    <button type="button" class="btn btn-ghost btn-sm" title="Remove record" aria-label="Remove download record" onclick={() => api.universalRemoveBulk([j.id]).then(onRefresh)}><Icon name="trash" size={13} /></button>
                   {/if}
                 </div>
               </td>

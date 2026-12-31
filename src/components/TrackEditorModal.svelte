@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import { dialogFocusTrap } from '../lib/a11y';
   import type { LibraryEntry, TrackMetadata } from '../lib/types';
 
   interface Props {
@@ -92,7 +93,7 @@
   }
 </script>
 
-<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Edit Track Metadata">
+<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Edit Track Metadata" use:dialogFocusTrap={{ onClose }}>
   <div class="modal" style="width: min(680px, 100%);">
     <div class="modal-header">
       <h2>Edit Metadata — {entry.file_name}</h2>

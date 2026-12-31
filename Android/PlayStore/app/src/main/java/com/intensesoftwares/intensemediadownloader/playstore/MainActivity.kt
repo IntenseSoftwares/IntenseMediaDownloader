@@ -79,6 +79,9 @@ class MainActivity : ComponentActivity() {
                         },
                         incomingUrl = sharedUrl.value,
                         onConsumed = { sharedUrl.value = null },
+                        onCheckInAppReview = {
+                            PlayStoreReviewHelper.maybeRequestInAppReview(this@MainActivity, app.prefs)
+                        },
                         onOpenAppSettings = {
                             runCatching {
                                 startActivity(
@@ -129,6 +132,7 @@ private fun PlayStoreShell(
     onThemeChanged: (String) -> Unit,
     incomingUrl: String?,
     onConsumed: () -> Unit,
+    onCheckInAppReview: () -> Unit,
     onOpenAppSettings: () -> Unit,
     isPermDeniedForever: () -> Boolean,
 ) {
@@ -174,6 +178,13 @@ private fun PlayStoreShell(
 
     LaunchedEffect(incomingUrl) {
         if (!incomingUrl.isNullOrBlank()) tab = 0
+    }
+
+    val completedJobsCount = remember(jobs) { jobs.count { it.status == com.intensesoftwares.intensemediadownloader.playstore.model.JobStatus.COMPLETED } }
+    LaunchedEffect(completedJobsCount, showStartupRationale, dcSnap.pendingPairings.size) {
+        if (completedJobsCount > 0 && !showStartupRationale && dcSnap.pendingPairings.isEmpty()) {
+            onCheckInAppReview()
+        }
     }
 
     Scaffold(

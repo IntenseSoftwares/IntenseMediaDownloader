@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
+  import { dialogFocusTrap } from '../lib/a11y';
   import { api } from '../lib/api';
   import { CHROME_ABE_BLOG_URL } from '../lib/cookieProfile';
   import type {
@@ -184,7 +185,7 @@
   }
 </script>
 
-<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Import from Browser">
+<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Import from Browser" use:dialogFocusTrap={{ onClose }}>
   <div class="modal" style="width: min(640px, 100%); max-height: 90vh; display: flex; flex-direction: column;">
     <div class="modal-header">
       <h2 style="display: flex; align-items: center; gap: 8px;">
