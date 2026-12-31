@@ -6,5 +6,5 @@ One job: provide an independent, Google Play compliant Android Studio project (`
 - Strictly separated from `Android/Uncensored/` (own Gradle root, package ID, signing, icons, and storage).
 - **Never** compiled by GitHub Actions. Open `Android/PlayStore/` directly in Android Studio to build and sign manually for Play Store submission.
 - Includes System, Light, Dark, and **Liquid Glass** themes (seamless radial backdrop with translucent specular-bordered surfaces and higher-opacity fallback below Android 12).
-- Links in Settings to the public Privacy Policy (`https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy-policy/`) and Terms & Conditions (`https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms-and-conditions/`).
+- Links in Settings to the canonical unified Privacy Policy (`https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/`) and Terms of Use (`https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms/`).
 - Contains NO `yt-dlp`, NO `youtubedl-android`, NO YouTube/Spotify/Meta platform extraction logic, and NO DRM/anti-bot bypasses.

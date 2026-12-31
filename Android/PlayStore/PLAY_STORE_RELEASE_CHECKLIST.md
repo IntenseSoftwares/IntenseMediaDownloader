@@ -74,8 +74,8 @@ Review the Data safety form against the final release and actual implementation:
 - Do not select declarations until the Play Console form has been reviewed against all SDK behavior and the policy definition of collection and sharing.
 
 **Privacy policy & Terms URLs are configured and linked inside Settings:**
-- Privacy Policy: `https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy-policy/`
-- Terms and Conditions: `https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms-and-conditions/`
+- Privacy Policy: `https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/`
+- Terms of Use: `https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms/`
 
 Enter the exact Privacy Policy URL above in Play Console's App content → Privacy policy section. Both pages are publicly accessible over HTTPS without signing in. See [User Data](https://support.google.com/googleplay/android-developer/answer/10144311) and [Prepare your app for review](https://support.google.com/googleplay/android-developer/answer/9859455).
 

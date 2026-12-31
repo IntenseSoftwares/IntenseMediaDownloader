@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <sub><a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v5.1.0)</strong></a> &nbsp;·&nbsp; <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases">All Releases</a> &nbsp;·&nbsp; <a href="https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/">Product Website</a> &nbsp;·&nbsp; <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/wiki">Wiki Docs</a> &nbsp;·&nbsp; <a href="https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy-policy/">Play Store Privacy Policy</a></sub>
+  <sub><a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v5.1.0)</strong></a> &nbsp;·&nbsp; <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases">All Releases</a> &nbsp;·&nbsp; <a href="https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/">Product Website</a> &nbsp;·&nbsp; <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/wiki">Wiki Docs</a> &nbsp;·&nbsp; <a href="https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/">Privacy Policy</a></sub>
 </p>
 
 <p align="center">
@@ -73,9 +73,9 @@ Not yet published on Google Play. Developers can open `Android/PlayStore/` direc
   - Android Uncensored (`+`): `com.intensesoftwares.intensemediadownloader.uncensored` (`5.1.0` / `50100`)
   - Android Play Store: `com.intensesoftwares.intensemediadownloader` (`5.1.0` / `50100`)
 - **Upgraded Play Store App (`Intense Media Downloader`):** Polished 4-tab layout (**Link**, **Downloads**, **Connect**, **Settings**), completed-file list & details dialog with zero-permission `FileProvider` **Open / Share / Delete**, full notification/sound preferences, **Privacy Policy** & **Terms and Conditions** links in Settings, and finite non-DRM HLS downloading with unit tests.
-- **Public Play Store Legal Pages:**
-  - Privacy Policy: https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy-policy/
-  - Terms & Conditions: https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms-and-conditions/
+- **Unified Legal Pages (all 3 editions):**
+  - Privacy Policy: https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/
+  - Terms of Use: https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms/
 
 ---
 
@@ -93,9 +93,9 @@ Not yet published on Google Play. Developers can open `Android/PlayStore/` direc
 ## Legal, Privacy & Documentation
 
 - **Product Website:** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/
-- **Play Store Privacy Policy:** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy-policy/
-- **Play Store Terms & Conditions:** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms-and-conditions/
-- **Windows Privacy & Terms:** [Privacy](https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/) · [Terms](https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms/)
+- **Privacy Policy (all editions):** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/
+- **Terms of Use (all editions):** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms/
+- **Support Hub:** https://intensesoftwares.github.io/IntenseSoftwares/support/#intense-media-downloader
 - **GitHub Wiki:** https://github.com/IntenseSoftwares/IntenseMediaDownloader/wiki ([source](docs/wiki/Home.md))
 - **Guides:** [Device Connect Protocol](docs/device-connect-protocol.md) · [User Guide](USER_GUIDE.md) · [Installation](INSTALLATION.md) · [Settings](SETTINGS.md) · [Architecture](ARCHITECTURE.md) · [Building](BUILDING.md) · [Releases](docs/RELEASING.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 

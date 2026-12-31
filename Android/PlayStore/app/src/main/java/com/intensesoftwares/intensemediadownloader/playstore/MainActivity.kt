@@ -60,9 +60,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val PRIVACY_POLICY_URL =
-    "https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy-policy/"
+    "https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/"
 private const val TERMS_CONDITIONS_URL =
-    "https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms-and-conditions/"
+    "https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms/"
 private const val SUPPORT_EMAIL = "contact.intensenetwork@gmail.com"
 
 class MainActivity : ComponentActivity() {

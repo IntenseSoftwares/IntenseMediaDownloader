@@ -5,8 +5,8 @@
 **Version:** `5.1.0` (`versionCode 50100`)  
 **Minimum Android:** Android 8.0 (API 26) · **Target SDK:** Android 16 (API 36)  
 **Source Directory:** `Android/PlayStore/`  
-**Privacy Policy:** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy-policy/  
-**Terms & Conditions:** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms-and-conditions/  
+**Privacy Policy (all editions):** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/  
+**Terms of Use (all editions):** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms/  
 **Distribution:** Source-only Android Studio project for manual builds and Google Play submission. **Not yet published on Google Play.**
 
 ## Design & Policy Compliance

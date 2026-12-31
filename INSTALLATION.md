@@ -38,7 +38,7 @@ Existing installations in custom folders, managed tools, `PATH`, or WinGet packa
 - Package ID: `com.intensesoftwares.intensemediadownloader`
 - Not yet published on Google Play. Maintained as a separate source-only Android Studio project under `Android/PlayStore/` (never compiled by GitHub Actions).
 - Installs side-by-side cleanly with **Intense Media Downloader +** because both editions use distinct package IDs.
-- Public [Privacy Policy](https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy-policy/) and [Terms & Conditions](https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms-and-conditions/).
+- Unified [Privacy Policy](https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/) and [Terms of Use](https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms/) covering all three editions.
 
 ## Migrating Previous Local Data
 

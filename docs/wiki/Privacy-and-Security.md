@@ -53,8 +53,8 @@ See also `README.md#privacy` and `SECURITY.md` in the repository root.
 
 - **Intense Media Downloader + (Android Uncensored):** Saves downloads into public `Internal Storage/Download/IMD/` via Scoped Storage (`MediaStore.Downloads` on Android 10+; `FileProvider` fallback on Android 8–9) without `MANAGE_EXTERNAL_STORAGE`. Requests only `READ_MEDIA_AUDIO` (Android 13+) or `READ_EXTERNAL_STORAGE` (Android 12 and below) on demand when tapping **Scan Device Music**.
 - **Intense Media Downloader (Android Play Store):** Uses only minimal permissions (`INTERNET`, `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC`, and optional `POST_NOTIFICATIONS`), HTTPS-only direct downloads with private-network guards, Android Keystore-backed encrypted pairing storage with cloud backups disabled (`allowBackup="false"`), and no ads, analytics, or developer servers.
-  - Privacy Policy: https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy-policy/
-  - Terms & Conditions: https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms-and-conditions/
+  - Privacy Policy (all editions): https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/
+  - Terms of Use (all editions): https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/terms/
 - **Device Connect (`IMD-DC-v1`):** Disabled by default on all platforms; see [Security and Privacy](Security-and-Privacy) for cryptographic, IP-boundary, and opt-in auto-accept details.
 
 ## Reporting Security Vulnerabilities

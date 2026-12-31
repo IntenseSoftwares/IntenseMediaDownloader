@@ -27,7 +27,7 @@ npm ci
 
 ```powershell
 # Frontend unit tests, release script tests, type-check, and build verification
-node --test src/lib/windowTitle.test.mjs
+node --test src/lib/windowTitle.test.mjs src/lib/format.test.mjs src/lib/cookieProfile.test.mjs
 node --test scripts/release/release.test.mjs
 npm run check
 npm run build
@@ -37,8 +37,7 @@ cd src-tauri
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --lib
-cargo test --test scheduler_lifecycle
-cargo test --test integration_media
+cargo test --tests
 ```
 
 If you only want to keep a clean source tree after validating, remove `dist/` and `src-tauri/target/`.
