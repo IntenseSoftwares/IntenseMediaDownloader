@@ -24,6 +24,14 @@ Step-by-step guide to pairing a Windows PC and an Android phone (or any two IMD 
 
 Once paired, future transfers connect automatically using the saved Ed25519 public key and encrypted shared pairing secret — no PIN entry is needed again unless you change the PIN or revoke trust.
 
+## Optional Auto-Accept Pairing (Default: OFF)
+
+In **Settings → Device Connect** (Windows) or the **Devices** tab (Android), you can optionally enable **Automatically accept incoming pairing requests**.
+
+- Shows a trust warning before enabling: devices with a valid Device Connect PIN can pair automatically without manual confirmation on this device.
+- Preserves PIN-based cryptographic proof, Ed25519 identity signature verification, replay protection, rate limiting, protocol version checks, and local-network restrictions.
+- Malformed requests and wrong PINs are always rejected.
+
 ## Managing Trust & Security
 
 - **Rate limiting:** After 5 incorrect PIN attempts from an IP, pairing locks out exponentially (30s to 900s).

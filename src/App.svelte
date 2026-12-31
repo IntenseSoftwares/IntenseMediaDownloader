@@ -818,7 +818,9 @@
       );
       unlisteners.push(
         await onDcIncomingTransfer((rec) => {
-          activeIncomingTransfer = rec;
+          if (rec.status === 'awaiting_approval') {
+            activeIncomingTransfer = rec;
+          }
         }),
       );
       unlisteners.push(
@@ -1031,7 +1033,7 @@
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '5.0.1'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '5.0.2'}</div>
     </div>
   </aside>
 

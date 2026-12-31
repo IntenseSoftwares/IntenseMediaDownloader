@@ -15,9 +15,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.intensesoftwares.intensemediadownloader.ImdApplication
+import com.intensesoftwares.intensemediadownloader.R
 import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferQueueItem
 import com.intensesoftwares.intensemediadownloader.engine.BulkImportParser
 import com.intensesoftwares.intensemediadownloader.engine.UrlClassifier
@@ -83,7 +85,7 @@ fun HomeScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("Intense Media Downloader", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         Text(
             "YouTube, YouTube Music, Spotify, Instagram, Threads, Facebook, M3U8/HLS, direct links, and Telegram exports.",
             style = MaterialTheme.typography.bodySmall,
@@ -208,7 +210,7 @@ fun HomeScreen(
                             clientCategoryHint = UrlClassifier.classify(u).wire,
                         )
                     }
-                    onSendToDevice(items, "Android Uncensored")
+                    onSendToDevice(items, context.getString(R.string.app_name))
                 },
             ) {
                 Icon(Icons.Outlined.Devices, null, Modifier.size(18.dp))

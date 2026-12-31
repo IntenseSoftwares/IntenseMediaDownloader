@@ -13,11 +13,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.intensesoftwares.intensemediadownloader.ImdApplication
+import com.intensesoftwares.intensemediadownloader.R
 import com.intensesoftwares.intensemediadownloader.deviceconnect.DeviceConnectSnapshot
 import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferStatus
 import kotlinx.coroutines.launch
@@ -39,6 +41,31 @@ fun DeviceConnectScreen(
     var pairPort by remember { mutableStateOf("47831") }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var showAutoPairWarning by remember { mutableStateOf(false) }
+
+    if (showAutoPairWarning) {
+        AlertDialog(
+            onDismissRequest = { showAutoPairWarning = false },
+            title = { Text("Enable automatic pairing?") },
+            text = {
+                Text(
+                    "Devices with a valid Device Connect PIN can pair automatically without manual confirmation on this device. Only enable this on networks and devices you trust.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showAutoPairWarning = false
+                        app.deviceConnect.setAutoAcceptPairing(true)
+                        statusMsg = "Automatic pairing acceptance enabled for valid PIN handshakes."
+                    },
+                ) { Text("Enable") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAutoPairWarning = false }) { Text("Cancel") }
+            },
+        )
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -50,7 +77,7 @@ fun DeviceConnectScreen(
                 AssistChip(onClick = {}, label = { Text(if (snapshot.running) "Active" else "Off") })
             }
             Text(
-                "Pair with Windows or Android IMD installations on the same local Wi-Fi network. Disabled by default. No cloud server required.",
+                stringResource(R.string.app_device_connect_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -93,15 +120,19 @@ fun DeviceConnectScreen(
                         Button(
                             enabled = !busy && (snapshot.pinConfigured || setupPin.length >= 6),
                             onClick = {
-                                val res = app.deviceConnect.enable(nameInput, setupPin.takeIf { it.isNotBlank() })
-                                setupPin = ""
-                                statusMsg = res.fold(
-                                    onSuccess = { "Device Connect enabled on port $it." },
-                                    onFailure = { it.message ?: "Failed to start Device Connect." },
-                                )
+                                scope.launch {
+                                    busy = true
+                                    val res = app.deviceConnect.enableAsync(nameInput, setupPin.takeIf { it.isNotBlank() })
+                                    setupPin = ""
+                                    statusMsg = res.fold(
+                                        onSuccess = { "Device Connect enabled on port $it." },
+                                        onFailure = { it.message ?: "Failed to start Device Connect." },
+                                    )
+                                    busy = false
+                                }
                             },
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Enable Device Connect") }
+                        ) { Text(if (busy) "Starting…" else "Enable Device Connect") }
                     } else {
                         Text("Key fingerprint: ${snapshot.fingerprint} · Port ${snapshot.port}", style = MaterialTheme.typography.labelSmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -117,13 +148,43 @@ fun DeviceConnectScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Button(
-                            enabled = newPin.length >= 6,
+                            enabled = !busy && newPin.length >= 6,
                             onClick = {
-                                val res = app.deviceConnect.setPin(newPin)
-                                newPin = ""
-                                statusMsg = res.fold({ "PIN rotated. Re-pair existing devices." }, { it.message ?: "Invalid PIN." })
+                                scope.launch {
+                                    busy = true
+                                    val res = app.deviceConnect.setPinAsync(newPin)
+                                    newPin = ""
+                                    statusMsg = res.fold({ "PIN rotated. Re-pair existing devices." }, { it.message ?: "Invalid PIN." })
+                                    busy = false
+                                }
                             },
-                        ) { Text("Update PIN") }
+                        ) { Text(if (busy) "Updating…" else "Update PIN") }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Automatically accept incoming pairing requests", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Default off. Valid PIN, signature, replay, rate-limit, and local-network checks still apply.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = snapshot.autoAcceptPairing,
+                            onCheckedChange = { want ->
+                                if (want) {
+                                    showAutoPairWarning = true
+                                } else {
+                                    app.deviceConnect.setAutoAcceptPairing(false)
+                                    statusMsg = "Manual 6-digit pairing confirmation restored."
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -146,7 +207,7 @@ fun DeviceConnectScreen(
                     Text("No nearby IMD devices found yet. Open IMD on the other device with Device Connect ON.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
-                items(snapshot.discoveredDevices, key = { it.deviceId }) { dev ->
+                items(snapshot.discoveredDevices.distinctBy { it.deviceId }, key = { "disc:${it.deviceId}" }) { dev ->
                     ElevatedCard(Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -210,7 +271,7 @@ fun DeviceConnectScreen(
         if (snapshot.pairedDevices.isEmpty()) {
             item { Text("No paired devices saved.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         } else {
-            items(snapshot.pairedDevices, key = { it.deviceId }) { dev ->
+            items(snapshot.pairedDevices.distinctBy { it.deviceId }, key = { "paired:${it.deviceId}" }) { dev ->
                 ElevatedCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -222,8 +283,33 @@ fun DeviceConnectScreen(
                             )
                         }
                         Text("${dev.deviceType} · ${dev.deviceId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (!dev.online) {
+                        if (!dev.online && !dev.requiresRepair) {
                             Text("The IMD app must be open with Device Connect ON to receive downloads.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (!dev.requiresRepair) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = dev.autoAcceptDownloads,
+                                    onCheckedChange = { checked ->
+                                        val res = app.deviceConnect.setDeviceAutoAcceptDownloads(dev.deviceId, checked)
+                                        statusMsg = res.fold(
+                                            {
+                                                if (checked) "Auto-accept download queues enabled for ${dev.deviceName}."
+                                                else "Auto-accept download queues disabled for ${dev.deviceName}."
+                                            },
+                                            { it.message ?: "Failed updating preference." },
+                                        )
+                                    },
+                                )
+                                Text(
+                                    "Automatically accept incoming download requests from this device",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                             if (snapshot.running && !dev.requiresRepair) {
@@ -244,7 +330,7 @@ fun DeviceConnectScreen(
                     TextButton(onClick = { app.deviceConnect.clearTransferHistory() }) { Text("Clear") }
                 }
             }
-            items(allTransfers.take(20), key = { it.transferId }) { tr ->
+            items(allTransfers.distinctBy { it.transferId }.take(20), key = { "tx:${it.transferId}" }) { tr ->
                 ElevatedCard(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {

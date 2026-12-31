@@ -1355,6 +1355,30 @@ fn dc_change_pin(
 }
 
 #[tauri::command]
+fn dc_set_auto_accept_pairing(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<crate::device_connect::protocol::DeviceConnectStatus, String> {
+    state.device_connect.set_auto_accept_pairing(enabled);
+    let mut cfg = state.settings.get();
+    cfg.device_connect_auto_accept_pairing = enabled;
+    state.settings.save(cfg)?;
+    Ok(state.device_connect.status())
+}
+
+#[tauri::command]
+fn dc_set_device_auto_accept_downloads(
+    state: State<'_, AppState>,
+    device_id: String,
+    enabled: bool,
+) -> Result<crate::device_connect::protocol::DeviceConnectStatus, String> {
+    state
+        .device_connect
+        .set_device_auto_accept_downloads(&device_id, enabled)?;
+    Ok(state.device_connect.status())
+}
+
+#[tauri::command]
 async fn dc_pair_device(
     state: State<'_, AppState>,
     device_id: String,
@@ -1400,234 +1424,257 @@ async fn dc_send_queue(
         .await
 }
 
-#[tauri::command]
-async fn dc_accept_incoming_transfer(
-    state: State<'_, AppState>,
-    transfer_id: String,
+async fn process_incoming_transfer_acceptance(
+    handle: &tauri::AppHandle,
+    transfer_id: &str,
 ) -> Result<crate::device_connect::protocol::TransferRecord, String> {
     use crate::device_connect::protocol::TransferStatus;
 
+    let state = handle.state::<AppState>();
     let transfer = state
         .device_connect
-        .get_incoming_transfer(&transfer_id)
+        .get_incoming_transfer(transfer_id)
         .ok_or_else(|| "Incoming transfer not found.".to_string())?;
-    if transfer.status != TransferStatus::AwaitingApproval {
+    if transfer.status != TransferStatus::AwaitingApproval
+        && transfer.status != TransferStatus::Received
+    {
+        return Ok(transfer);
+    }
+    if !state.device_connect.claim_incoming_transfer(transfer_id) {
         return Ok(transfer);
     }
 
-    let settings = state.settings.get();
-    let mut routes_seen = Vec::new();
-    let mut total_queued = 0usize;
-    let mut total_failed = 0usize;
-    let mut mv_items = Vec::new();
-    let mut other_urls: Vec<(crate::device_connect::protocol::TransferQueueItem, String)> =
-        Vec::new();
+    let result = async {
+        let settings = state.settings.get();
+        let mut routes_seen = Vec::new();
+        let mut total_queued = 0usize;
+        let mut total_failed = 0usize;
+        let mut mv_items = Vec::new();
+        let mut other_urls: Vec<(crate::device_connect::protocol::TransferQueueItem, String)> =
+            Vec::new();
 
-    // ALWAYS re-classify each URL locally using IMD's own parser; ignore client_category_hint.
-    for (idx, item) in transfer.items.iter().enumerate() {
-        let mode = if item.mode.eq_ignore_ascii_case("video") {
-            DownloadMode::Video
-        } else {
-            DownloadMode::Audio
-        };
-        let history = state.db.build_bulk_history_index(mode);
-        let Ok(extracted) = crate::bulk_import::extract_from_text(
-            &item.url,
-            mode,
-            &format!("Device Connect ({})", transfer.peer_device_name),
-            &history,
-        ) else {
-            total_failed += 1;
-            continue;
-        };
-        let Some(mut bitem) = extracted.items.into_iter().next() else {
-            total_failed += 1;
-            continue;
-        };
-        bitem.item_order = idx;
-        bitem.selected = true;
-        let route_label = if bitem.route.is_empty() {
-            "music_video".to_string()
-        } else {
-            bitem.route.clone()
-        };
-        if !routes_seen.contains(&route_label) {
-            routes_seen.push(route_label.clone());
+        // ALWAYS re-classify each URL locally using IMD's own parser; ignore client_category_hint.
+        for (idx, item) in transfer.items.iter().enumerate() {
+            if crate::device_connect::validation::validate_transfer_url(&item.url).is_err() {
+                total_failed += 1;
+                continue;
+            }
+            let mode = if item.mode.eq_ignore_ascii_case("video") {
+                DownloadMode::Video
+            } else {
+                DownloadMode::Audio
+            };
+            let history = state.db.build_bulk_history_index(mode);
+            let Ok(extracted) = crate::bulk_import::extract_from_text(
+                &item.url,
+                mode,
+                &format!("Device Connect ({})", transfer.peer_device_name),
+                &history,
+            ) else {
+                total_failed += 1;
+                continue;
+            };
+            let Some(mut bitem) = extracted.items.into_iter().next() else {
+                total_failed += 1;
+                continue;
+            };
+            bitem.item_order = idx;
+            bitem.selected = true;
+            let route_label = if bitem.route.is_empty() {
+                "music_video".to_string()
+            } else {
+                bitem.route.clone()
+            };
+            if !routes_seen.contains(&route_label) {
+                routes_seen.push(route_label.clone());
+            }
+            if route_label == "music_video" {
+                mv_items.push(bitem);
+            } else {
+                other_urls.push((item.clone(), route_label));
+            }
         }
-        if route_label == "music_video" {
-            mv_items.push(bitem);
-        } else {
-            other_urls.push((item.clone(), route_label));
-        }
-    }
 
-    if !mv_items.is_empty() {
-        let mv_mode = if transfer
-            .items
-            .iter()
-            .any(|i| i.mode.eq_ignore_ascii_case("video"))
-            && !transfer
+        if !mv_items.is_empty() {
+            let mv_mode = if transfer
                 .items
                 .iter()
-                .any(|i| i.mode.eq_ignore_ascii_case("audio"))
-        {
-            DownloadMode::Video
-        } else {
-            DownloadMode::Audio
-        };
-        let req = BulkQueueRequest {
-            import_id: None,
-            source_type: "device_connect".to_string(),
-            source_label: format!("Device Connect ({})", transfer.peer_device_name),
-            chat_title: Some(transfer.peer_device_name.clone()),
-            media_mode: mv_mode,
-            duplicate_mode: crate::models::BulkDuplicateMode::IncludeDuplicates,
-            items: mv_items,
-        };
-        match state.pipeline.submit_bulk_import(req, settings.clone()).await {
-            Ok(res) => {
-                total_queued += res.queued_jobs;
-                total_failed += res.failed_items;
+                .any(|i| i.mode.eq_ignore_ascii_case("video"))
+                && !transfer
+                    .items
+                    .iter()
+                    .any(|i| i.mode.eq_ignore_ascii_case("audio"))
+            {
+                DownloadMode::Video
+            } else {
+                DownloadMode::Audio
+            };
+            let req = BulkQueueRequest {
+                import_id: None,
+                source_type: "device_connect".to_string(),
+                source_label: format!("Device Connect ({})", transfer.peer_device_name),
+                chat_title: Some(transfer.peer_device_name.clone()),
+                media_mode: mv_mode,
+                duplicate_mode: crate::models::BulkDuplicateMode::IncludeDuplicates,
+                items: mv_items,
+            };
+            match state.pipeline.submit_bulk_import(req, settings.clone()).await {
+                Ok(res) => {
+                    total_queued += res.queued_jobs;
+                    total_failed += res.failed_items;
+                }
+                Err(_) => total_failed += 1,
             }
-            Err(_) => total_failed += 1,
         }
-    }
 
-    for (item, route) in other_urls {
-        let safe_dest = item
-            .destination_hint
-            .as_deref()
-            .and_then(|rel| {
-                crate::device_connect::validation::sanitize_destination_hint(Some(rel))
-                    .ok()
-                    .flatten()
-            })
-            .map(|rel| {
-                Path::new(&settings.output_dir)
-                    .join(rel)
-                    .to_string_lossy()
-                    .to_string()
-            });
-        match route.as_str() {
-            "social" => {
-                let res = state
-                    .social
-                    .resolve_text(&item.url, &settings, false, true)
-                    .await;
-                if let Some(prev) = res.previews.into_iter().next() {
-                    let specs: Vec<crate::social::SocialItemDownloadSpec> = prev
-                        .assets
-                        .iter()
-                        .filter(|a| a.downloadable && !a.is_poster_only)
-                        .map(|a| {
-                            let first_var = a.variants.first();
-                            crate::social::SocialItemDownloadSpec {
-                                post_permalink: prev.permalink.clone(),
-                                platform: prev.platform,
-                                post_id: prev.post_id.clone(),
-                                author_name: prev.author_name.clone(),
-                                username: prev.username.clone(),
-                                caption: prev.caption.clone(),
-                                published_at: prev.published_at.clone(),
-                                asset_index: a.index,
-                                asset_id: a.asset_id.clone(),
-                                media_type: a.media_type.clone(),
-                                original_format: a.original_format.clone(),
-                                filename_hint: a.filename_hint.clone(),
-                                variant_id: first_var.map(|v| v.variant_id.clone()),
-                                target_format: "original".to_string(),
-                                conversion_options: None,
-                                ephemeral_url: a
-                                    .media_url
-                                    .clone()
-                                    .or_else(|| first_var.and_then(|v| v.url.clone())),
-                                is_ytdlp_source: first_var.is_some_and(|v| v.is_ytdlp_format),
-                                ytdlp_format_id: first_var
-                                    .and_then(|v| v.ytdlp_format_id.clone()),
+        for (item, route) in other_urls {
+            let safe_dest = item
+                .destination_hint
+                .as_deref()
+                .and_then(|rel| {
+                    crate::device_connect::validation::sanitize_destination_hint(Some(rel))
+                        .ok()
+                        .flatten()
+                })
+                .map(|rel| {
+                    Path::new(&settings.output_dir)
+                        .join(rel)
+                        .to_string_lossy()
+                        .to_string()
+                });
+            match route.as_str() {
+                "social" => {
+                    let res = state
+                        .social
+                        .resolve_text(&item.url, &settings, false, true)
+                        .await;
+                    if let Some(prev) = res.previews.into_iter().next() {
+                        let specs: Vec<crate::social::SocialItemDownloadSpec> = prev
+                            .assets
+                            .iter()
+                            .filter(|a| a.downloadable && !a.is_poster_only)
+                            .map(|a| {
+                                let first_var = a.variants.first();
+                                crate::social::SocialItemDownloadSpec {
+                                    post_permalink: prev.permalink.clone(),
+                                    platform: prev.platform,
+                                    post_id: prev.post_id.clone(),
+                                    author_name: prev.author_name.clone(),
+                                    username: prev.username.clone(),
+                                    caption: prev.caption.clone(),
+                                    published_at: prev.published_at.clone(),
+                                    asset_index: a.index,
+                                    asset_id: a.asset_id.clone(),
+                                    media_type: a.media_type.clone(),
+                                    original_format: a.original_format.clone(),
+                                    filename_hint: a.filename_hint.clone(),
+                                    variant_id: first_var.map(|v| v.variant_id.clone()),
+                                    target_format: "original".to_string(),
+                                    conversion_options: None,
+                                    ephemeral_url: a
+                                        .media_url
+                                        .clone()
+                                        .or_else(|| first_var.and_then(|v| v.url.clone())),
+                                    is_ytdlp_source: first_var.is_some_and(|v| v.is_ytdlp_format),
+                                    ytdlp_format_id: first_var
+                                        .and_then(|v| v.ytdlp_format_id.clone()),
+                                }
+                            })
+                            .collect();
+                        if !specs.is_empty() {
+                            let sreq = crate::social::SocialBatchRequest {
+                                items: specs,
+                                strategy: crate::social::SocialOutputStrategy::Separate,
+                                retain_individual_files: true,
+                                destination_dir: safe_dest,
+                                folder_template: None,
+                                conflict_policy: None,
+                                save_metadata_sidecar: None,
+                                package_name: None,
+                                allow_reencode_combine: false,
+                                use_authenticated_session: false,
+                            };
+                            match state.social.enqueue_batch(sreq, settings.clone()).await {
+                                Ok(enq) => total_queued += enq.jobs.len(),
+                                Err(_) => total_failed += 1,
                             }
-                        })
-                        .collect();
-                    if !specs.is_empty() {
-                        let sreq = crate::social::SocialBatchRequest {
-                            items: specs,
-                            strategy: crate::social::SocialOutputStrategy::Separate,
-                            retain_individual_files: true,
-                            destination_dir: safe_dest,
-                            folder_template: None,
-                            conflict_policy: None,
-                            save_metadata_sidecar: None,
-                            package_name: None,
-                            allow_reencode_combine: false,
-                            use_authenticated_session: false,
-                        };
-                        match state.social.enqueue_batch(sreq, settings.clone()).await {
-                            Ok(enq) => total_queued += enq.jobs.len(),
-                            Err(_) => total_failed += 1,
+                        } else {
+                            total_failed += 1;
                         }
                     } else {
                         total_failed += 1;
                     }
-                } else {
-                    total_failed += 1;
                 }
-            }
-            "m3u8" => {
-                let dest = safe_dest.unwrap_or_else(|| settings.output_dir.clone());
-                match state
-                    .direct_dl
-                    .enqueue(item.url, dest, None, None, settings.clone())
-                    .await
-                {
-                    Ok(_) => total_queued += 1,
-                    Err(_) => total_failed += 1,
+                "m3u8" => {
+                    let dest = safe_dest.unwrap_or_else(|| settings.output_dir.clone());
+                    match state
+                        .direct_dl
+                        .enqueue(item.url, dest, None, None, settings.clone())
+                        .await
+                    {
+                        Ok(_) => total_queued += 1,
+                        Err(_) => total_failed += 1,
+                    }
                 }
-            }
-            "universal" | "universal_inspect" => {
-                let ureq = UniversalDownloadRequest {
-                    url: item.url,
-                    destination_dir: safe_dest,
-                    filename_override: None,
-                    target_format: item.output_format.filter(|f| f != "original"),
-                    convert_after_download: false,
-                    keep_original: None,
-                    delete_temp_on_success: None,
-                    conflict_policy: None,
-                    variant_index: None,
-                    conversion_options: None,
-                };
-                match state
-                    .universal
-                    .enqueue_download(ureq, settings.clone())
-                    .await
-                {
-                    Ok(_) => total_queued += 1,
-                    Err(_) => total_failed += 1,
+                "universal" | "universal_inspect" => {
+                    let ureq = UniversalDownloadRequest {
+                        url: item.url,
+                        destination_dir: safe_dest,
+                        filename_override: None,
+                        target_format: item.output_format.filter(|f| f != "original"),
+                        convert_after_download: false,
+                        keep_original: None,
+                        delete_temp_on_success: None,
+                        conflict_policy: None,
+                        variant_index: None,
+                        conversion_options: None,
+                    };
+                    match state
+                        .universal
+                        .enqueue_download(ureq, settings.clone())
+                        .await
+                    {
+                        Ok(_) => total_queued += 1,
+                        Err(_) => total_failed += 1,
+                    }
                 }
+                _ => total_failed += 1,
             }
-            _ => total_failed += 1,
         }
-    }
 
-    let summary = if total_failed > 0 {
-        format!("Queued {total_queued} item(s); {total_failed} unsupported or failed.")
-    } else {
-        format!("Queued {total_queued} item(s) across {}.", routes_seen.join(", "))
-    };
-    let final_status = if total_queued > 0 {
-        TransferStatus::Accepted
-    } else {
-        TransferStatus::Failed
-    };
-    state
-        .device_connect
-        .mark_incoming_decision(
-            &transfer_id,
-            final_status,
-            Some(summary),
-            Some(total_queued),
-            Some(routes_seen),
-        )
-        .await
+        let summary = if total_failed > 0 {
+            format!("Queued {total_queued} item(s); {total_failed} unsupported or failed.")
+        } else {
+            format!("Queued {total_queued} item(s) across {}.", routes_seen.join(", "))
+        };
+        let final_status = if total_queued > 0 {
+            TransferStatus::Accepted
+        } else {
+            TransferStatus::Failed
+        };
+        state
+            .device_connect
+            .mark_incoming_decision(
+                transfer_id,
+                final_status,
+                Some(summary),
+                Some(total_queued),
+                Some(routes_seen),
+            )
+            .await
+    }
+    .await;
+
+    state.device_connect.release_incoming_transfer(transfer_id);
+    result
+}
+
+#[tauri::command]
+async fn dc_accept_incoming_transfer(
+    handle: tauri::AppHandle,
+    transfer_id: String,
+) -> Result<crate::device_connect::protocol::TransferRecord, String> {
+    process_incoming_transfer_acceptance(&handle, &transfer_id).await
 }
 
 #[tauri::command]
@@ -2995,6 +3042,7 @@ pub fn run() {
         logs.clone(),
     )
     .expect("Failed to initialize Device Connect store");
+    device_connect.set_auto_accept_pairing(initial_cfg.device_connect_auto_accept_pairing);
     let queue_tracker = QueueCompletionTracker::default();
 
     let state = AppState {
@@ -3335,12 +3383,67 @@ pub fn run() {
             let log_dc = logs.clone();
             device_connect.set_emitter(Arc::new(move |event, payload| {
                 let _ = h_dc.emit(event, &payload);
-                if event == "dc-incoming-transfer" {
+                if event == "dc-auto-paired" {
+                    if let Ok(view) = serde_json::from_value::<
+                        crate::device_connect::protocol::PairedDeviceView,
+                    >(payload)
+                    {
+                        if let Some(ev) = prepare_unique_notification(
+                            &db_dc,
+                            format!("dc_pair:{}:{}", view.device_id, view.paired_at),
+                            "device_connect",
+                            "Device auto-paired",
+                            format!(
+                                "{} ({}) paired automatically with a valid PIN.",
+                                view.device_name, view.device_id
+                            ),
+                            None,
+                            Some("device_connect".to_string()),
+                        ) {
+                            dispatch_notify_event(&h_dc, &set_dc, &log_dc, ev);
+                        }
+                    }
+                } else if event == "dc-incoming-transfer" {
                     if let Ok(rec) = serde_json::from_value::<
                         crate::device_connect::protocol::TransferRecord,
                     >(payload)
                     {
-                        if let Some(ev) = prepare_unique_notification(
+                        if rec.status == crate::device_connect::protocol::TransferStatus::Received {
+                            let h_auto = h_dc.clone();
+                            let log_auto = log_dc.clone();
+                            let set_auto = set_dc.clone();
+                            let db_auto = db_dc.clone();
+                            let tid = rec.transfer_id.clone();
+                            let peer = rec.peer_device_name.clone();
+                            let item_count = rec.item_count;
+                            tauri::async_runtime::spawn(async move {
+                                match process_incoming_transfer_acceptance(&h_auto, &tid).await {
+                                    Ok(done) => {
+                                        if let Some(ev) = prepare_unique_notification(
+                                            &db_auto,
+                                            format!("dc_transfer:{tid}"),
+                                            "device_connect",
+                                            "Auto-accepted download queue",
+                                            done.message.unwrap_or_else(|| {
+                                                format!("Queued {item_count} item(s) from {peer}.")
+                                            }),
+                                            None,
+                                            Some("device_connect".to_string()),
+                                        ) {
+                                            dispatch_notify_event(&h_auto, &set_auto, &log_auto, ev);
+                                        }
+                                    }
+                                    Err(err) => {
+                                        log_auto.warn(
+                                            "device_connect",
+                                            "Auto-accept transfer failed",
+                                            &err,
+                                            None,
+                                        );
+                                    }
+                                }
+                            });
+                        } else if let Some(ev) = prepare_unique_notification(
                             &db_dc,
                             format!("dc_transfer:{}", rec.transfer_id),
                             "device_connect",
@@ -3573,6 +3676,8 @@ pub fn run() {
             dc_disable,
             dc_update_name,
             dc_change_pin,
+            dc_set_auto_accept_pairing,
+            dc_set_device_auto_accept_downloads,
             dc_pair_device,
             dc_respond_pairing,
             dc_remove_device,

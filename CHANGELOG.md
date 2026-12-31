@@ -4,6 +4,38 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [5.0.2] — Device Connect Auto-Accept, Android Crash Fix, Public Downloads & Final Polish
+
+### Added
+- **Independent Device Connect auto-accept settings (Windows + Android, both default OFF):**
+  - `Automatically accept incoming pairing requests`: shows a trust warning confirmation before enabling; still enforces PIN-derived HMAC proof, Ed25519 identity signature verification, replay protection, rate limiting, protocol version checks, and local-network restrictions.
+  - Per-device `Automatically accept incoming download requests from this device`: persisted independently per paired device, reset on PIN rotation, re-validates payloads and re-classifies every URL locally before queuing into the centralized scheduler, and sends status updates back to the sender.
+- **Android public Downloads storage (`MediaStorageHelper.kt`):**
+  - Saves completed downloads and conversions into `Internal Storage/Download/IMD/` (`YouTube`, `YouTube Music`, `Spotify`, `Instagram`, `Threads`, `Facebook`, `Universal`, `M3U8`, and `Converted`) using Android Scoped Storage (`MediaStore.Downloads` with `IS_PENDING` handling on Android 10+, FileProvider fallback on Android 8–9) with no `MANAGE_EXTERNAL_STORAGE` permission.
+  - Uses an internal temporary working directory for `yt-dlp`, FFmpeg, HLS, and archive operations, publishing final files atomically and persisting `output_uri`, `mime_type`, and `relative_path` in SQLite schema v2 (preserving existing rows).
+- **Android completed download actions & completion notification action (`QueueScreen.kt`, `NotificationHelper.kt`):**
+  - Added **Open File**, **Open Location** (with an informative fallback dialog showing exact folder + file name + Open File action when no folder-capable file manager is available), and **Share** using secure content URIs and temporary read grants.
+  - Added per-job **Open** action directly on completion notifications pointing to that exact job's downloaded URI.
+- **Android Uncensored `+` branding (`Intense Media Downloader +`):**
+  - Applied consistently across app launcher name, app heading, Settings About, notifications, Device Connect copy, and release artifact names (`Intense-Media-Downloader-Plus-*-Android-Uncensored*.apk`), keeping package/protocol/database IDs unchanged and leaving `Android/PlayStore/` branding untouched.
+- **Android startup notification permission & live Settings refresh:**
+  - Shows a one-time rationale dialog on first launch (Android 13+) before requesting `POST_NOTIFICATIONS`.
+  - Refreshes permission state immediately on permission callback and on `ON_RESUME` from system settings; handles permanently denied state with **Open App Settings**.
+- **Android on-demand Music Library permission (`ToolsScreen.kt`):**
+  - Requests only `READ_MEDIA_AUDIO` (Android 13+) or `READ_EXTERNAL_STORAGE` (Android 12 and below) when tapping **Scan Device Music**, handles empty libraries and denial with **Try Again** / **Open App Settings**, and removes unnecessary `READ_MEDIA_VIDEO` / `READ_MEDIA_IMAGES` manifest declarations.
+- **Android Play Store signing template (`Android/PlayStore/keystore.properties.example`):**
+  - Added gitignored `keystore.properties` and `IMD_PLAYSTORE_*` environment variable signing support without committing keys or passwords.
+
+### Fixed
+- **Critical Android post-pairing crash (`DeviceConnectScreen.kt`):**
+  - Reproduced live on API 35 emulator: `java.lang.IllegalArgumentException: Key "IMD-..." was already used` in `LazyColumn` because both `discoveredDevices` and `pairedDevices` shared the same bare `deviceId` key. Fixed with distinct prefixed keys (`disc:`, `paired:`, `tx:`) and deduplication in `PreferencesStore` and `publishSnapshot()`.
+- **Android Device Connect lifecycle, threading, and safe diagnostics (`DeviceConnectService.kt`, `Discovery.kt`, `PreferencesStore.kt`, `DeviceConnectHostService.kt`):**
+  - Replaced silent `handleClient()` exception swallowing with safe sanitized diagnostics (never logging PINs, keys, or secrets) and separate `CancellationException` rethrow.
+  - Guarded `NsdManager.ResolveListener` callbacks, serialized `resolveService` calls, synchronized paired-device storage mutations with corrupted-entry validation, validated 32-byte `shared_pairing_secret_b64` length before acknowledging pairing, moved Argon2id/`enable`/`setPin` off the main thread, added outgoing SAS verification dialog on Android, and added Android 15 `onTimeout` handling.
+- **Windows Device Connect modals & notice styling (`DeviceConnectModals.svelte`, `SendToDeviceModal.svelte`, `DeviceConnectSettingsPanel.svelte`):**
+  - Refactored incoming download queue, pairing confirmation, and send-to-device modals to use the shared `.modal-header` / `.modal-body` / `.modal-footer` layout for consistent padding, spacing, and responsiveness.
+  - Replaced undefined `.banner*` classes with the design system's `.notice*` classes.
+
 ## [5.0.0] — Multi-Platform Ecosystem, Device Connect & Notification Engine Overhaul
 
 ### Added

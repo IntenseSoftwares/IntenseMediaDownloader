@@ -83,6 +83,8 @@ Used for `ping`, `queue_transfer`, and `transfer_status` between already-paired 
 - `destination_hint` must be a relative subpath without `..`, drive letters, or leading slashes.
 - `client_category_hint` is strictly informational; the receiver ALWAYS re-classifies URLs using its own provider router.
 - `transfer_id` is idempotent: retransmissions return the existing transfer status without duplicating queue jobs.
-- Incoming transfers require explicit user approval (`Review Queue`, `Accept`, `Reject`) before enqueueing into the centralized scheduler.
-- Changing the local PIN marks paired devices as `requires_repair = true` and rotates `pin_salt` and `pin_secret`.
+- Incoming transfers default to explicit user approval (`Review Queue`, `Accept`, `Reject`) before enqueueing into the centralized scheduler. Optionally, users may enable independent opt-in settings (both default **OFF**):
+  - **Automatically accept incoming pairing requests** (shows a trust warning before enabling; still enforces PIN-derived HMAC proof, Ed25519 identity verification, replay protection, rate limiting, protocol validation, and local-network IP checks).
+  - **Per-device automatic download queue acceptance** (persisted independently per paired device; reset on PIN change; still validates payloads, rejects unsupported URLs, re-classifies every URL locally, queues into the centralized scheduler, and sends status updates back to the sender).
+- Changing the local PIN marks paired devices as `requires_repair = true`, resets per-device auto-accept flags to `false`, and rotates `pin_salt` and `pin_secret`.
 - Revoking a device deletes its stored public key and `shared_pairing_secret`.

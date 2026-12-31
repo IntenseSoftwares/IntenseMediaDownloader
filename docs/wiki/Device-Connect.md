@@ -18,5 +18,6 @@ Both Windows (`src-tauri/src/device_connect/`) and Android (`Android/Uncensored/
 - **PIN Storage:** 6–12 digit PIN hashed with **Argon2id** (never plaintext, never logged, never broadcast).
 - **Pairing:** Ephemeral X25519 DH + PIN-derived HKDF-SHA256 + Ed25519 signatures + constant-time HMAC-SHA256 proof + 6-digit SAS verification code + explicit mutual confirmation on both devices.
 - **Transport:** ChaCha20-Poly1305 AEAD encrypted frames with monotonic 64-bit counters and strict RFC1918/loopback/link-local IP boundaries.
+- **Opt-In Auto-Accept (both OFF by default):** Users can independently enable automatic acceptance for authenticated incoming pairing requests (after acknowledging a trust warning) and per-device automatic acceptance for incoming download queues. All cryptographic, replay, rate-limit, local-network, payload validation, and local URL re-classification checks remain enforced.
 
 See also: [[Device Pairing]], [[Queue Transfers]], [[Security and Privacy]].

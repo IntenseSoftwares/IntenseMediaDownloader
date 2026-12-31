@@ -47,12 +47,13 @@
 
 {#if open}
   <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="send-dc-title">
-    <div class="modal" style="max-width: 520px;">
-      <div class="section-head" style="margin-bottom: 12px;">
+    <div class="modal" style="width: min(520px, 100%);">
+      <div class="modal-header">
         <div>
-          <h3 id="send-dc-title" class="section-title" style="display: flex; align-items: center; gap: 8px;">
-            <Icon name="devices" size={18} /> Send download queue to device
-          </h3>
+          <div class="row">
+            <Icon name="devices" size={17} />
+            <h2 id="send-dc-title">Send download queue to device</h2>
+          </div>
           <p class="muted" style="margin: 2px 0 0;">
             {items.length} item(s) from {sourceLabel} · Encrypted local Wi-Fi transfer
           </p>
@@ -62,73 +63,75 @@
         </button>
       </div>
 
-      {#if !dcStatus?.running}
-        <div class="banner banner-warn" style="margin-bottom: 12px;">
-          <Icon name="wifi" size={15} />
-          <div style="flex: 1;">
-            <strong>Device Connect is off.</strong> Enable it in Settings to pair devices and send download queues over your local Wi-Fi network.
-          </div>
-          <button class="btn btn-primary btn-sm" onclick={() => { onClose(); onOpenSettings(); }}>
-            Open Settings
-          </button>
-        </div>
-      {:else if dcStatus.paired_devices.length === 0}
-        <div class="banner" style="margin-bottom: 12px;">
-          <Icon name="info" size={15} />
-          <div style="flex: 1;">
-            No paired devices yet. Pair a Windows PC or Android phone in <strong>Settings → Device Connect</strong>.
-          </div>
-          <button class="btn btn-primary btn-sm" onclick={() => { onClose(); onOpenSettings(); }}>
-            Pair a Device
-          </button>
-        </div>
-      {:else}
-        <div style="display: flex; flex-direction: column; gap: 8px; max-height: 320px; overflow-y: auto;">
-          {#each dcStatus.paired_devices as dev (dev.device_id)}
-            <div
-              style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2, var(--bg-soft));"
-            >
-              <div style="flex: 1; min-width: 0;">
-                <div style="font-weight: 600; display: flex; align-items: center; gap: 8px;">
-                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{dev.device_name}</span>
-                  <span class="badge {dev.requires_repair ? 'badge-warn' : dev.online ? 'badge-ok' : ''}">
-                    {dev.requires_repair ? 'Re-pair required' : dev.online ? 'Online' : 'Offline'}
-                  </span>
-                </div>
-                <div class="muted" style="font-size: 12px; margin-top: 2px;">
-                  {deviceTypeLabel(dev.device_type)} · <span class="mono">{dev.device_id}</span>
-                </div>
-                {#if dev.requires_repair}
-                  <div style="font-size: 11px; color: var(--warn); margin-top: 3px;">
-                    PIN changed. Re-pair this device in Settings → Device Connect.
-                  </div>
-                {:else if !dev.online}
-                  <div class="muted" style="font-size: 11px; margin-top: 3px;">
-                    The IMD application must be open with Device Connect enabled to receive downloads.
-                  </div>
-                {/if}
-              </div>
-              <button
-                class="btn btn-primary btn-sm"
-                disabled={!dev.online || dev.requires_repair || sendingTo !== null}
-                onclick={() => handleSend(dev.device_id, dev.device_name)}
-              >
-                <Icon name="send" size={13} />
-                {sendingTo === dev.device_id ? 'Sending…' : 'Send'}
-              </button>
+      <div class="modal-body">
+        {#if !dcStatus?.running}
+          <div class="notice notice-warn" style="align-items: center;">
+            <Icon name="wifi" size={15} />
+            <div style="flex: 1;">
+              <strong>Device Connect is off.</strong> Enable it in Settings to pair devices and send download queues over your local Wi-Fi network.
             </div>
-          {/each}
-        </div>
-      {/if}
+            <button class="btn btn-primary btn-sm" onclick={() => { onClose(); onOpenSettings(); }}>
+              Open Settings
+            </button>
+          </div>
+        {:else if dcStatus.paired_devices.length === 0}
+          <div class="notice notice-info" style="align-items: center;">
+            <Icon name="info" size={15} />
+            <div style="flex: 1;">
+              No paired devices yet. Pair a Windows PC or Android phone in <strong>Settings → Device Connect</strong>.
+            </div>
+            <button class="btn btn-primary btn-sm" onclick={() => { onClose(); onOpenSettings(); }}>
+              Pair a Device
+            </button>
+          </div>
+        {:else}
+          <div style="display: flex; flex-direction: column; gap: 8px; max-height: 320px; overflow-y: auto;">
+            {#each dcStatus.paired_devices as dev (dev.device_id)}
+              <div
+                style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-subtle);"
+              >
+                <div style="flex: 1; min-width: 0;">
+                  <div style="font-weight: 600; display: flex; align-items: center; gap: 8px;">
+                    <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{dev.device_name}</span>
+                    <span class="badge {dev.requires_repair ? 'badge-warn' : dev.online ? 'badge-ok' : ''}">
+                      {dev.requires_repair ? 'Re-pair required' : dev.online ? 'Online' : 'Offline'}
+                    </span>
+                  </div>
+                  <div class="muted" style="font-size: 12px; margin-top: 2px;">
+                    {deviceTypeLabel(dev.device_type)} · <span class="mono">{dev.device_id}</span>
+                  </div>
+                  {#if dev.requires_repair}
+                    <div style="font-size: 11px; color: var(--warn); margin-top: 3px;">
+                      PIN changed. Re-pair this device in Settings → Device Connect.
+                    </div>
+                  {:else if !dev.online}
+                    <div class="muted" style="font-size: 11px; margin-top: 3px;">
+                      The IMD application must be open with Device Connect enabled to receive downloads.
+                    </div>
+                  {/if}
+                </div>
+                <button
+                  class="btn btn-primary btn-sm"
+                  disabled={!dev.online || dev.requires_repair || sendingTo !== null}
+                  onclick={() => handleSend(dev.device_id, dev.device_name)}
+                >
+                  <Icon name="send" size={13} />
+                  {sendingTo === dev.device_id ? 'Sending…' : 'Send'}
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
 
-      {#if errorMsg}
-        <div class="banner banner-err" style="margin-top: 10px; font-size: 12px;">{errorMsg}</div>
-      {/if}
-      {#if sentMsg}
-        <div class="banner banner-ok" style="margin-top: 10px; font-size: 12px;">{sentMsg}</div>
-      {/if}
+        {#if errorMsg}
+          <div class="notice notice-err" style="font-size: 12px;">{errorMsg}</div>
+        {/if}
+        {#if sentMsg}
+          <div class="notice notice-ok" style="font-size: 12px;">{sentMsg}</div>
+        {/if}
+      </div>
 
-      <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px;">
+      <div class="modal-footer">
         <button class="btn" onclick={onClose}>Close</button>
       </div>
     </div>

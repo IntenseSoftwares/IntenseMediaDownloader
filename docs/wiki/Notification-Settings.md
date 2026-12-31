@@ -22,4 +22,4 @@ Intense Media Downloader provides configurable, persistently deduplicated notifi
 ## Platform Notes
 
 - **Windows:** Focused windows display an in-app toast; unfocused or minimized windows send a Windows Toast notification. Click **Test Notification** in **Settings → Notifications & Sounds** to verify permissions and audio.
-- **Android:** Uses proper Android 8+ Notification Channels and respects runtime `POST_NOTIFICATIONS` permission on Android 13+. If you mute or customize a channel inside Android System Settings, Android always prioritizes your system setting over app preferences.
+- **Android:** Uses proper Android 8+ Notification Channels, requests `POST_NOTIFICATIONS` on Android 13+ with a one-time startup explanation dialog, refreshes permission state live on return from Settings (showing **Open App Settings** when permanently denied), and provides a direct **Open** action on completed download notifications pointing to that exact job's downloaded URI. If you mute or customize a channel inside Android System Settings, Android always prioritizes your system setting over app preferences.

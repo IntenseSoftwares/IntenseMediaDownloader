@@ -15,9 +15,16 @@ This edition is strictly separated from `Android/Uncensored/` (own Gradle projec
 - **Device Connect integration:** Can pair with a Windows Intense Media Downloader installation on the same local Wi-Fi network and forward links. The Windows application always re-classifies received links using its own provider router.
 - Minimal permissions disclosed honestly inside the app: Internet, Wi-Fi/Network state (optional local pairing), Foreground Service (`dataSync`), and optional Notifications (Android 13+).
 
-## Building Manually in Android Studio
+## Building & Signing Manually in Android Studio
 
 1. Open `Android/PlayStore/` in Android Studio.
-2. Wait for Gradle sync to complete.
-3. Configure your own upload keystore in `local.properties` or via **Build → Generate Signed App Bundle / APK**.
-4. Do **not** commit keystores or signing passwords to Git.
+2. Wait for Gradle sync to complete (`compileSdk = 36`, `targetSdk = 36`, JDK 17/21, Gradle 8.14.3).
+3. Generate your own upload keystore (never commit it):
+   ```powershell
+   keytool -genkeypair -v -keystore imd-playstore-upload.jks -keyalg RSA -keysize 4096 -validity 10000 -alias upload
+   ```
+4. Copy `Android/PlayStore/keystore.properties.example` to `Android/PlayStore/keystore.properties` (gitignored) and enter your keystore path, alias, and passwords — or set `IMD_PLAYSTORE_KEYSTORE_PATH`, `IMD_PLAYSTORE_KEYSTORE_PASSWORD`, `IMD_PLAYSTORE_KEY_ALIAS`, and `IMD_PLAYSTORE_KEY_PASSWORD`.
+5. Build signed release artifacts with **Build → Generate Signed App Bundle / APK** or `./gradlew bundleRelease assembleRelease`.
+6. Do **not** commit keystores, `keystore.properties`, `local.properties`, or signing passwords to Git.
+
+> The Play Store edition retains standard non-`+` branding (`Intense Link Downloader`) and stays strictly separate from **Intense Media Downloader +** (`Android/Uncensored/`).

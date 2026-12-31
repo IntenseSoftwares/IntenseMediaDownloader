@@ -3,17 +3,21 @@ package com.intensesoftwares.intensemediadownloader.data
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.intensesoftwares.intensemediadownloader.deviceconnect.DcValidation
 import com.intensesoftwares.intensemediadownloader.deviceconnect.TrustedDevice
 import com.intensesoftwares.intensemediadownloader.model.NotificationPreferences
 import com.intensesoftwares.intensemediadownloader.model.NotificationSoundChoice
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Base64
 
 class PreferencesStore(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("imd_uncensored_prefs", Context.MODE_PRIVATE)
+    private val pairedLock = Any()
 
     // Secrets (Ed25519 private key, Argon2id PIN hash, PIN secret, paired shared secrets)
     // live strictly in Android Keystore-backed EncryptedSharedPreferences.
@@ -59,6 +63,18 @@ class PreferencesStore(context: Context) {
     var deviceConnectPort: Int
         get() = prefs.getInt("dc_port", 47831)
         set(value) = prefs.edit().putInt("dc_port", value).apply()
+
+    var autoAcceptPairing: Boolean
+        get() = prefs.getBoolean("dc_auto_accept_pairing", false)
+        set(value) { prefs.edit().putBoolean("dc_auto_accept_pairing", value).commit() }
+
+    var notificationPromptShown: Boolean
+        get() = prefs.getBoolean("notif_startup_prompt_shown", false)
+        set(value) = prefs.edit().putBoolean("notif_startup_prompt_shown", value).apply()
+
+    var notificationPermissionRequestedOnce: Boolean
+        get() = prefs.getBoolean("notif_perm_requested_once", false)
+        set(value) = prefs.edit().putBoolean("notif_perm_requested_once", value).apply()
 
     fun getNotificationPrefs(): NotificationPreferences = NotificationPreferences(
         notifyIndividualComplete = prefs.getBoolean("n_ind_ok", false),
@@ -135,34 +151,59 @@ class PreferencesStore(context: Context) {
         get() = securePrefs.getString("dc_pin_secret", null)
         set(value) = securePrefs.edit().putString("dc_pin_secret", value).apply()
 
-    fun loadPairedDevices(): List<TrustedDevice> {
-        val raw = securePrefs.getString("dc_paired_json", "[]") ?: "[]"
+    fun loadPairedDevices(): List<TrustedDevice> = synchronized(pairedLock) {
+        val raw = runCatching { securePrefs.getString("dc_paired_json", "[]") ?: "[]" }
+            .onFailure { Log.w(TAG, "Failed reading paired devices store (${it.javaClass.simpleName}).") }
+            .getOrDefault("[]")
         val arr = runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
-        val out = mutableListOf<TrustedDevice>()
+        val byId = linkedMapOf<String, TrustedDevice>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            out.add(
-                TrustedDevice(
-                    deviceId = o.optString("device_id"),
-                    deviceName = o.optString("device_name"),
-                    deviceType = o.optString("device_type"),
-                    ed25519PubB64 = o.optString("ed25519_pub_b64"),
-                    fingerprint = o.optString("fingerprint"),
-                    sharedSecretB64 = o.optString("shared_secret_b64"),
-                    lastHost = if (o.isNull("last_host")) null else o.optString("last_host"),
-                    lastPort = if (o.isNull("last_port")) null else o.optInt("last_port"),
-                    pairedAt = o.optString("paired_at"),
-                    lastConnectedAt = if (o.isNull("last_connected_at")) null else o.optString("last_connected_at"),
-                    requiresRepair = o.optBoolean("requires_repair", false),
-                ),
+            val rawId = o.optString("device_id")
+            val validId = runCatching { DcValidation.validateDeviceId(rawId) }.getOrNull() ?: continue
+            val edPub = o.optString("ed25519_pub_b64")
+            val edValid = runCatching { Base64.getDecoder().decode(edPub.trim()).size == 32 }.getOrDefault(false)
+            if (!edValid) {
+                Log.w(TAG, "Skipping corrupted paired device entry id=$validId (invalid public key).")
+                continue
+            }
+            val requiresRepair = o.optBoolean("requires_repair", false)
+            val secretB64 = o.optString("shared_secret_b64")
+            val secretValid = secretB64.isNotBlank() &&
+                runCatching { Base64.getDecoder().decode(secretB64.trim()).size == 32 }.getOrDefault(false)
+            val safeRequiresRepair = requiresRepair || !secretValid
+            val cleanName = o.optString("device_name", validId)
+                .filter { !it.isISOControl() }
+                .trim()
+                .take(48)
+                .ifEmpty { validId }
+            val lastPortRaw = if (o.isNull("last_port")) null else o.optInt("last_port")
+            byId[validId] = TrustedDevice(
+                deviceId = validId,
+                deviceName = cleanName,
+                deviceType = o.optString("device_type", "unknown").take(24),
+                ed25519PubB64 = edPub.trim(),
+                fingerprint = o.optString("fingerprint", "").take(16),
+                sharedSecretB64 = if (safeRequiresRepair) "" else secretB64.trim(),
+                lastHost = if (o.isNull("last_host")) null else o.optString("last_host").takeIf { it.isNotBlank() },
+                lastPort = lastPortRaw?.takeIf { it in 1024..65535 },
+                pairedAt = o.optString("paired_at"),
+                lastConnectedAt = if (o.isNull("last_connected_at")) null else o.optString("last_connected_at"),
+                requiresRepair = safeRequiresRepair,
+                autoAcceptDownloads = if (safeRequiresRepair) false else o.optBoolean("auto_accept_downloads", false),
             )
         }
-        return out
+        byId.values.toList()
     }
 
-    fun savePairedDevices(list: List<TrustedDevice>) {
-        val arr = JSONArray()
+    fun savePairedDevices(list: List<TrustedDevice>) = synchronized(pairedLock) {
+        val deduped = linkedMapOf<String, TrustedDevice>()
         for (d in list) {
+            val validId = runCatching { DcValidation.validateDeviceId(d.deviceId) }.getOrNull() ?: continue
+            deduped[validId] = d.copy(deviceId = validId)
+        }
+        val arr = JSONArray()
+        for (d in deduped.values) {
             arr.put(
                 JSONObject().apply {
                     put("device_id", d.deviceId)
@@ -176,13 +217,27 @@ class PreferencesStore(context: Context) {
                     put("paired_at", d.pairedAt)
                     put("last_connected_at", d.lastConnectedAt ?: JSONObject.NULL)
                     put("requires_repair", d.requiresRepair)
+                    put("auto_accept_downloads", d.autoAcceptDownloads)
                 },
             )
         }
-        securePrefs.edit().putString("dc_paired_json", arr.toString()).apply()
+        runCatching {
+            securePrefs.edit().putString("dc_paired_json", arr.toString()).commit()
+        }.onFailure {
+            Log.e(TAG, "Failed saving paired devices store (${it.javaClass.simpleName}).")
+        }
     }
 
+    fun updatePairedDevices(transform: (List<TrustedDevice>) -> List<TrustedDevice>): List<TrustedDevice> =
+        synchronized(pairedLock) {
+            val next = transform(loadPairedDevices())
+            savePairedDevices(next)
+            next
+        }
+
     companion object {
+        private const val TAG = "ImdPreferences"
+
         private fun defaultAndroidDeviceName(): String {
             val model = Build.MODEL?.trim().orEmpty()
             return if (model.isNotEmpty()) model.take(48) else "IMD Android Phone"

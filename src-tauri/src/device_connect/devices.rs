@@ -49,6 +49,8 @@ pub struct TrustedDevice {
     pub last_connected_at: Option<String>,
     #[serde(default)]
     pub requires_repair: bool,
+    #[serde(default)]
+    pub auto_accept_downloads: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,6 +188,7 @@ impl DeviceStore {
         if had_pin {
             for d in &mut self.state.paired_devices {
                 d.requires_repair = true;
+                d.auto_accept_downloads = false;
                 d.shared_secret_sealed.clear();
             }
         }
@@ -237,6 +240,12 @@ impl DeviceStore {
         let fingerprint = public_key_fingerprint(&ed_pub);
         let sealed = seal_secret_at_rest(shared_secret)?;
         let now = utc_now_iso();
+        let existing_auto = self
+            .state
+            .paired_devices
+            .iter()
+            .find(|d| d.device_id == device_id && !d.requires_repair)
+            .is_some_and(|d| d.auto_accept_downloads);
         let entry = TrustedDevice {
             device_id: device_id.clone(),
             device_name: device_name.clone(),
@@ -249,6 +258,7 @@ impl DeviceStore {
             paired_at: now.clone(),
             last_connected_at: Some(now.clone()),
             requires_repair: false,
+            auto_accept_downloads: existing_auto,
         };
         if let Some(existing) = self
             .state
@@ -272,7 +282,42 @@ impl DeviceStore {
             last_connected_at: Some(now),
             online: true,
             requires_repair: false,
+            auto_accept_downloads: existing_auto,
         })
+    }
+
+    pub fn set_device_auto_accept_downloads(
+        &mut self,
+        device_id: &str,
+        enabled: bool,
+    ) -> Result<PairedDeviceView, String> {
+        let view = {
+            let dev = self
+                .state
+                .paired_devices
+                .iter_mut()
+                .find(|d| d.device_id == device_id)
+                .ok_or_else(|| "Device is not paired.".to_string())?;
+            if enabled && dev.requires_repair {
+                return Err("Re-pair this device before enabling automatic downloads.".to_string());
+            }
+            dev.auto_accept_downloads = enabled;
+            PairedDeviceView {
+                device_id: dev.device_id.clone(),
+                device_name: dev.device_name.clone(),
+                device_type: dev.device_type.clone(),
+                fingerprint: dev.fingerprint.clone(),
+                last_host: dev.last_host.clone(),
+                last_port: dev.last_port,
+                paired_at: dev.paired_at.clone(),
+                last_connected_at: dev.last_connected_at.clone(),
+                online: false,
+                requires_repair: dev.requires_repair,
+                auto_accept_downloads: dev.auto_accept_downloads,
+            }
+        };
+        self.persist()?;
+        Ok(view)
     }
 
     pub fn remove_paired_device(&mut self, device_id: &str) -> Result<bool, String> {
@@ -348,6 +393,7 @@ impl DeviceStore {
                 last_connected_at: d.last_connected_at.clone(),
                 online: false,
                 requires_repair: d.requires_repair,
+                auto_accept_downloads: d.auto_accept_downloads,
             })
             .collect()
     }

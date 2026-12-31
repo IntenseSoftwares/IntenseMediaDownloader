@@ -200,6 +200,18 @@ pub async fn handle_incoming_session(
                 .unwrap_or_else(|_| trusted_dev.device_name.clone());
             let count = validated_items.len();
 
+            let auto_accept_downloads = trusted_dev.auto_accept_downloads;
+            let initial_status = if auto_accept_downloads {
+                TransferStatus::Received
+            } else {
+                TransferStatus::AwaitingApproval
+            };
+            let initial_message = if auto_accept_downloads {
+                "Received and queued for automatic local validation.".to_string()
+            } else {
+                "Waiting for your review and approval.".to_string()
+            };
+
             let (is_new, existing_status, rec) = {
                 let mut st = store.lock().map_err(|_| "Store lock poisoned.".to_string())?;
                 if let Some(prev) = st.get_incoming_transfer(&safe_tid) {
@@ -210,7 +222,7 @@ pub async fn handle_incoming_session(
                         direction: "incoming".to_string(),
                         peer_device_id: peer_id.clone(),
                         peer_device_name: sender_name,
-                        status: TransferStatus::AwaitingApproval,
+                        status: initial_status.clone(),
                         items: validated_items,
                         item_count: count,
                         created_at: if created_at.trim().is_empty() {
@@ -219,12 +231,12 @@ pub async fn handle_incoming_session(
                             created_at.chars().take(40).collect()
                         },
                         updated_at: utc_now_iso(),
-                        message: Some("Waiting for your review and approval.".to_string()),
+                        message: Some(initial_message),
                         queued_count: None,
                         route_summary: None,
                     };
                     let inserted = st.record_incoming_transfer(rec.clone())?;
-                    (inserted, TransferStatus::AwaitingApproval, rec)
+                    (inserted, initial_status, rec)
                 }
             };
 
@@ -237,7 +249,11 @@ pub async fn handle_incoming_session(
                         item_count: count,
                         duplicate: !is_new,
                         message: if is_new {
-                            Some("Received and awaiting approval.".to_string())
+                            Some(if auto_accept_downloads {
+                                "Received; automatically accepting from trusted device.".to_string()
+                            } else {
+                                "Received and awaiting approval.".to_string()
+                            })
                         } else {
                             Some("Duplicate transfer ignored (idempotent).".to_string())
                         },

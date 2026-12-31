@@ -2,10 +2,12 @@ package com.intensesoftwares.intensemediadownloader.deviceconnect
 
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.intensesoftwares.intensemediadownloader.data.ImdDatabase
 import com.intensesoftwares.intensemediadownloader.data.PreferencesStore
 import com.intensesoftwares.intensemediadownloader.notify.NotificationHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +44,9 @@ class DeviceConnectService(
     private val pendingRequests = ConcurrentHashMap<String, PendingPairingRequest>()
     private val seenNonces = ConcurrentHashMap<String, Long>()
     private val failCounts = ConcurrentHashMap<String, Pair<Int, Long>>()
+    private val snapshotLock = Any()
+
+    @Volatile var onAutoAcceptTransfer: ((String) -> Unit)? = null
 
     private val discovery = DcDiscovery(context, scope, discovered) { publishSnapshot() }
     private var serverSocket: ServerSocket? = null
@@ -77,6 +82,33 @@ class DeviceConnectService(
         publishSnapshot()
     }
 
+    fun setAutoAcceptPairing(enabled: Boolean) {
+        prefs.autoAcceptPairing = enabled
+        Log.i(TAG, "stage=settings auto_accept_pairing=$enabled")
+        publishSnapshot()
+    }
+
+    fun setDeviceAutoAcceptDownloads(deviceId: String, enabled: Boolean): Result<Unit> = runCatching {
+        val validId = DcValidation.validateDeviceId(deviceId)
+        var found = false
+        prefs.updatePairedDevices { list ->
+            list.map { dev ->
+                if (dev.deviceId == validId) {
+                    found = true
+                    if (enabled && dev.requiresRepair) {
+                        error("Re-pair this device before enabling automatic downloads.")
+                    }
+                    dev.copy(autoAcceptDownloads = enabled)
+                } else {
+                    dev
+                }
+            }
+        }
+        require(found) { "Device is not paired." }
+        Log.i(TAG, "stage=settings device=$validId auto_accept_downloads=$enabled")
+        publishSnapshot()
+    }
+
     fun setPin(pin: String): Result<Unit> = runCatching {
         val valid = DcValidation.validatePin(pin)
         val hadPin = pinConfigured()
@@ -86,10 +118,18 @@ class DeviceConnectService(
         prefs.pinSaltB64 = DcCrypto.b64Encode(salt)
         prefs.pinSecretB64 = DcCrypto.b64Encode(secret)
         if (hadPin) {
-            val rotated = prefs.loadPairedDevices().map { it.copy(requiresRepair = true, sharedSecretB64 = "") }
-            prefs.savePairedDevices(rotated)
+            prefs.updatePairedDevices { list ->
+                list.map { it.copy(requiresRepair = true, sharedSecretB64 = "", autoAcceptDownloads = false) }
+            }
         }
+        Log.i(TAG, "stage=pin_updated invalidated_existing=$hadPin")
         publishSnapshot()
+    }
+
+    suspend fun setPinAsync(pin: String): Result<Unit> = withContext(Dispatchers.IO) { setPin(pin) }
+
+    suspend fun enableAsync(name: String, pin: String?): Result<Int> = withContext(Dispatchers.IO) {
+        enable(name, pin)
     }
 
     fun enable(name: String, pin: String?): Result<Int> = runCatching {
@@ -188,8 +228,8 @@ class DeviceConnectService(
     }
 
     fun removePairedDevice(deviceId: String) {
-        val next = prefs.loadPairedDevices().filterNot { it.deviceId == deviceId }
-        prefs.savePairedDevices(next)
+        prefs.updatePairedDevices { list -> list.filterNot { it.deviceId == deviceId } }
+        Log.i(TAG, "stage=revoke device=$deviceId")
         publishSnapshot()
     }
 
@@ -317,16 +357,33 @@ class DeviceConnectService(
                     writeJsonFrame(output, JSONObject().put("type", "pair_ack").put("accepted", false))
                     error(payload.optString("message", "Pairing was rejected."))
                 }
-                val sharedB64 = payload.optString("shared_pairing_secret_b64")
-                require(sharedB64.isNotBlank()) { "Missing pairing key." }
+                val sharedB64 = payload.optString("shared_pairing_secret_b64").trim()
+                val sharedBytes = DcCrypto.b64DecodeExact(sharedB64, 32, "shared_pairing_secret")
                 writeJsonFrame(output, JSONObject().put("type", "pair_ack").put("accepted", true))
 
                 val now = Instant.now().toString()
                 val fp = DcCrypto.publicKeyFingerprint(peerEdPub)
-                val dev = TrustedDevice(peerId, peerName, peerType, peerEdB64, fp, sharedB64, host, port, now, now, false)
+                val existingAuto = prefs.loadPairedDevices()
+                    .firstOrNull { it.deviceId == peerId && !it.requiresRepair }
+                    ?.autoAcceptDownloads == true
+                val dev = TrustedDevice(
+                    deviceId = peerId,
+                    deviceName = peerName,
+                    deviceType = peerType,
+                    ed25519PubB64 = peerEdB64,
+                    fingerprint = fp,
+                    sharedSecretB64 = DcCrypto.b64Encode(sharedBytes),
+                    lastHost = host,
+                    lastPort = port,
+                    pairedAt = now,
+                    lastConnectedAt = now,
+                    requiresRepair = false,
+                    autoAcceptDownloads = existingAuto,
+                )
                 upsertTrustedDevice(dev)
                 publishSnapshot()
-                PairedDeviceView(peerId, peerName, peerType, fp, host, port, now, now, true, false)
+                Log.i(TAG, "stage=pair_outgoing_complete device=$peerId")
+                PairedDeviceView(peerId, peerName, peerType, fp, host, port, now, now, true, false, existingAuto)
             }
         }
     }
@@ -511,21 +568,48 @@ class DeviceConnectService(
     }
 
     private suspend fun handleClient(sock: Socket, peerIp: String) {
+        var stage = "read_hello"
+        var peerDeviceId: String? = null
         try {
             sock.use {
                 it.soTimeout = DcProtocol.HANDSHAKE_TIMEOUT_MS
                 val input = DataInputStream(it.getInputStream())
                 val output = DataOutputStream(it.getOutputStream())
                 val first = readJsonFrame(input)
-                when (first.optString("type")) {
-                    "pair_hello" -> handleIncomingPair(input, output, peerIp, first)
-                    "session_hello" -> handleIncomingSession(input, output, peerIp, first)
+                val msgType = first.optString("type")
+                peerDeviceId = first.optString("device_id").takeIf { id ->
+                    id.startsWith("IMD-") && id.length in 8..40
+                }
+                when (msgType) {
+                    "pair_hello" -> {
+                        stage = "pair_incoming"
+                        handleIncomingPair(input, output, peerIp, first)
+                    }
+                    "session_hello" -> {
+                        stage = "session_incoming"
+                        handleIncomingSession(input, output, peerIp, first)
+                    }
+                    else -> {
+                        Log.w(TAG, "category=protocol stage=dispatch peer=$peerDeviceId type=${msgType.take(32)}")
+                    }
                 }
             }
-        } catch (_: Exception) {
-            // Silently close malformed/unauthenticated peer connections.
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val safeMsg = sanitizeError(e.message)
+            Log.w(
+                TAG,
+                "category=peer_connection stage=$stage peer=${peerDeviceId ?: "unknown"} exception=${e.javaClass.simpleName} message=$safeMsg",
+            )
         }
     }
+
+    private fun sanitizeError(raw: String?): String =
+        raw.orEmpty()
+            .replace(Regex("""[A-Za-z0-9+/=]{24,}"""), "[redacted]")
+            .replace(Regex("""\b\d{6,12}\b"""), "[digits]")
+            .take(160)
 
     private suspend fun handleIncomingPair(
         input: DataInputStream,
@@ -615,26 +699,39 @@ class DeviceConnectService(
                 .put("sas_code", sas),
         )
 
-        val reqId = "pair_in_${UUID.randomUUID().toString().take(8)}"
-        val deferred = CompletableDeferred<Boolean>()
-        pendingDecisions[reqId] = deferred
-        pendingRequests[reqId] = PendingPairingRequest(
-            requestId = reqId,
-            direction = "incoming",
-            peerDeviceId = peerId,
-            peerDeviceName = peerName,
-            peerDeviceType = peerType,
-            peerFingerprint = DcCrypto.publicKeyFingerprint(peerEdPub),
-            sasCode = sas,
-            message = "Verify the 6-digit code matches the other device.",
-        )
-        notifier.notifyEvent("device_connect", "Pairing request", "$peerName wants to pair (Code: $sas)")
-        publishSnapshot()
+        val autoAcceptPair = prefs.autoAcceptPairing
+        val accepted = if (autoAcceptPair) {
+            // All cryptographic checks (protocol version, local-network restriction, timestamp window,
+            // replay nonce, rate limit, PIN-derived HMAC proof, and Ed25519 identity signature)
+            // have already succeeded above.
+            Log.i(TAG, "stage=pair_incoming_auto_accept device=$peerId")
+            true
+        } else {
+            val reqId = "pair_in_${UUID.randomUUID().toString().take(8)}"
+            val deferred = CompletableDeferred<Boolean>()
+            pendingDecisions[reqId] = deferred
+            pendingRequests[reqId] = PendingPairingRequest(
+                requestId = reqId,
+                direction = "incoming",
+                peerDeviceId = peerId,
+                peerDeviceName = peerName,
+                peerDeviceType = peerType,
+                peerFingerprint = DcCrypto.publicKeyFingerprint(peerEdPub),
+                sasCode = sas,
+                message = "Verify the 6-digit code matches the other device.",
+            )
+            notifier.notifyEvent("device_connect", "Pairing request", "$peerName wants to pair (Code: $sas)")
+            publishSnapshot()
 
-        val accepted = withTimeoutOrNull(DcProtocol.PAIR_CONFIRM_TIMEOUT_MS) { deferred.await() } ?: false
-        pendingDecisions.remove(reqId)
-        pendingRequests.remove(reqId)
-        publishSnapshot()
+            val decision = try {
+                withTimeoutOrNull(DcProtocol.PAIR_CONFIRM_TIMEOUT_MS) { deferred.await() } ?: false
+            } finally {
+                pendingDecisions.remove(reqId)
+                pendingRequests.remove(reqId)
+                publishSnapshot()
+            }
+            decision
+        }
 
         if (!accepted) {
             val pt = JSONObject().put("accepted", false).put("message", "Rejected or timed out.").toString().toByteArray()
@@ -652,9 +749,29 @@ class DeviceConnectService(
         val ack = readJsonFrame(input)
         if (ack.optString("type") == "pair_ack" && ack.optBoolean("accepted", false)) {
             val now = Instant.now().toString()
+            val existingAuto = prefs.loadPairedDevices()
+                .firstOrNull { it.deviceId == peerId && !it.requiresRepair }
+                ?.autoAcceptDownloads == true
             upsertTrustedDevice(
-                TrustedDevice(peerId, peerName, peerType, peerEdB64, DcCrypto.publicKeyFingerprint(peerEdPub), sharedB64, peerIp, null, now, now, false),
+                TrustedDevice(
+                    deviceId = peerId,
+                    deviceName = peerName,
+                    deviceType = peerType,
+                    ed25519PubB64 = peerEdB64,
+                    fingerprint = DcCrypto.publicKeyFingerprint(peerEdPub),
+                    sharedSecretB64 = sharedB64,
+                    lastHost = peerIp,
+                    lastPort = null,
+                    pairedAt = now,
+                    lastConnectedAt = now,
+                    requiresRepair = false,
+                    autoAcceptDownloads = existingAuto,
+                ),
             )
+            if (autoAcceptPair) {
+                notifier.notifyEvent("device_connect", "Device auto-paired", "$peerName paired automatically with a valid PIN.")
+            }
+            Log.i(TAG, "stage=pair_incoming_complete device=$peerId auto=$autoAcceptPair")
             publishSnapshot()
         }
     }
@@ -732,6 +849,8 @@ class DeviceConnectService(
                 val rawItems = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { o -> TransferQueueItem.fromJson(o, it) } }
                 val validItems = DcValidation.validateItems(rawItems)
                 val now = Instant.now().toString()
+                val autoAcceptTx = trusted.autoAcceptDownloads
+                val initialStatus = if (autoAcceptTx) TransferStatus.RECEIVED else TransferStatus.AWAITING_APPROVAL
                 val existing = db.getTransfer(tid)
                 val isNew = existing == null
                 if (isNew) {
@@ -740,15 +859,20 @@ class DeviceConnectService(
                         direction = "incoming",
                         peerDeviceId = peerId,
                         peerDeviceName = senderName,
-                        status = TransferStatus.AWAITING_APPROVAL,
+                        status = initialStatus,
                         items = validItems,
                         itemCount = validItems.size,
                         createdAt = now,
                         updatedAt = now,
-                        message = "Waiting for your review and approval.",
+                        message = if (autoAcceptTx) "Received; validating automatically." else "Waiting for your review and approval.",
                     )
                     db.recordTransfer(rec)
-                    notifier.notifyEvent("device_connect", "Incoming download queue", "$senderName sent ${validItems.size} item(s).")
+                    if (autoAcceptTx) {
+                        Log.i(TAG, "stage=queue_auto_accept device=$peerId items=${validItems.size}")
+                        onAutoAcceptTransfer?.invoke(tid)
+                    } else {
+                        notifier.notifyEvent("device_connect", "Incoming download queue", "$senderName sent ${validItems.size} item(s).")
+                    }
                     publishSnapshot()
                 }
                 writeEncrypted(
@@ -758,10 +882,17 @@ class DeviceConnectService(
                     JSONObject().apply {
                         put("type", "transfer_ack")
                         put("transfer_id", tid)
-                        put("status", (existing?.status ?: TransferStatus.AWAITING_APPROVAL).wire)
+                        put("status", (existing?.status ?: initialStatus).wire)
                         put("item_count", validItems.size)
                         put("duplicate", !isNew)
-                        put("message", if (isNew) "Received and awaiting approval." else "Duplicate ignored (idempotent).")
+                        put(
+                            "message",
+                            when {
+                                !isNew -> "Duplicate ignored (idempotent)."
+                                autoAcceptTx -> "Received; automatically accepting from trusted device."
+                                else -> "Received and awaiting approval."
+                            },
+                        )
                     },
                 )
             }
@@ -793,23 +924,27 @@ class DeviceConnectService(
     }
 
     private fun upsertTrustedDevice(dev: TrustedDevice) {
-        val list = prefs.loadPairedDevices().toMutableList()
-        val idx = list.indexOfFirst { it.deviceId == dev.deviceId }
-        if (idx >= 0) list[idx] = dev else list.add(dev)
-        prefs.savePairedDevices(list)
+        prefs.updatePairedDevices { list ->
+            val next = list.toMutableList()
+            val idx = next.indexOfFirst { it.deviceId == dev.deviceId }
+            if (idx >= 0) next[idx] = dev else next.add(dev)
+            next
+        }
     }
 
     private fun touchDevice(deviceId: String, host: String, port: Int?) {
-        val list = prefs.loadPairedDevices().toMutableList()
-        val idx = list.indexOfFirst { it.deviceId == deviceId }
-        if (idx >= 0) {
-            val cur = list[idx]
-            list[idx] = cur.copy(
-                lastConnectedAt = Instant.now().toString(),
-                lastHost = host,
-                lastPort = port ?: cur.lastPort,
-            )
-            prefs.savePairedDevices(list)
+        prefs.updatePairedDevices { list ->
+            list.map { cur ->
+                if (cur.deviceId == deviceId) {
+                    cur.copy(
+                        lastConnectedAt = Instant.now().toString(),
+                        lastHost = host,
+                        lastPort = port ?: cur.lastPort,
+                    )
+                } else {
+                    cur
+                }
+            }
         }
     }
 
@@ -877,40 +1012,53 @@ class DeviceConnectService(
         return JSONObject(String(pt, StandardCharsets.UTF_8))
     }
 
-    private fun publishSnapshot() {
-        val pairedRaw = prefs.loadPairedDevices()
-        val pairedIds = pairedRaw.map { it.deviceId }.toSet()
-        val pairedViews = pairedRaw.map { d ->
-            val disc = discovered[d.deviceId]
-            PairedDeviceView(
-                deviceId = d.deviceId,
-                deviceName = d.deviceName,
-                deviceType = d.deviceType,
-                fingerprint = d.fingerprint,
-                lastHost = disc?.host ?: d.lastHost,
-                lastPort = disc?.port ?: d.lastPort,
-                pairedAt = d.pairedAt,
-                lastConnectedAt = d.lastConnectedAt,
-                online = (disc?.online == true) && !d.requiresRepair,
-                requiresRepair = d.requiresRepair,
+    private fun publishSnapshot() = synchronized(snapshotLock) {
+        try {
+            val pairedRaw = prefs.loadPairedDevices().distinctBy { it.deviceId }
+            val pairedIds = pairedRaw.map { it.deviceId }.toSet()
+            val pairedViews = pairedRaw.map { d ->
+                val disc = discovered[d.deviceId]
+                PairedDeviceView(
+                    deviceId = d.deviceId,
+                    deviceName = d.deviceName,
+                    deviceType = d.deviceType,
+                    fingerprint = d.fingerprint,
+                    lastHost = disc?.host ?: d.lastHost,
+                    lastPort = disc?.port ?: d.lastPort,
+                    pairedAt = d.pairedAt,
+                    lastConnectedAt = d.lastConnectedAt,
+                    online = (disc?.online == true) && !d.requiresRepair,
+                    requiresRepair = d.requiresRepair,
+                    autoAcceptDownloads = d.autoAcceptDownloads,
+                )
+            }
+            val discViews = discovered.values
+                .distinctBy { it.deviceId }
+                .map { it.copy(paired = it.deviceId in pairedIds) }
+                .sortedBy { it.deviceName }
+            val transfers = db.listTransfers(100).distinctBy { it.transferId }
+            _snapshot.value = DeviceConnectSnapshot(
+                enabled = prefs.deviceConnectEnabled,
+                running = serverSocket != null,
+                deviceId = prefs.deviceId.orEmpty(),
+                deviceName = prefs.deviceName,
+                fingerprint = runCatching { localFingerprint() }.getOrDefault(""),
+                port = serverSocket?.localPort ?: 0,
+                pinConfigured = pinConfigured(),
+                autoAcceptPairing = prefs.autoAcceptPairing,
+                lastError = lastError,
+                discoveredDevices = discViews,
+                pairedDevices = pairedViews,
+                pendingPairings = pendingRequests.values.toList(),
+                incomingTransfers = transfers.filter { it.direction == "incoming" },
+                outgoingTransfers = transfers.filter { it.direction == "outgoing" },
             )
+        } catch (e: Exception) {
+            Log.e(TAG, "stage=publish_snapshot exception=${e.javaClass.simpleName} message=${sanitizeError(e.message)}")
         }
-        val discViews = discovered.values.map { it.copy(paired = it.deviceId in pairedIds) }.sortedBy { it.deviceName }
-        val transfers = db.listTransfers(100)
-        _snapshot.value = DeviceConnectSnapshot(
-            enabled = prefs.deviceConnectEnabled,
-            running = serverSocket != null,
-            deviceId = prefs.deviceId.orEmpty(),
-            deviceName = prefs.deviceName,
-            fingerprint = runCatching { localFingerprint() }.getOrDefault(""),
-            port = serverSocket?.localPort ?: 0,
-            pinConfigured = pinConfigured(),
-            lastError = lastError,
-            discoveredDevices = discViews,
-            pairedDevices = pairedViews,
-            pendingPairings = pendingRequests.values.toList(),
-            incomingTransfers = transfers.filter { it.direction == "incoming" },
-            outgoingTransfers = transfers.filter { it.direction == "outgoing" },
-        )
+    }
+
+    companion object {
+        private const val TAG = "ImdDeviceConnect"
     }
 }

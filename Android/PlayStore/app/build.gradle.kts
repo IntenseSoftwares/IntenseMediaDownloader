@@ -11,9 +11,28 @@ val localProps = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) file.inputStream().use { load(it) }
 }
+val keystoreProps = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
 
-val keystorePath: String? = localProps.getProperty("storeFile")
-val hasReleaseSigning = !keystorePath.isNullOrBlank() && file(keystorePath).isFile
+val keystorePath: String? = System.getenv("IMD_PLAYSTORE_KEYSTORE_PATH")
+    ?: keystoreProps.getProperty("storeFile")
+    ?: localProps.getProperty("storeFile")
+val keystorePassword: String? = System.getenv("IMD_PLAYSTORE_KEYSTORE_PASSWORD")
+    ?: keystoreProps.getProperty("storePassword")
+    ?: localProps.getProperty("storePassword")
+val signingKeyAlias: String? = System.getenv("IMD_PLAYSTORE_KEY_ALIAS")
+    ?: keystoreProps.getProperty("keyAlias")
+    ?: localProps.getProperty("keyAlias")
+val signingKeyPassword: String? = System.getenv("IMD_PLAYSTORE_KEY_PASSWORD")
+    ?: keystoreProps.getProperty("keyPassword")
+    ?: localProps.getProperty("keyPassword")
+val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
+    !keystorePassword.isNullOrBlank() &&
+    !signingKeyAlias.isNullOrBlank() &&
+    !signingKeyPassword.isNullOrBlank() &&
+    file(keystorePath).isFile
 
 android {
     namespace = "com.intensesoftwares.intensemediadownloader.playstore"
@@ -23,8 +42,8 @@ android {
         applicationId = "com.intensesoftwares.intensemediadownloader.playstore"
         minSdk = 26
         targetSdk = 36
-        versionCode = 50001
-        versionName = "5.0.1"
+        versionCode = 50002
+        versionName = "5.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -33,9 +52,9 @@ android {
         if (hasReleaseSigning) {
             create("release") {
                 storeFile = file(keystorePath!!)
-                storePassword = localProps.getProperty("storePassword")
-                keyAlias = localProps.getProperty("keyAlias")
-                keyPassword = localProps.getProperty("keyPassword")
+                storePassword = keystorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
             }
         }
     }

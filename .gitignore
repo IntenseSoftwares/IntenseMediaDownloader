@@ -56,6 +56,8 @@ Android/*/.gradle/
 Android/*/app/build/
 Android/*/build/
 Android/*/local.properties
+Android/*/keystore.properties
+keystore.properties
 *.jks
 *.keystore
 *.apk

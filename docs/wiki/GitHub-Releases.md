@@ -11,11 +11,11 @@ Automated releases are built and published from `.github/workflows/release.yml` 
 - `latest.json` (Ed25519-signed Tauri updater manifest)
 - `SHA256SUMS.txt`
 
-### Android Uncensored
-- `Intense-Media-Downloader-Android-Uncensored.apk` (stable alias)
-- `Intense-Media-Downloader-<version>-Android-Uncensored*.apk` (universal + `arm64-v8a` split; labeled `-dev` if debug-signed when release keystore secrets are not configured)
-- `Intense-Media-Downloader-<version>-Android-Uncensored.aab` (only when production release signing secrets are configured)
-- `SHA256SUMS-Android-Uncensored.txt`
+### Android Uncensored (`Intense Media Downloader +`)
+- `Intense-Media-Downloader-Plus-Android-Uncensored.apk` (stable alias)
+- `Intense-Media-Downloader-Plus-<version>-Android-Uncensored*.apk` (universal + `arm64-v8a` split; labeled `-dev` if debug-signed when release keystore secrets are not configured)
+- `Intense-Media-Downloader-Plus-<version>-Android-Uncensored.aab` (only when production release signing secrets are configured)
+- `SHA256SUMS-Android-Uncensored-Plus.txt`
 
 ### Android Play Store
 `Android/PlayStore/` is **never** built by GitHub Actions. It stays source-only for manual Android Studio compilation and signing.

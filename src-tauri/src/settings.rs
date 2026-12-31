@@ -125,6 +125,8 @@ pub struct AppSettings {
     pub device_connect_enabled: bool,
     pub device_connect_name: String,
     pub device_connect_port: u16,
+    #[serde(default)]
+    pub device_connect_auto_accept_pairing: bool,
 
     // Quality of Life
     pub clipboard_watch_enabled: bool,
@@ -273,6 +275,7 @@ impl Default for AppSettings {
             device_connect_enabled: false,
             device_connect_name: default_device_name(),
             device_connect_port: 47_831,
+            device_connect_auto_accept_pairing: false,
 
             clipboard_watch_enabled: false,
             clipboard_consent_granted: false,

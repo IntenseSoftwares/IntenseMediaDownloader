@@ -205,6 +205,10 @@ export const api = {
   dcDisable: () => invoke<DeviceConnectStatus>('dc_disable'),
   dcUpdateName: (name: string) => invoke<DeviceConnectStatus>('dc_update_name', { name }),
   dcChangePin: (newPin: string) => invoke<DeviceConnectStatus>('dc_change_pin', { newPin }),
+  dcSetAutoAcceptPairing: (enabled: boolean) =>
+    invoke<DeviceConnectStatus>('dc_set_auto_accept_pairing', { enabled }),
+  dcSetDeviceAutoAcceptDownloads: (deviceId: string, enabled: boolean) =>
+    invoke<DeviceConnectStatus>('dc_set_device_auto_accept_downloads', { deviceId, enabled }),
   dcPairDevice: (
     deviceId: string,
     pin: string,

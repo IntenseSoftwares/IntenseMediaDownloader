@@ -1,11 +1,11 @@
 # Intense Media Downloader Wiki
 
-Welcome to the documentation wiki for **Intense Media Downloader v5.0.0** — a free, open-source Windows and Android media downloader ecosystem with no ads and no telemetry, published by **Parijat Das, Intense Softwares**.
+Welcome to the documentation wiki for **Intense Media Downloader v5.0.2** — a free, open-source Windows and Android media downloader ecosystem with no ads and no telemetry, published by **Parijat Das, Intense Softwares**.
 
 ## Platforms & Editions
 
 - **[[Windows Application]]** — Windows 10 & 11 (x64), NSIS installer (`.exe`) and Portable `.zip` with signed auto-updates.
-- **[[Android Uncensored]]** — Full-featured native Android app (`com.intensesoftwares.intensemediadownloader`), automatically built by GitHub Actions.
+- **[[Android Uncensored]]** — **Intense Media Downloader +** (`com.intensesoftwares.intensemediadownloader`), saving to public `Download/IMD/` and automatically built by GitHub Actions.
 - **[[Android Play Store]]** — Separate source-only Android Studio project (`com.intensesoftwares.intensemediadownloader.playstore`) — not yet published on Google Play, never built by CI.
 - **[[GitHub Releases]]** — Automated Windows and Android Uncensored release artifacts and checksums.
 

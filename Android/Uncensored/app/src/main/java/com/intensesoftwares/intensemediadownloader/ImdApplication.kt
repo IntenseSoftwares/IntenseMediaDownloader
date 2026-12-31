@@ -1,6 +1,7 @@
 package com.intensesoftwares.intensemediadownloader
 
 import android.app.Application
+import android.util.Log
 import com.intensesoftwares.intensemediadownloader.data.ImdDatabase
 import com.intensesoftwares.intensemediadownloader.data.PreferencesStore
 import com.intensesoftwares.intensemediadownloader.deviceconnect.DeviceConnectService
@@ -9,6 +10,7 @@ import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferStatus
 import com.intensesoftwares.intensemediadownloader.engine.ConverterEngine
 import com.intensesoftwares.intensemediadownloader.engine.DirectHlsEngine
 import com.intensesoftwares.intensemediadownloader.engine.DownloadForegroundService
+import com.intensesoftwares.intensemediadownloader.engine.MediaStorageHelper
 import com.intensesoftwares.intensemediadownloader.engine.UrlClassifier
 import com.intensesoftwares.intensemediadownloader.engine.YtDlpEngine
 import com.intensesoftwares.intensemediadownloader.model.DownloadJob
@@ -16,12 +18,18 @@ import com.intensesoftwares.intensemediadownloader.model.JobStatus
 import com.intensesoftwares.intensemediadownloader.model.MediaMode
 import com.intensesoftwares.intensemediadownloader.model.RouteKind
 import com.intensesoftwares.intensemediadownloader.notify.NotificationHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 class ImdApplication : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val transferLock = Any()
     lateinit var prefs: PreferencesStore
         private set
     lateinit var db: ImdDatabase
@@ -51,7 +59,23 @@ class ImdApplication : Application() {
         ytDlpEngine = YtDlpEngine(this)
         converterEngine = ConverterEngine(this)
         deviceConnect = DeviceConnectService(this, prefs, db, notifications)
+        deviceConnect.onAutoAcceptTransfer = { tid ->
+            appScope.launch {
+                val queued = acceptIncomingTransfer(tid)
+                val rec = db.getTransfer(tid)
+                val peer = rec?.peerDeviceName ?: "paired device"
+                notifications.notifyEvent(
+                    "device_connect",
+                    "Auto-accepted download queue",
+                    "Queued $queued item(s) from $peer.",
+                )
+            }
+        }
         _jobs.value = db.listJobs(300)
+        appScope.launch {
+            runCatching { MediaStorageHelper.cleanupStaleTempDirs(this@ImdApplication) }
+                .onFailure { Log.w("ImdApp", "Temp cleanup failed: ${it.javaClass.simpleName}") }
+        }
         // Only start LAN listener if user explicitly enabled Device Connect previously.
         deviceConnect.startIfEnabled()
     }
@@ -94,7 +118,21 @@ class ImdApplication : Application() {
         DownloadForegroundService.enqueue(this, reset.id)
     }
 
+    fun cancelJob(id: String) {
+        val current = _jobs.value.firstOrNull { it.id == id } ?: return
+        if (current.status.isTerminal) return
+        DownloadForegroundService.cancel(this, id)
+        updateJob(
+            current.copy(
+                status = JobStatus.CANCELLED,
+                errorMessage = "Cancelled by user.",
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
     fun removeJob(id: String) {
+        DownloadForegroundService.cancel(this, id)
         db.deleteJob(id)
         _jobs.value = db.listJobs(300)
     }
@@ -108,9 +146,9 @@ class ImdApplication : Application() {
      * Re-classifies every URL in an accepted incoming Device Connect transfer locally
      * (never trusts client_category_hint) and adds valid items to the foreground queue.
      */
-    fun acceptIncomingTransfer(transferId: String): Int {
+    fun acceptIncomingTransfer(transferId: String): Int = synchronized(transferLock) {
         val rec = db.getTransfer(transferId) ?: return 0
-        if (rec.status != TransferStatus.AWAITING_APPROVAL) return 0
+        if (rec.status != TransferStatus.AWAITING_APPROVAL && rec.status != TransferStatus.RECEIVED) return 0
         var queued = 0
         for (item: TransferQueueItem in rec.items) {
             val route = UrlClassifier.classify(item.url)
@@ -131,6 +169,6 @@ class ImdApplication : Application() {
             "Queued $queued of ${rec.itemCount} item(s) locally.",
             queued,
         )
-        return queued
+        queued
     }
 }

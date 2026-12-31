@@ -33,8 +33,8 @@ android {
         applicationId = "com.intensesoftwares.intensemediadownloader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 50001
-        versionName = "5.0.1"
+        versionCode = 50002
+        versionName = "5.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

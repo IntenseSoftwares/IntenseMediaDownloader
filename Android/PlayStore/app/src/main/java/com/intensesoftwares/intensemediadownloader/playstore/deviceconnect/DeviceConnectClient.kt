@@ -115,7 +115,9 @@ class DeviceConnectClient(private val prefs: PlayStorePrefs) {
                 val pend = readFrame(inp)
                 if (pend.optString("type") == "error") error(pend.optString("message", "Authentication failed."))
                 val sas = computeSas(tr)
-                onSasReady(sas)
+                withContext(Dispatchers.Main) {
+                    onSasReady(sas)
+                }
 
                 sock.soTimeout = 95_000
                 val res = readFrame(inp)
@@ -126,10 +128,11 @@ class DeviceConnectClient(private val prefs: PlayStorePrefs) {
                     writeFrame(out, JSONObject().put("type", "pair_ack").put("accepted", false))
                     error("Pairing rejected on Windows device.")
                 }
-                val sharedB64 = payload.optString("shared_pairing_secret_b64")
+                val sharedB64 = payload.optString("shared_pairing_secret_b64").trim()
+                val sharedBytes = b64d(sharedB64, 32)
                 writeFrame(out, JSONObject().put("type", "pair_ack").put("accepted", true))
                 val fp = MessageDigest.getInstance("SHA-256").digest(peerEd).take(8).joinToString("") { "%02x".format(it) }
-                val dev = PairedWindowsDevice(peerId, peerName, peerType, peerEdB64, fp, sharedB64, host.trim(), port)
+                val dev = PairedWindowsDevice(peerId, peerName, peerType, peerEdB64, fp, b64(sharedBytes), host.trim(), port)
                 val list = prefs.loadPaired().filterNot { it.deviceId == peerId }.toMutableList()
                 list.add(dev)
                 prefs.savePaired(list)

@@ -754,6 +754,7 @@ export interface AppSettings {
   device_connect_enabled: boolean;
   device_connect_name: string;
   device_connect_port: number;
+  device_connect_auto_accept_pairing?: boolean;
 
   clipboard_watch_enabled: boolean;
   clipboard_consent_granted: boolean;
@@ -1507,6 +1508,7 @@ export interface PairedDeviceView {
   last_connected_at: string | null;
   online: boolean;
   requires_repair: boolean;
+  auto_accept_downloads: boolean;
 }
 
 export interface PendingPairingRequest {
@@ -1560,6 +1562,7 @@ export interface DeviceConnectStatus {
   fingerprint: string;
   port: number;
   pin_configured: boolean;
+  auto_accept_pairing: boolean;
   last_error: string | null;
   discovered_devices: DiscoveredDevice[];
   paired_devices: PairedDeviceView[];

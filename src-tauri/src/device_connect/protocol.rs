@@ -59,6 +59,8 @@ pub struct PairedDeviceView {
     pub last_connected_at: Option<String>,
     pub online: bool,
     pub requires_repair: bool,
+    #[serde(default)]
+    pub auto_accept_downloads: bool,
 }
 
 /// Public summary of local Device Connect state (never exposes PIN, hash, or private keys).
@@ -72,6 +74,8 @@ pub struct DeviceConnectStatus {
     pub fingerprint: String,
     pub port: u16,
     pub pin_configured: bool,
+    #[serde(default)]
+    pub auto_accept_pairing: bool,
     pub last_error: Option<String>,
     pub discovered_devices: Vec<DiscoveredDevice>,
     pub paired_devices: Vec<PairedDeviceView>,

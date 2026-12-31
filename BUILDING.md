@@ -66,3 +66,23 @@ Local packaging is optional because releases are built exclusively on GitHub run
 ```powershell
 npm run tauri build
 ```
+
+## Building Android Editions
+
+### Android Uncensored (`Intense Media Downloader +`)
+
+Built automatically by GitHub Actions (`android_uncensored` job in `.github/workflows/release.yml`), or locally with JDK 17/21 and Android SDK 35:
+
+```powershell
+cd Android\Uncensored
+.\gradlew.bat assembleDebug
+```
+
+### Android Play Store Edition (Manual Only — Never Built in CI)
+
+Open `Android/PlayStore/` directly in Android Studio (`compileSdk = 36`, `targetSdk = 36`, JDK 17/21, Gradle 8.14.3).
+
+To configure release signing:
+1. Generate your upload keystore (`keytool -genkeypair -v -keystore imd-playstore-upload.jks -keyalg RSA -keysize 4096 -validity 10000 -alias upload`).
+2. Copy `Android/PlayStore/keystore.properties.example` to `Android/PlayStore/keystore.properties` (gitignored) and enter `storeFile`, `storePassword`, `keyAlias`, and `keyPassword` — or set the `IMD_PLAYSTORE_*` environment variables.
+3. Run `.\gradlew.bat bundleRelease assembleRelease` (or **Build → Generate Signed App Bundle / APK** in Android Studio).

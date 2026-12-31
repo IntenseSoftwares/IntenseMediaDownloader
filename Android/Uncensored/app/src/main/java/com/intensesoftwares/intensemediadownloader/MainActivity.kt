@@ -2,8 +2,10 @@ package com.intensesoftwares.intensemediadownloader
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -17,6 +19,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferQueueItem
 import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferStatus
 import com.intensesoftwares.intensemediadownloader.ui.screens.*
@@ -44,10 +50,59 @@ class MainActivity : ComponentActivity() {
             var reviewTransferId by remember { mutableStateOf<String?>(null) }
             var sendStatus by remember { mutableStateOf<String?>(null) }
 
+            var hasNotifPermission by remember { mutableStateOf(app.notifications.hasNotificationPermission()) }
+            var notifPermanentlyDenied by remember {
+                mutableStateOf(
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !hasNotifPermission &&
+                        app.prefs.notificationPermissionRequestedOnce &&
+                        !ActivityCompat.shouldShowRequestPermissionRationale(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS),
+                )
+            }
+            var showStartupNotifRationale by remember {
+                mutableStateOf(
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !hasNotifPermission &&
+                        !app.prefs.notificationPromptShown,
+                )
+            }
+
+            fun refreshNotifState() {
+                val granted = app.notifications.hasNotificationPermission()
+                hasNotifPermission = granted
+                notifPermanentlyDenied = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !granted &&
+                    app.prefs.notificationPermissionRequestedOnce &&
+                    !ActivityCompat.shouldShowRequestPermissionRationale(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS)
+            }
+
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        refreshNotifState()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
             val notifPermissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission(),
-            ) {
-                app.notifications.ensureChannels()
+            ) { granted ->
+                app.prefs.notificationPermissionRequestedOnce = true
+                if (granted && !hasNotifPermission) {
+                    app.notifications.ensureChannels()
+                }
+                refreshNotifState()
+            }
+
+            fun openAppSettings() {
+                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", packageName, null)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { startActivity(intent) }
             }
 
             ImdTheme(themeMode = themeMode) {
@@ -89,31 +144,70 @@ class MainActivity : ComponentActivity() {
                                     themeMode = it
                                     app.prefs.themeMode = it
                                 },
+                                hasNotificationPermission = hasNotifPermission,
+                                notificationPermanentlyDenied = notifPermanentlyDenied,
                                 onRequestNotificationPermission = {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        app.prefs.notificationPromptShown = true
                                         notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                     }
                                 },
+                                onOpenAppSettings = { openAppSettings() },
                             )
                         }
                     }
                 }
 
-                // Incoming pairing SAS confirmation dialog
+                // First-launch notification permission explanation (Android 13+ only, shown once).
+                if (showStartupNotifRationale && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    AlertDialog(
+                        onDismissRequest = {
+                            app.prefs.notificationPromptShown = true
+                            showStartupNotifRationale = false
+                        },
+                        title = { Text("Enable notifications?") },
+                        text = {
+                            Text(
+                                "${getString(R.string.app_name)} uses notifications to show download progress, completed queues, failures, and incoming Device Connect requests. You can still use the app if you decline.",
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    app.prefs.notificationPromptShown = true
+                                    showStartupNotifRationale = false
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                },
+                            ) { Text("Allow") }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = {
+                                    app.prefs.notificationPromptShown = true
+                                    showStartupNotifRationale = false
+                                },
+                            ) { Text("Not now") }
+                        },
+                    )
+                }
+
+                // Incoming or outgoing pairing SAS confirmation dialog
                 val incomingPair = dcSnap.pendingPairings.firstOrNull { it.direction == "incoming" }
+                val outgoingPair = dcSnap.pendingPairings.firstOrNull { it.direction == "outgoing" }
                 if (incomingPair != null) {
                     AlertDialog(
                         onDismissRequest = { app.deviceConnect.respondToPairing(incomingPair.requestId, false) },
                         title = { Text("Confirm device pairing") },
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("${incomingPair.peerDeviceName} (${incomingPair.peerDeviceType}) wants to pair.")
+                                Text("${incomingPair.peerDeviceName} (${incomingPair.peerDeviceType}) wants to pair with ${getString(R.string.app_name)}.")
                                 Text(
                                     "${incomingPair.sasCode.take(3)} ${incomingPair.sasCode.drop(3)}",
                                     style = MaterialTheme.typography.headlineMedium,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold,
                                 )
+                                Text("ID: ${incomingPair.peerDeviceId} · Key: ${incomingPair.peerFingerprint}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
                                 Text("Only accept if this 6-digit code matches the other device.", style = MaterialTheme.typography.bodySmall)
                             }
                         },
@@ -124,12 +218,30 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = { app.deviceConnect.respondToPairing(incomingPair.requestId, false) }) { Text("Reject") }
                         },
                     )
+                } else if (outgoingPair != null) {
+                    AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text("Verify pairing code") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Confirm this 6-digit code matches ${outgoingPair.peerDeviceName}:")
+                                Text(
+                                    "${outgoingPair.sasCode.take(3)} ${outgoingPair.sasCode.drop(3)}",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text("Waiting for acceptance on ${outgoingPair.peerDeviceName}…", style = MaterialTheme.typography.bodySmall)
+                            }
+                        },
+                        confirmButton = {},
+                    )
                 }
 
                 // Incoming queue transfer review dialog
-                val awaitingTx = reviewTransferId?.let { id -> dcSnap.incomingTransfers.firstOrNull { it.transferId == id } }
+                val awaitingTx = reviewTransferId?.let { id -> dcSnap.incomingTransfers.firstOrNull { it.transferId == id && it.status == TransferStatus.AWAITING_APPROVAL } }
                     ?: dcSnap.incomingTransfers.firstOrNull { it.status == TransferStatus.AWAITING_APPROVAL }
-                if (awaitingTx != null && incomingPair == null) {
+                if (awaitingTx != null && incomingPair == null && outgoingPair == null && !showStartupNotifRationale) {
                     AlertDialog(
                         onDismissRequest = { reviewTransferId = null },
                         title = { Text("Incoming download queue") },

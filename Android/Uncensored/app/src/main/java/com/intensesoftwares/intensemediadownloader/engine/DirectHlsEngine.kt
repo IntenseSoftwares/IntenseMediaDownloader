@@ -1,7 +1,7 @@
 package com.intensesoftwares.intensemediadownloader.engine
 
 import android.content.Context
-import android.os.Environment
+import com.intensesoftwares.intensemediadownloader.model.RouteKind
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -9,6 +9,7 @@ import java.io.FileOutputStream
 import java.net.InetAddress
 import java.net.URI
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.cancellation.CancellationException
 
 data class HlsInspectInfo(
     val isMaster: Boolean,
@@ -24,16 +25,13 @@ class DirectHlsEngine(private val context: Context) {
         .followRedirects(true)
         .build()
 
-    fun outputRoot(): File {
-        val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-        return File(base, "IntenseMediaDownloader").apply { mkdirs() }
-    }
-
     private fun rejectPrivateHost(url: String) {
         val host = URI(url).host ?: error("Missing URL host.")
-        val addr = InetAddress.getByName(host)
-        if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress) {
-            error("Private/local network URLs are blocked by default for safety.")
+        val addresses = InetAddress.getAllByName(host)
+        for (addr in addresses) {
+            if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress) {
+                error("Private/local network URLs are blocked by default for safety.")
+            }
         }
     }
 
@@ -66,55 +64,77 @@ class DirectHlsEngine(private val context: Context) {
         return HlsInspectInfo(isMaster, drm, variants, segments.size)
     }
 
-    fun downloadDirect(url: String, preferredName: String?, onProgress: (Int) -> Unit): File {
+    fun downloadDirect(
+        jobId: String,
+        url: String,
+        preferredName: String?,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Int) -> Unit,
+    ): PublishedMedia {
         rejectPrivateHost(url)
-        val name = sanitizeName(
-            preferredName?.takeIf { it.isNotBlank() }
-                ?: URI(url).path.substringAfterLast('/').ifBlank { "download_${System.currentTimeMillis()}" },
-        )
-        val dest = uniqueFile(File(outputRoot(), name))
-        val part = File(dest.parentFile, "${dest.name}.part")
+        val urlLeaf = runCatching { URI(url).path.orEmpty().substringAfterLast('/') }.getOrDefault("")
+        val baseName = preferredName?.takeIf { it.isNotBlank() && !it.endsWith(" item") }
+            ?: urlLeaf.ifBlank { "download_${System.currentTimeMillis()}" }
+        val tempDir = MediaStorageHelper.tempWorkDir(context, jobId)
+        val name = MediaStorageHelper.sanitizeFileName(baseName)
+        val part = File(tempDir, "$name.part")
         val existingBytes = if (part.exists()) part.length() else 0L
 
         val reqBuilder = Request.Builder().url(url)
         if (existingBytes > 0L) reqBuilder.header("Range", "bytes=$existingBytes-")
 
-        client.newCall(reqBuilder.build()).execute().use { resp ->
-            if (!resp.isSuccessful && resp.code != 206) {
-                error("HTTP ${resp.code}: ${resp.message}")
-            }
-            val body = resp.body ?: error("Empty response body.")
-            val append = resp.code == 206 && existingBytes > 0L
-            val total = if (append) existingBytes + body.contentLength() else body.contentLength()
-            var written = if (append) existingBytes else 0L
+        var contentTypeHint: String? = null
+        try {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 206) {
+                    error("HTTP ${resp.code}: ${resp.message}")
+                }
+                contentTypeHint = resp.header("Content-Type")
+                val body = resp.body ?: error("Empty response body.")
+                val append = resp.code == 206 && existingBytes > 0L
+                val total = if (append) existingBytes + body.contentLength() else body.contentLength()
+                var written = if (append) existingBytes else 0L
 
-            body.byteStream().use { ins ->
-                FileOutputStream(part, append).use { out ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val n = ins.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        written += n
-                        if (total > 0L) {
-                            onProgress(((written * 100L) / total).toInt().coerceIn(0, 99))
+                body.byteStream().use { ins ->
+                    FileOutputStream(part, append).use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            if (isCancelled()) throw CancellationException("Download cancelled.")
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            written += n
+                            if (total > 0L) {
+                                onProgress(((written * 100L) / total).toInt().coerceIn(0, 95))
+                            }
                         }
                     }
                 }
             }
+            if (isCancelled()) throw CancellationException("Download cancelled.")
+            val published = MediaStorageHelper.publishFile(
+                context = context,
+                sourceFile = part,
+                subfolder = MediaStorageHelper.categoryFolder(RouteKind.DIRECT),
+                preferredName = name,
+                mimeHint = contentTypeHint,
+            )
+            onProgress(100)
+            return published
+        } finally {
+            runCatching { tempDir.deleteRecursively() }
         }
-        if (!part.renameTo(dest)) {
-            part.copyTo(dest, overwrite = true)
-            part.delete()
-        }
-        onProgress(100)
-        return dest
     }
 
-    fun downloadHls(url: String, onProgress: (Int) -> Unit): File {
+    fun downloadHls(
+        jobId: String,
+        url: String,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (Int) -> Unit,
+    ): PublishedMedia {
         val info = inspectHls(url)
         if (info.isEncryptedDrm) {
-            error("DRM or encrypted HLS stream detected. Intense Media Downloader does not bypass DRM.")
+            error("DRM or encrypted HLS stream detected. Intense Media Downloader + does not bypass DRM.")
         }
         val mediaUrl = if (info.isMaster) {
             info.variants.firstOrNull() ?: error("No playable variant found in HLS master playlist.")
@@ -131,35 +151,35 @@ class DirectHlsEngine(private val context: Context) {
             .map { resolveRelative(mediaUrl, it) }
         if (segUrls.isEmpty()) error("No media segments found in HLS playlist.")
 
-        val outFile = uniqueFile(File(outputRoot(), "hls_${System.currentTimeMillis()}.ts"))
-        FileOutputStream(outFile).use { out ->
-            segUrls.forEachIndexed { idx, seg ->
-                client.newCall(Request.Builder().url(seg).build()).execute().use { r ->
-                    if (!r.isSuccessful) error("Segment ${idx + 1} failed with HTTP ${r.code}.")
-                    r.body?.byteStream()?.copyTo(out)
+        val tempDir = MediaStorageHelper.tempWorkDir(context, jobId)
+        val fileName = "hls_${System.currentTimeMillis()}.ts"
+        val tempFile = File(tempDir, fileName)
+        try {
+            FileOutputStream(tempFile).use { out ->
+                segUrls.forEachIndexed { idx, seg ->
+                    if (isCancelled()) throw CancellationException("Download cancelled.")
+                    client.newCall(Request.Builder().url(seg).build()).execute().use { r ->
+                        if (!r.isSuccessful) error("Segment ${idx + 1} failed with HTTP ${r.code}.")
+                        r.body?.byteStream()?.copyTo(out)
+                    }
+                    onProgress((((idx + 1) * 95) / segUrls.size).coerceIn(0, 95))
                 }
-                onProgress((((idx + 1) * 100) / segUrls.size).coerceIn(0, 99))
             }
+            if (isCancelled()) throw CancellationException("Download cancelled.")
+            val published = MediaStorageHelper.publishFile(
+                context = context,
+                sourceFile = tempFile,
+                subfolder = MediaStorageHelper.categoryFolder(RouteKind.M3U8),
+                preferredName = fileName,
+                mimeHint = "video/mp2t",
+            )
+            onProgress(100)
+            return published
+        } finally {
+            runCatching { tempDir.deleteRecursively() }
         }
-        onProgress(100)
-        return outFile
     }
 
     private fun resolveRelative(base: String, ref: String): String =
         runCatching { URI(base).resolve(ref).toString() }.getOrDefault(ref)
-
-    private fun sanitizeName(raw: String): String =
-        raw.replace(Regex("""[\\/:*?"<>|]"""), "_").take(100).ifBlank { "download" }
-
-    private fun uniqueFile(file: File): File {
-        if (!file.exists()) return file
-        val stem = file.nameWithoutExtension
-        val ext = file.extension
-        for (i in 2..999) {
-            val name = if (ext.isNotEmpty()) "$stem ($i).$ext" else "$stem ($i)"
-            val candidate = File(file.parentFile, name)
-            if (!candidate.exists()) return candidate
-        }
-        return File(file.parentFile, "${stem}_${System.currentTimeMillis()}.$ext")
-    }
 }

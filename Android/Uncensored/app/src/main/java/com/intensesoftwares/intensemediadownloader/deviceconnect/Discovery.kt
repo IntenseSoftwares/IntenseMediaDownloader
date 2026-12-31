@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,6 +19,8 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 
 class DcDiscovery(
     private val context: Context,
@@ -30,6 +34,69 @@ class DcDiscovery(
     private var discListener: NsdManager.DiscoveryListener? = null
     private var udpJob: Job? = null
     private var udpSocket: DatagramSocket? = null
+    private val resolveQueue = ConcurrentLinkedQueue<Pair<NsdServiceInfo, String>>()
+    private val resolving = AtomicBoolean(false)
+
+    private fun drainResolveQueue() {
+        if (!resolving.compareAndSet(false, true)) return
+        val next = resolveQueue.poll()
+        if (next == null) {
+            resolving.set(false)
+            return
+        }
+        val (service, localDeviceId) = next
+        try {
+            @Suppress("DEPRECATION")
+            nsd.resolveService(
+                service,
+                object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                        Log.d(TAG, "mDNS resolve failed errorCode=$errorCode")
+                        resolving.set(false)
+                        drainResolveQueue()
+                    }
+
+                    override fun onServiceResolved(resolved: NsdServiceInfo) {
+                        try {
+                            @Suppress("DEPRECATION")
+                            val host = resolved.host ?: return
+                            if (!DcValidation.isLocalNetworkIp(host)) return
+                            val attrs = resolved.attributes ?: return
+                            val idRaw = attrs["id"]?.toString(StandardCharsets.UTF_8) ?: return
+                            val id = runCatching { DcValidation.validateDeviceId(idRaw) }.getOrNull() ?: return
+                            if (id == localDeviceId) return
+                            val hostAddr = host.hostAddress ?: return
+                            val name = attrs["name"]?.toString(StandardCharsets.UTF_8)
+                                ?.filter { !it.isISOControl() }?.trim()?.take(48)?.ifEmpty { id } ?: id
+                            val type = attrs["type"]?.toString(StandardCharsets.UTF_8)?.take(24) ?: "unknown"
+                            val fp = attrs["fp"]?.toString(StandardCharsets.UTF_8)?.take(16) ?: ""
+                            if (resolved.port !in 1024..65535) return
+                            peers[id] = DiscoveredDevice(
+                                deviceId = id,
+                                deviceName = name,
+                                deviceType = type,
+                                host = hostAddr,
+                                port = resolved.port,
+                                fingerprint = fp,
+                                source = "mdns",
+                                online = true,
+                            )
+                            onPeersChanged()
+                        } catch (e: Exception) {
+                            Log.w(TAG, "mDNS resolve handler error (${e.javaClass.simpleName}): ${e.message}")
+                        } finally {
+                            resolving.set(false)
+                            drainResolveQueue()
+                        }
+                    }
+                },
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "mDNS resolveService threw (${e.javaClass.simpleName}): ${e.message}")
+            resolving.set(false)
+            drainResolveQueue()
+        }
+    }
 
     fun start(
         deviceId: String,
@@ -71,44 +138,24 @@ class DcDiscovery(
         discListener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) {}
             override fun onServiceFound(service: NsdServiceInfo) {
-                if (service.serviceName == deviceId) return
-                runCatching {
-                    nsd.resolveService(
-                        service,
-                        object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
-                            override fun onServiceResolved(resolved: NsdServiceInfo) {
-                                val host = resolved.host ?: return
-                                if (!DcValidation.isLocalNetworkIp(host)) return
-                                val attrs = resolved.attributes
-                                val idRaw = attrs["id"]?.toString(StandardCharsets.UTF_8) ?: return
-                                val id = runCatching { DcValidation.validateDeviceId(idRaw) }.getOrNull() ?: return
-                                if (id == deviceId) return
-                                val name = attrs["name"]?.toString(StandardCharsets.UTF_8)?.take(48) ?: id
-                                val type = attrs["type"]?.toString(StandardCharsets.UTF_8)?.take(24) ?: "unknown"
-                                val fp = attrs["fp"]?.toString(StandardCharsets.UTF_8)?.take(16) ?: ""
-                                peers[id] = DiscoveredDevice(
-                                    deviceId = id,
-                                    deviceName = name,
-                                    deviceType = type,
-                                    host = host.hostAddress ?: return,
-                                    port = resolved.port,
-                                    fingerprint = fp,
-                                    source = "mdns",
-                                    online = true,
-                                )
-                                onPeersChanged()
-                            }
-                        },
-                    )
+                try {
+                    if (service.serviceName == deviceId) return
+                    resolveQueue.offer(service to deviceId)
+                    drainResolveQueue()
+                } catch (e: Exception) {
+                    Log.w(TAG, "mDNS onServiceFound error (${e.javaClass.simpleName}): ${e.message}")
                 }
             }
 
             override fun onServiceLost(service: NsdServiceInfo) {
-                val id = runCatching { DcValidation.validateDeviceId(service.serviceName) }.getOrNull() ?: return
-                peers[id]?.let {
-                    peers[id] = it.copy(online = false)
-                    onPeersChanged()
+                try {
+                    val id = runCatching { DcValidation.validateDeviceId(service.serviceName) }.getOrNull() ?: return
+                    peers[id]?.let {
+                        peers[id] = it.copy(online = false)
+                        onPeersChanged()
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "mDNS onServiceLost error (${e.javaClass.simpleName}): ${e.message}")
                 }
             }
 
@@ -179,8 +226,13 @@ class DcDiscovery(
                         online = true,
                     )
                     onPeersChanged()
-                } catch (_: Exception) {
-                    if (!isActive) break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: java.net.SocketTimeoutException) {
+                    // Normal periodic timeout to re-send UDP beacon.
+                } catch (e: Exception) {
+                    if (!isActive || sock.isClosed) break
+                    Log.d(TAG, "UDP discovery receive error (${e.javaClass.simpleName})")
                     delay(100)
                 }
             }
@@ -188,6 +240,8 @@ class DcDiscovery(
     }
 
     fun stop() {
+        resolveQueue.clear()
+        resolving.set(false)
         udpJob?.cancel()
         udpJob = null
         runCatching { udpSocket?.close() }
@@ -200,5 +254,9 @@ class DcDiscovery(
             if (multicastLock?.isHeld == true) multicastLock?.release()
         }
         multicastLock = null
+    }
+
+    companion object {
+        private const val TAG = "ImdDcDiscovery"
     }
 }

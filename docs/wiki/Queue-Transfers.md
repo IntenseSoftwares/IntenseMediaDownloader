@@ -34,6 +34,14 @@ On the receiving device, a confirmation dialog appears:
 | `.m3u8` URL | M3U8 downloader |
 | Direct file URL | Universal Downloader |
 
+## Per-Device Auto-Accept Downloads (Default: OFF)
+
+Under **Paired Devices**, every trusted device has an independent checkbox:
+
+- **Automatically accept incoming download requests from this device**
+
+When enabled for a specific device, valid incoming queues from that device skip the approval dialog, re-validate every item, re-classify every URL locally, reject unsupported URLs, add valid jobs to the centralized scheduler, and send a status update back to the sender. Changing the local PIN resets this setting for invalidated devices.
+
 ## Reliability & Idempotency
 
 Every transfer uses a unique `transfer_id`. Retrying after a temporary disconnect will **not** duplicate queued items on the receiver. Statuses tracked in **Transfer History**: `Sending`, `Received`, `Awaiting approval`, `Accepted`, `Rejected`, `Failed`, `Device disconnected`.

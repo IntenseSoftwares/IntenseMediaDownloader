@@ -30,6 +30,9 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                 status TEXT NOT NULL,
                 progress_percent INTEGER NOT NULL,
                 output_path TEXT,
+                output_uri TEXT,
+                mime_type TEXT,
+                relative_path TEXT,
                 error_message TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
@@ -64,7 +67,11 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Initial v1 schema; future migrations must preserve user data.
+        if (oldVersion < 2) {
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN output_uri TEXT") }
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN mime_type TEXT") }
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN relative_path TEXT") }
+        }
     }
 
     fun upsertJob(job: DownloadJob) {
@@ -79,6 +86,9 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
             put("status", job.status.wire)
             put("progress_percent", job.progressPercent)
             put("output_path", job.outputPath)
+            put("output_uri", job.outputUri)
+            put("mime_type", job.mimeType)
+            put("relative_path", job.relativePath)
             put("error_message", job.errorMessage)
             put("created_at", job.createdAt)
             put("updated_at", job.updatedAt)
@@ -107,6 +117,9 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                         status = JobStatus.fromWire(c.getString(c.getColumnIndexOrThrow("status"))),
                         progressPercent = c.getInt(c.getColumnIndexOrThrow("progress_percent")),
                         outputPath = c.getString(c.getColumnIndexOrThrow("output_path")),
+                        outputUri = c.getColumnIndex("output_uri").takeIf { it >= 0 }?.let { c.getString(it) },
+                        mimeType = c.getColumnIndex("mime_type").takeIf { it >= 0 }?.let { c.getString(it) },
+                        relativePath = c.getColumnIndex("relative_path").takeIf { it >= 0 }?.let { c.getString(it) },
                         errorMessage = c.getString(c.getColumnIndexOrThrow("error_message")),
                         createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
                         updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at")),
@@ -266,6 +279,6 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
 
     companion object {
         private const val DB_NAME = "imd_uncensored.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

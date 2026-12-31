@@ -6,16 +6,21 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.intensesoftwares.intensemediadownloader.ImdApplication
+import com.intensesoftwares.intensemediadownloader.R
 import com.intensesoftwares.intensemediadownloader.model.DownloadJob
 import com.intensesoftwares.intensemediadownloader.model.JobStatus
 import com.intensesoftwares.intensemediadownloader.model.RouteKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Foreground download service respecting Android background execution limits.
@@ -31,19 +36,49 @@ class DownloadForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as ImdApplication
-        val notif = app.notifications.buildProgressNotification("Intense Media Downloader", "Preparing download queue…", -1)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, notif)
-        }
+        val action = intent?.action
         val jobId = intent?.getStringExtra(EXTRA_JOB_ID)
+        if (action == ACTION_CANCEL && !jobId.isNullOrBlank()) {
+            cancelledIds.add(jobId)
+            app.ytDlpEngine.cancel(jobId)
+            return START_NOT_STICKY
+        }
+
+        val notif = app.notifications.buildProgressNotification(
+            getString(R.string.app_name),
+            "Preparing download queue…",
+            -1,
+        )
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to start foreground download service: ${e.javaClass.simpleName}")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (!jobId.isNullOrBlank()) {
+            cancelledIds.remove(jobId)
             activeInCycle++
             workQueue.trySend(jobId)
         }
         startWorkerIfNeeded(app)
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Foreground dataSync timeout reached; stopping download service.")
+        scope.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
 
     private fun startWorkerIfNeeded(app: ImdApplication) {
@@ -52,21 +87,25 @@ class DownloadForegroundService : Service() {
         scope.launch {
             for (jobId in workQueue) {
                 val job = app.listJobs().firstOrNull { it.id == jobId }
-                if (job == null || job.status == JobStatus.CANCELLED) {
+                if (job == null || job.status == JobStatus.CANCELLED || jobId in cancelledIds) {
+                    cancelledIds.remove(jobId)
                     activeInCycle = (activeInCycle - 1).coerceAtLeast(0)
-                    continue
+                } else {
+                    executeJob(app, job)
+                    cancelledIds.remove(jobId)
+                    activeInCycle = (activeInCycle - 1).coerceAtLeast(0)
                 }
-                executeJob(app, job)
-                activeInCycle = (activeInCycle - 1).coerceAtLeast(0)
-                if (activeInCycle == 0 && (completedInCycle + failedInCycle) > 0) {
-                    val summary = if (failedInCycle > 0) {
-                        "Queue finished — $completedInCycle completed, $failedInCycle failed."
-                    } else {
-                        "All $completedInCycle queued item(s) completed."
+                if (activeInCycle == 0) {
+                    if (completedInCycle + failedInCycle > 0) {
+                        val summary = if (failedInCycle > 0) {
+                            "Queue finished — $completedInCycle completed, $failedInCycle failed."
+                        } else {
+                            "All $completedInCycle queued item(s) completed."
+                        }
+                        app.notifications.notifyEvent("queue_complete", "Entire queue completed", summary)
+                        completedInCycle = 0
+                        failedInCycle = 0
                     }
-                    app.notifications.notifyEvent("queue_complete", "Entire queue completed", summary)
-                    completedInCycle = 0
-                    failedInCycle = 0
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
@@ -77,35 +116,55 @@ class DownloadForegroundService : Service() {
     private fun executeJob(app: ImdApplication, job: DownloadJob) {
         app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = 2, updatedAt = System.currentTimeMillis()))
         val notifMgr = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val isCancelled = { job.id in cancelledIds }
         try {
-            val outFile = when (job.route) {
-                RouteKind.DIRECT -> app.directHlsEngine.downloadDirect(job.url, job.title.takeIf { !it.startsWith("http") }) { pct ->
+            val published = when (job.route) {
+                RouteKind.DIRECT -> app.directHlsEngine.downloadDirect(
+                    job.id,
+                    job.url,
+                    job.title.takeIf { !it.startsWith("http") },
+                    isCancelled,
+                ) { pct ->
                     app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
                     notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "$pct%", pct))
                 }
-                RouteKind.M3U8 -> app.directHlsEngine.downloadHls(job.url) { pct ->
+                RouteKind.M3U8 -> app.directHlsEngine.downloadHls(job.id, job.url, isCancelled) { pct ->
                     app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
                     notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "HLS $pct%", pct))
                 }
                 RouteKind.UNSUPPORTED -> error("Unsupported URL scheme.")
-                else -> app.ytDlpEngine.download(job) { pct, _ ->
+                else -> app.ytDlpEngine.download(job, isCancelled) { pct, _ ->
                     app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
                     notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "$pct%", pct))
                 }
             }
+            if (isCancelled()) throw CancellationException("Download cancelled.")
             completedInCycle++
             val done = job.copy(
+                title = published.displayName.ifBlank { job.title },
                 status = JobStatus.COMPLETED,
                 progressPercent = 100,
-                outputPath = outFile.absolutePath,
+                outputPath = published.displayLocation,
+                outputUri = published.contentUri.toString(),
+                mimeType = published.mimeType,
+                relativePath = published.relativePath,
                 errorMessage = null,
                 updatedAt = System.currentTimeMillis(),
             )
             app.updateJob(done)
-            app.notifications.notifyEvent("individual", "Download completed", done.title)
+            app.notifications.notifyDownloadComplete(done, published)
+        } catch (_: CancellationException) {
+            app.updateJob(
+                job.copy(
+                    status = JobStatus.CANCELLED,
+                    errorMessage = "Cancelled by user.",
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
         } catch (e: Exception) {
             failedInCycle++
             val msg = e.message ?: "Download failed."
+            Log.w(TAG, "Job failed id=${job.id} route=${job.route.wire} ex=${e.javaClass.simpleName} msg=$msg")
             val needsAuth = msg.contains("login", true) || msg.contains("sign in", true) || msg.contains("private", true)
             val failed = job.copy(
                 status = if (needsAuth) JobStatus.AWAITING_ATTENTION else JobStatus.FAILED,
@@ -124,14 +183,26 @@ class DownloadForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        private const val TAG = "ImdDownloadService"
         private const val NOTIF_ID = 4101
         const val EXTRA_JOB_ID = "job_id"
+        private const val ACTION_CANCEL = "com.intensesoftwares.intensemediadownloader.ACTION_CANCEL_JOB"
+        private val cancelledIds = ConcurrentHashMap.newKeySet<String>()
 
         fun enqueue(context: Context, jobId: String) {
             val intent = Intent(context, DownloadForegroundService::class.java).apply {
                 putExtra(EXTRA_JOB_ID, jobId)
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun cancel(context: Context, jobId: String) {
+            cancelledIds.add(jobId)
+            val intent = Intent(context, DownloadForegroundService::class.java).apply {
+                action = ACTION_CANCEL
+                putExtra(EXTRA_JOB_ID, jobId)
+            }
+            runCatching { context.startService(intent) }
         }
     }
 }

@@ -44,6 +44,7 @@ data class TrustedDevice(
     val pairedAt: String,
     val lastConnectedAt: String?,
     val requiresRepair: Boolean = false,
+    val autoAcceptDownloads: Boolean = false,
 )
 
 data class PairedDeviceView(
@@ -57,6 +58,7 @@ data class PairedDeviceView(
     val lastConnectedAt: String?,
     val online: Boolean,
     val requiresRepair: Boolean,
+    val autoAcceptDownloads: Boolean = false,
 )
 
 data class PendingPairingRequest(
@@ -146,6 +148,7 @@ data class DeviceConnectSnapshot(
     val fingerprint: String = "",
     val port: Int = 0,
     val pinConfigured: Boolean = false,
+    val autoAcceptPairing: Boolean = false,
     val lastError: String? = null,
     val discoveredDevices: List<DiscoveredDevice> = emptyList(),
     val pairedDevices: List<PairedDeviceView> = emptyList(),

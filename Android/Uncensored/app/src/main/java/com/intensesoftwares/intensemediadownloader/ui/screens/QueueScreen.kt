@@ -9,26 +9,65 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.intensesoftwares.intensemediadownloader.ImdApplication
 import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferQueueItem
+import com.intensesoftwares.intensemediadownloader.engine.MediaStorageHelper
 import com.intensesoftwares.intensemediadownloader.model.DownloadJob
 import com.intensesoftwares.intensemediadownloader.model.JobStatus
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QueueScreen(
     app: ImdApplication,
     jobs: List<DownloadJob>,
     onSendToDevice: (List<TransferQueueItem>, String) -> Unit,
 ) {
+    val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
+    var feedbackMsg by remember { mutableStateOf<String?>(null) }
+    var folderFallbackJob by remember { mutableStateOf<DownloadJob?>(null) }
     val filtered = remember(jobs, tab) {
         when (tab) {
             0 -> jobs.filter { it.status.isActive || it.status == JobStatus.PAUSED }
             1 -> jobs.filter { it.status == JobStatus.FAILED || it.status == JobStatus.AWAITING_ATTENTION }
             else -> jobs.filter { it.status == JobStatus.COMPLETED || it.status == JobStatus.CANCELLED }
         }
+    }
+
+    folderFallbackJob?.let { fj ->
+        val folderText = fj.relativePath ?: "Download/IMD"
+        AlertDialog(
+            onDismissRequest = { folderFallbackJob = null },
+            title = { Text("Saved file location") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(fj.title, fontWeight = FontWeight.Medium)
+                    Text("Folder: Internal Storage/$folderText", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Your device does not have a file manager that opens this folder directly. You can open the file now or browse to Download/IMD in Files.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                if (!fj.outputUri.isNullOrBlank()) {
+                    Button(
+                        onClick = {
+                            MediaStorageHelper.openFile(context, fj.outputUri, fj.mimeType)
+                                .onFailure { feedbackMsg = it.message }
+                            folderFallbackJob = null
+                        },
+                    ) { Text("Open File") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { folderFallbackJob = null }) { Text("Close") }
+            },
+        )
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -65,6 +104,23 @@ fun QueueScreen(
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Active") })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Failed") })
             Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("History") })
+        }
+
+        feedbackMsg?.let { msg ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                shape = MaterialTheme.shapes.small,
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { feedbackMsg = null }) { Text("Dismiss") }
+                }
+            }
         }
 
         if (filtered.isEmpty()) {
@@ -106,9 +162,58 @@ fun QueueScreen(
                                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             }
                             job.outputPath?.let {
-                                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                )
+                            }
+                            if (job.status == JobStatus.COMPLETED && !job.outputUri.isNullOrBlank()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            MediaStorageHelper.openFile(context, job.outputUri, job.mimeType)
+                                                .onFailure { feedbackMsg = it.message ?: "Could not open file." }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.OpenInNew, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Open File")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            MediaStorageHelper.openLocation(context, job.relativePath)
+                                                .onFailure { folderFallbackJob = job }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.FolderOpen, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Open Location")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            MediaStorageHelper.shareFile(context, job.outputUri, job.mimeType, job.title)
+                                                .onFailure { feedbackMsg = it.message ?: "Could not share file." }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.Share, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Share")
+                                    }
+                                }
                             }
                             Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                if (job.status.isActive) {
+                                    TextButton(onClick = { app.cancelJob(job.id) }) { Text("Cancel") }
+                                }
                                 if (job.status == JobStatus.FAILED || job.status == JobStatus.PAUSED || job.status == JobStatus.AWAITING_ATTENTION) {
                                     TextButton(onClick = { app.retryJob(job) }) { Text("Retry") }
                                 }

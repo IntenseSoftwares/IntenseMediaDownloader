@@ -302,7 +302,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Android Uncensored ONLY (PlayStore edition is never built in CI)
+      - name: Build Android Uncensored + ONLY (PlayStore edition is never built in CI)
         working-directory: Android/Uncensored
         env:
           IMD_ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
@@ -341,23 +341,23 @@ jobs:
             exit 1
           fi
 
-          cp "$UNIV" "$OUT/Intense-Media-Downloader-${REL_VERSION}-Android-Uncensored${SUFFIX}.apk"
-          cp "$UNIV" "$OUT/Intense-Media-Downloader-Android-Uncensored.apk"
+          cp "$UNIV" "$OUT/Intense-Media-Downloader-Plus-${REL_VERSION}-Android-Uncensored${SUFFIX}.apk"
+          cp "$UNIV" "$OUT/Intense-Media-Downloader-Plus-Android-Uncensored.apk"
 
           ARM64=$(find "$APK_DIR" -maxdepth 1 -name "*arm64-v8a*.apk" | head -n 1)
           if [ -n "$ARM64" ]; then
-            cp "$ARM64" "$OUT/Intense-Media-Downloader-${REL_VERSION}-Android-Uncensored-arm64-v8a${SUFFIX}.apk"
+            cp "$ARM64" "$OUT/Intense-Media-Downloader-Plus-${REL_VERSION}-Android-Uncensored-arm64-v8a${SUFFIX}.apk"
           fi
 
           AAB_DIR="Android/Uncensored/app/build/outputs/bundle/release"
           if [ -d "$AAB_DIR" ] && [ "$IS_SIGNED" = "true" ]; then
             AAB=$(find "$AAB_DIR" -maxdepth 1 -name "*.aab" | head -n 1)
             if [ -n "$AAB" ]; then
-              cp "$AAB" "$OUT/Intense-Media-Downloader-${REL_VERSION}-Android-Uncensored.aab"
+              cp "$AAB" "$OUT/Intense-Media-Downloader-Plus-${REL_VERSION}-Android-Uncensored.aab"
             fi
           fi
 
-          (cd "$OUT" && sha256sum * > "SHA256SUMS-Android-Uncensored.txt")
+          (cd "$OUT" && sha256sum * > "SHA256SUMS-Android-Uncensored-Plus.txt")
           ls -lh "$OUT"
           echo "out_dir=$OUT" >> "$GITHUB_OUTPUT"
 
@@ -377,7 +377,7 @@ jobs:
           OUT_DIR: ${{ steps.pkg.outputs.out_dir }}
         run: |
           {
-            echo "### Android Uncensored (${REL_TAG})"
+            echo "### Android Uncensored + (${REL_TAG})"
             echo ""
             if [ "$IS_SIGNED" = "true" ]; then
               echo "- **Signing:** Production release keystore"

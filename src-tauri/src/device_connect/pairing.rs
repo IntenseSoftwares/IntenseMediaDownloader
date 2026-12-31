@@ -33,12 +33,13 @@ pub async fn handle_incoming_pair_hello(
     stream: &mut TcpStream,
     peer_ip: String,
     local_device_name: String,
+    auto_accept_pairing: bool,
     store: Arc<Mutex<DeviceStore>>,
     pending_decisions: PendingDecisionMap,
     pending_requests: PendingRequestMap,
     on_update: Arc<dyn Fn() + Send + Sync>,
     hello: WireMessage,
-) -> Result<Option<PairedDeviceView>, String> {
+) -> Result<(Option<PairedDeviceView>, bool), String> {
     let hs_timeout = Duration::from_secs(HANDSHAKE_TIMEOUT_SECS);
     let WireMessage::PairHello {
         proto,
@@ -231,48 +232,56 @@ pub async fn handle_incoming_pair_hello(
     )
     .await?;
 
-    // Wait for explicit user confirmation on the receiving device.
     let request_id = format!("pair_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let peer_fp = public_key_fingerprint(&peer_ed_pub);
-    let now_dt = chrono::Utc::now();
-    let expires_dt = now_dt + chrono::Duration::seconds(PAIR_CONFIRM_TIMEOUT_SECS as i64);
-    let req = PendingPairingRequest {
-        request_id: request_id.clone(),
-        direction: "incoming".to_string(),
-        peer_device_id: peer_id.clone(),
-        peer_device_name: peer_name.clone(),
-        peer_device_type: if peer_type.is_empty() {
-            "unknown".to_string()
-        } else {
-            peer_type.clone()
-        },
-        peer_fingerprint: peer_fp,
-        peer_host: peer_ip.clone(),
-        sas_code,
-        created_at: now_dt.to_rfc3339(),
-        expires_at: expires_dt.to_rfc3339(),
-        status: "awaiting_confirmation".to_string(),
-        message: Some("Verify the 6-digit code matches the other device, then accept.".to_string()),
+    let accepted = if auto_accept_pairing {
+        // All cryptographic checks (protocol version, local-network guard, timestamp window,
+        // replay nonce, rate limit, PIN-derived HMAC proof, and Ed25519 identity signature)
+        // have already passed above. Skip manual SAS prompt only when explicitly opted in.
+        true
+    } else {
+        // Wait for explicit user confirmation on the receiving device.
+        let now_dt = chrono::Utc::now();
+        let expires_dt = now_dt + chrono::Duration::seconds(PAIR_CONFIRM_TIMEOUT_SECS as i64);
+        let req = PendingPairingRequest {
+            request_id: request_id.clone(),
+            direction: "incoming".to_string(),
+            peer_device_id: peer_id.clone(),
+            peer_device_name: peer_name.clone(),
+            peer_device_type: if peer_type.is_empty() {
+                "unknown".to_string()
+            } else {
+                peer_type.clone()
+            },
+            peer_fingerprint: peer_fp,
+            peer_host: peer_ip.clone(),
+            sas_code,
+            created_at: now_dt.to_rfc3339(),
+            expires_at: expires_dt.to_rfc3339(),
+            status: "awaiting_confirmation".to_string(),
+            message: Some("Verify the 6-digit code matches the other device, then accept.".to_string()),
+        };
+
+        let (tx, rx) = oneshot::channel::<bool>();
+        if let Ok(mut d) = pending_decisions.lock() {
+            d.insert(request_id.clone(), tx);
+        }
+        if let Ok(mut m) = pending_requests.lock() {
+            m.insert(request_id.clone(), req);
+        }
+        on_update();
+
+        let val = match tokio::time::timeout(Duration::from_secs(PAIR_CONFIRM_TIMEOUT_SECS), rx).await
+        {
+            Ok(Ok(v)) => v,
+            _ => false,
+        };
+
+        if let Ok(mut d) = pending_decisions.lock() {
+            d.remove(&request_id);
+        }
+        val
     };
-
-    let (tx, rx) = oneshot::channel::<bool>();
-    if let Ok(mut d) = pending_decisions.lock() {
-        d.insert(request_id.clone(), tx);
-    }
-    if let Ok(mut m) = pending_requests.lock() {
-        m.insert(request_id.clone(), req);
-    }
-    on_update();
-
-    let accepted = match tokio::time::timeout(Duration::from_secs(PAIR_CONFIRM_TIMEOUT_SECS), rx).await
-    {
-        Ok(Ok(val)) => val,
-        _ => false,
-    };
-
-    if let Ok(mut d) = pending_decisions.lock() {
-        d.remove(&request_id);
-    }
 
     if !accepted {
         let payload = PairResultPayload {
@@ -299,7 +308,7 @@ pub async fn handle_incoming_pair_hello(
             m.remove(&request_id);
         }
         on_update();
-        return Ok(None);
+        return Ok((None, false));
     }
 
     let shared_secret = random_bytes::<32>();
@@ -338,7 +347,7 @@ pub async fn handle_incoming_pair_hello(
     }
     if !peer_ok {
         on_update();
-        return Ok(None);
+        return Ok((None, auto_accept_pairing));
     }
 
     let view = {
@@ -358,7 +367,7 @@ pub async fn handle_incoming_pair_hello(
         )?
     };
     on_update();
-    Ok(Some(view))
+    Ok((Some(view), auto_accept_pairing))
 }
 
 #[allow(clippy::too_many_arguments)]

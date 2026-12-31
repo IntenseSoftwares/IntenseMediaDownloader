@@ -11,10 +11,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.intensesoftwares.intensemediadownloader.BuildConfig
 import com.intensesoftwares.intensemediadownloader.ImdApplication
+import com.intensesoftwares.intensemediadownloader.R
 import com.intensesoftwares.intensemediadownloader.model.NotificationPreferences
 import com.intensesoftwares.intensemediadownloader.model.NotificationSoundChoice
 import com.intensesoftwares.intensemediadownloader.notify.NotificationHelper
@@ -28,7 +30,10 @@ fun SettingsScreen(
     app: ImdApplication,
     themeMode: String,
     onThemeChanged: (String) -> Unit,
+    hasNotificationPermission: Boolean,
+    notificationPermanentlyDenied: Boolean,
     onRequestNotificationPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -77,9 +82,42 @@ fun SettingsScreen(
         item {
             ElevatedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Notifications & Android Channels", style = MaterialTheme.typography.titleMedium)
-                    if (!app.notifications.hasNotificationPermission()) {
-                        Button(onClick = onRequestNotificationPermission) { Text("Grant Notification Permission") }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Notifications & Android Channels", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        AssistChip(
+                            onClick = {},
+                            label = {
+                                Text(
+                                    when {
+                                        hasNotificationPermission -> "Allowed"
+                                        notificationPermanentlyDenied -> "Blocked"
+                                        else -> "Denied"
+                                    },
+                                )
+                            },
+                        )
+                    }
+                    if (!hasNotificationPermission) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!notificationPermanentlyDenied) {
+                                Button(onClick = onRequestNotificationPermission) { Text("Grant Notification Permission") }
+                            } else {
+                                Button(onClick = onOpenAppSettings) { Text("Open App Settings") }
+                            }
+                        }
+                        Text(
+                            if (notificationPermanentlyDenied) {
+                                "Notification permission is blocked in Android Settings. Open App Settings to enable alerts."
+                            } else {
+                                "Grant notification permission to receive download progress, completion, failure, and Device Connect alerts."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
                     Text(
                         "Android lets you customize or mute each notification channel in System Settings. App preferences do not override Android channel settings.",
@@ -97,7 +135,7 @@ fun SettingsScreen(
                         OutlinedButton(onClick = { app.notifications.openSystemChannelSettings(NotificationHelper.CH_QUEUE) }) {
                             Text("System Channel Settings")
                         }
-                        OutlinedButton(onClick = { app.notifications.notifyEvent("queue_complete", "Intense Media Downloader", "Notification channel test succeeded.") }) {
+                        OutlinedButton(onClick = { app.notifications.notifyEvent("queue_complete", context.getString(R.string.app_name), "Notification channel test succeeded.") }) {
                             Text("Test")
                         }
                     }
@@ -170,7 +208,8 @@ fun SettingsScreen(
             ElevatedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("About & Privacy", style = MaterialTheme.typography.titleMedium)
-                    Text("Intense Media Downloader (Android Uncensored) v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
+                    Text("${stringResource(R.string.app_name)} v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
+                    Text("Downloads folder: Internal Storage/Download/IMD/", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Publisher: Intense Softwares · MIT Attribution License", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("No ads, no analytics, no accounts, no cloud servers. Only download media you have permission to save.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

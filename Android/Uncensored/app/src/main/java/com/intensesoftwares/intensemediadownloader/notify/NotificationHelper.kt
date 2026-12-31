@@ -18,6 +18,9 @@ import androidx.core.content.ContextCompat
 import com.intensesoftwares.intensemediadownloader.MainActivity
 import com.intensesoftwares.intensemediadownloader.R
 import com.intensesoftwares.intensemediadownloader.data.PreferencesStore
+import com.intensesoftwares.intensemediadownloader.engine.MediaStorageHelper
+import com.intensesoftwares.intensemediadownloader.engine.PublishedMedia
+import com.intensesoftwares.intensemediadownloader.model.DownloadJob
 import com.intensesoftwares.intensemediadownloader.model.NotificationPreferences
 import com.intensesoftwares.intensemediadownloader.model.NotificationSoundChoice
 
@@ -194,6 +197,46 @@ class NotificationHelper(
         if (np.soundEnabled && soundAllowed && np.soundVolumePercent > 0) {
             // Note: respects Android channel mute/DND; previewSound handles direct in-app playback.
         }
+    }
+
+    fun notifyDownloadComplete(job: DownloadJob, media: PublishedMedia) {
+        if (!hasNotificationPermission()) return
+        val np = prefs.getNotificationPrefs()
+        if (!np.notifyIndividualComplete) return
+        val channelId = baseChannelId(CH_DOWNLOADS, prefs.channelEpoch)
+        val reqCode = job.id.hashCode()
+        val openIntent = MediaStorageHelper.buildOpenFileIntent(media.contentUri, media.mimeType)
+        val hasViewer = openIntent.resolveActivity(context.packageManager) != null
+        val contentIntent = if (hasViewer) {
+            PendingIntent.getActivity(
+                context,
+                reqCode,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        } else {
+            PendingIntent.getActivity(
+                context,
+                reqCode,
+                Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+        val builder = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("${context.getString(R.string.app_name)} · Downloaded")
+            .setContentText("${media.displayName} (${media.relativePath})")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("${media.displayName}\nSaved to ${media.relativePath}"))
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent)
+        if (hasViewer) {
+            builder.addAction(
+                android.R.drawable.ic_menu_view,
+                "Open",
+                contentIntent,
+            )
+        }
+        manager.notify(reqCode, builder.build())
     }
 
     fun previewSound(np: NotificationPreferences): Result<Unit> = runCatching {

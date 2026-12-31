@@ -16,15 +16,15 @@
 
 **Free, open-source Windows and Android media downloader ecosystem with no ads and no telemetry** by **Parijat Das, Intense Softwares**. Supports Spotify, YouTube Music, YouTube, Instagram, Threads, Facebook, Telegram chat exports, direct HTTP/HTTPS links, HLS (`.m3u8`) streams, local conversion, configurable notifications & sounds, and **Device Connect** encrypted local-network queue transfers.
 
-**Current release:** `v5.0.0` — Major multi-platform release introducing **Android Uncensored** (full-featured native Android app built with Kotlin & Jetpack Compose), **Android Play Store** (separate source-only compliant Android Studio project), **Device Connect** (`IMD-DC-v1` encrypted local Wi-Fi pairing & queue transfers between Windows and Android), and a **rewritten notifications & native Windows audio engine**.
+**Current release:** `v5.0.2` — Device Connect opt-in auto-accept controls, critical Android post-pairing crash fix (`LazyColumn` duplicate key collision), public `Download/IMD/` scoped-storage downloads with Open File / Open Location / Share actions, **Intense Media Downloader +** branding on Android Uncensored, startup notification permission & live Settings refresh, on-demand audio-only Music Library permission, and polished Windows Device Connect modals.
 
 ## Editions & Platform Support
 
 | Edition | Platform | Distribution | Key Capabilities |
 |---|---|---|---|
-| **Windows Desktop** | Windows 10 & Windows 11 (x64) | NSIS installer (`.exe`) + Portable `.zip` (GitHub Releases) | Full Tauri 2 / Rust / Svelte 5 desktop app with signed auto-updates, native notification sound playback, `yt-dlp`/Deno/FFmpeg management, bulk Telegram import, local converter, Music Library, and Device Connect. |
-| **Android Uncensored** | Android 8.0+ (API 26+) | APK attached to GitHub Releases (compiled by GitHub Actions) | Native Material 3 mobile-first app (`com.intensesoftwares.intensemediadownloader`) with `youtubedl-android` (`yt-dlp` + FFmpeg), Spotify metadata lookup, direct/M3U8 downloads, Telegram export link extraction, local image/media/archive conversion, MediaStore library, notification channels/custom sounds, and Device Connect. |
-| **Android Play Store** | Android 8.0+ (API 26+) | Source-only Android Studio project (`Android/PlayStore/`) — **not yet published on Google Play** | Separate compliant edition (`com.intensesoftwares.intensemediadownloader.playstore`) focused on direct publicly accessible HTTPS downloads, non-DRM HLS streams, notifications, and sending links to a paired Windows IMD installation over local Wi-Fi. Never built by GitHub Actions. |
+| **Windows Desktop** | Windows 10 & Windows 11 (x64) | NSIS installer (`.exe`) + Portable `.zip` (GitHub Releases) | Full Tauri 2 / Rust / Svelte 5 desktop app with signed auto-updates, native notification sound playback, `yt-dlp`/Deno/FFmpeg management, bulk Telegram import, local converter, Music Library, and Device Connect (with optional pairing & per-device queue auto-accept). |
+| **Intense Media Downloader +** *(Android Uncensored)* | Android 8.0+ (API 26+) | APK attached to GitHub Releases (compiled by GitHub Actions) | Native Material 3 mobile-first app (`com.intensesoftwares.intensemediadownloader`) saving to public `Download/IMD/<Category>/` via MediaStore, with `youtubedl-android` (`yt-dlp` + FFmpeg), Spotify metadata lookup, direct/M3U8 downloads, Telegram export link extraction, local image/media/archive conversion, Open File / Open Location / Share actions, on-demand audio-only MediaStore library, notification channels/custom sounds, and Device Connect. |
+| **Android Play Store** | Android 8.0+ (API 26+) | Source-only Android Studio project (`Android/PlayStore/`) — **not yet published on Google Play** | Separate compliant edition (`com.intensesoftwares.intensemediadownloader.playstore`, retains standard non-`+` branding) focused on direct publicly accessible HTTPS downloads, non-DRM HLS streams, notifications, and sending links to a paired Windows IMD installation over local Wi-Fi. Never built by GitHub Actions. |
 
 ## How to Download & Install
 
@@ -37,18 +37,19 @@ No GitHub account, Rust, Node.js, or Python is required to use the app.
 3. Run the installer (no administrator prompt required) or extract the ZIP and launch `intense-media-downloader.exe`.
 4. Open **Settings → Updates & Dependencies** and confirm **yt-dlp**, **Deno**, **FFmpeg**, and **FFprobe** report **Ready**.
 
-### Android Uncensored (APK)
+### Android Uncensored (`Intense Media Downloader +` APK)
 
 1. Open the **[Latest Releases Page](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest)**.
-2. Download **[`Intense-Media-Downloader-Android-Uncensored.apk`](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Android-Uncensored.apk)** (or the versioned/ARM64 APK attached to the release).
-3. Tap the downloaded APK on your phone, allow installation from your browser/file manager if prompted, and open **Intense Media Downloader**.
-4. Grant notification permission when prompted if you want download progress and completion alerts.
+2. Download **[`Intense-Media-Downloader-Plus-Android-Uncensored.apk`](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Plus-Android-Uncensored.apk)** (or the versioned/`arm64-v8a` APK attached to the release).
+3. Tap the downloaded APK on your phone, allow installation from your browser/file manager if prompted, and open **Intense Media Downloader +**.
+4. On first launch (Android 13+), a brief prompt explains and requests notification permission for progress, completion, failure, and Device Connect alerts. The app continues working if declined.
+5. Downloads and converted files are saved to your phone's public **`Internal Storage/Download/IMD/`** folder (organized into `YouTube`, `YouTube Music`, `Spotify`, `Instagram`, `Threads`, `Facebook`, `Universal`, `M3U8`, and `Converted`).
 
-*Do not download "Source code (zip)" unless you are building from source. Checksums (`SHA256SUMS.txt` and `SHA256SUMS-Android-Uncensored.txt`) are attached to releases.*
+*Do not download "Source code (zip)" unless you are building from source. Checksums (`SHA256SUMS.txt` and `SHA256SUMS-Android-Uncensored-Plus.txt`) are attached to releases.*
 
 ### Android Play Store Edition
 
-Not yet published on Google Play. Developers can open `Android/PlayStore/` directly in Android Studio to inspect, configure signing, and build manually.
+Not yet published on Google Play. Developers can open `Android/PlayStore/` directly in Android Studio, copy `keystore.properties.example` to `keystore.properties` (or pass `IMD_PLAYSTORE_*` env vars), configure their upload key, and build a signed `.aab` or `.apk` manually.
 
 ## Device Connect (Local Wi-Fi Queue Transfers)
 
@@ -58,8 +59,11 @@ Pair your Windows PC and Android devices directly on the same local Wi-Fi networ
 2. Set an editable **Device Name** and a **6–12 digit PIN** (stored only as an Argon2id hash — never plaintext, never logged, never broadcast).
 3. Enable **Device Connect** on both devices. Discovery uses mDNS (`_imd-connect._tcp.local.`) with a private-subnet UDP fallback beacon.
 4. Select a nearby device (or enter its **Device ID** and **PIN**), confirm the matching **6-digit verification code** on both devices, and complete pairing.
-5. Click **Send to Device** in Music & Video, Social Media, Universal Downloader, M3U8, or Bulk Import. Transfers use X25519 + Ed25519 + ChaCha20-Poly1305 encryption, prevent duplicates via idempotent transfer IDs, and require **Review / Accept / Reject** confirmation on the receiving device.
-6. The receiving device **always re-classifies incoming URLs** using its own provider router.
+5. Click **Send to Device** in Music & Video, Social Media, Universal Downloader, M3U8, or Bulk Import. Transfers use X25519 + Ed25519 + ChaCha20-Poly1305 encryption, prevent duplicates via idempotent transfer IDs, and require **Review / Accept / Reject** confirmation by default.
+6. **Optional auto-accept controls (both OFF by default):**
+   - **Automatically accept incoming pairing requests:** Accepts incoming pairings that pass all PIN cryptographic, signature, replay, rate-limit, protocol version, and local-network checks without manual confirmation. Shows a trust warning before enabling.
+   - **Automatically accept incoming download requests from this device:** Configurable independently per paired device. Always re-validates payloads, re-classifies every URL locally, rejects unsupported URLs, adds valid jobs to the scheduler, and notifies the sender.
+7. The receiving device **always re-classifies incoming URLs** using its own provider router.
 
 > **Important:** The receiving IMD application **must be open with Device Connect enabled** on the same Wi-Fi network. Closed applications cannot receive download queues.
 

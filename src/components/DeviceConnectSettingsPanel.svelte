@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ConfirmDialog from './ConfirmDialog.svelte';
   import Icon from './Icon.svelte';
   import { api } from '../lib/api';
   import type { DeviceConnectStatus } from '../lib/types';
@@ -23,6 +24,7 @@
   let busy = $state(false);
   let msg = $state('');
   let msgKind = $state<'ok' | 'err' | 'info'>('info');
+  let showAutoPairConfirm = $state(false);
 
   $effect(() => {
     if (!setupName && (dcStatus?.device_name || defaultDeviceName)) {
@@ -185,6 +187,58 @@
     onStatusChange(next);
   }
 
+  async function toggleAutoAcceptPairing(nextVal: boolean) {
+    if (nextVal) {
+      showAutoPairConfirm = true;
+      return;
+    }
+    busy = true;
+    setMsg('');
+    try {
+      const next = await api.dcSetAutoAcceptPairing(false);
+      onStatusChange(next);
+      setMsg('Automatic pairing acceptance disabled. Manual 6-digit confirmation restored.', 'info');
+    } catch (e) {
+      setMsg(String(e), 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function confirmEnableAutoAcceptPairing() {
+    showAutoPairConfirm = false;
+    busy = true;
+    setMsg('');
+    try {
+      const next = await api.dcSetAutoAcceptPairing(true);
+      onStatusChange(next);
+      setMsg('Automatic pairing acceptance enabled for valid PIN handshakes.', 'ok');
+    } catch (e) {
+      setMsg(String(e), 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function toggleDeviceAutoAccept(deviceId: string, deviceName: string, enabled: boolean) {
+    busy = true;
+    setMsg('');
+    try {
+      const next = await api.dcSetDeviceAutoAcceptDownloads(deviceId, enabled);
+      onStatusChange(next);
+      setMsg(
+        enabled
+          ? `Automatic incoming download queues enabled for ${deviceName}.`
+          : `Automatic incoming download queues disabled for ${deviceName}.`,
+        'info',
+      );
+    } catch (e) {
+      setMsg(String(e), 'err');
+    } finally {
+      busy = false;
+    }
+  }
+
   async function copyDeviceId() {
     if (!dcStatus?.device_id) return;
     await api.writeClipboardText(dcStatus.device_id);
@@ -229,7 +283,7 @@
     </button>
   </div>
 
-  <div class="banner" style="margin-bottom: 12px; font-size: 12px;">
+  <div class="notice notice-info" style="margin-bottom: 12px; font-size: 12px;">
     <Icon name="info" size={15} />
     <div>
       <strong>Important:</strong> Both devices must have Intense Media Downloader open with Device Connect enabled on the same local Wi-Fi network.
@@ -238,7 +292,7 @@
   </div>
 
   {#if msg}
-    <div class="banner {msgKind === 'err' ? 'banner-err' : msgKind === 'ok' ? 'banner-ok' : ''}" style="margin-bottom: 12px; font-size: 12px;">
+    <div class="notice {msgKind === 'err' ? 'notice-err' : msgKind === 'ok' ? 'notice-ok' : 'notice-info'}" style="margin-bottom: 12px; font-size: 12px;">
       {msg}
     </div>
   {/if}
@@ -314,7 +368,45 @@
       </div>
     </div>
   {/if}
+
+  <div class="setting-row">
+    <div class="setting-meta">
+      <div class="name">Automatically accept incoming pairing requests</div>
+      <div class="desc">
+        Off by default. When enabled, incoming requests that pass PIN cryptographic verification, identity signature checks, replay protection, rate limiting, and local-network checks pair without manual confirmation.
+      </div>
+    </div>
+    <div class="setting-ctrl" style="width: auto;">
+      <label class="check-row">
+        <input
+          type="checkbox"
+          checked={dcStatus?.auto_accept_pairing ?? false}
+          disabled={busy}
+          onchange={(e) => {
+            const target = e.currentTarget as HTMLInputElement;
+            const want = target.checked;
+            if (want) {
+              target.checked = false;
+            }
+            toggleAutoAcceptPairing(want);
+          }}
+        />
+        <span>{dcStatus?.auto_accept_pairing ? 'Enabled' : 'Off'}</span>
+      </label>
+    </div>
+  </div>
 </div>
+
+{#if showAutoPairConfirm}
+  <ConfirmDialog
+    title="Enable automatic pairing?"
+    message="Devices with a valid Device Connect PIN can pair automatically without manual confirmation on this device. Only enable this on networks and devices you trust."
+    detail="PIN verification, Ed25519 identity signature checks, replay protection, rate limiting, protocol validation, and local-network restrictions remain active."
+    confirmLabel="Enable Auto-Accept"
+    onConfirm={confirmEnableAutoAcceptPairing}
+    onCancel={() => (showAutoPairConfirm = false)}
+  />
+{/if}
 
 {#if dcStatus?.running}
   {#if dcStatus.pending_pairings.length > 0}
@@ -428,6 +520,17 @@
           </div>
           {#if !dev.online && !dev.requires_repair}
             <div class="muted" style="font-size: 11px; margin-top: 2px;">The IMD application must be open to receive downloads.</div>
+          {/if}
+          {#if !dev.requires_repair}
+            <label class="check-row" style="margin-top: 8px; font-size: 12px;">
+              <input
+                type="checkbox"
+                checked={dev.auto_accept_downloads ?? false}
+                disabled={busy}
+                onchange={(e) => toggleDeviceAutoAccept(dev.device_id, dev.device_name, (e.currentTarget as HTMLInputElement).checked)}
+              />
+              <span>Automatically accept incoming download requests from this device</span>
+            </label>
           {/if}
         </div>
         <div class="setting-ctrl" style="gap: 6px;">

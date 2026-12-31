@@ -27,9 +27,10 @@ use crate::device_connect::validation::{
     is_local_network_ip, validate_device_id, validate_device_name,
 };
 use crate::logging::ActivityBus;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -52,6 +53,8 @@ pub struct DeviceConnectService {
     runtime: Arc<Mutex<Option<RunningRuntime>>>,
     device_name: Arc<Mutex<String>>,
     enabled: Arc<Mutex<bool>>,
+    auto_accept_pairing: Arc<AtomicBool>,
+    processing_transfers: Arc<Mutex<HashSet<String>>>,
     last_error: Arc<Mutex<Option<String>>>,
     emitter: Arc<std::sync::RwLock<Option<EventEmitter>>>,
     logs: ActivityBus,
@@ -69,6 +72,8 @@ impl DeviceConnectService {
             runtime: Arc::new(Mutex::new(None)),
             device_name: Arc::new(Mutex::new(clean_name)),
             enabled: Arc::new(Mutex::new(false)),
+            auto_accept_pairing: Arc::new(AtomicBool::new(false)),
+            processing_transfers: Arc::new(Mutex::new(HashSet::new())),
             last_error: Arc::new(Mutex::new(None)),
             emitter: Arc::new(std::sync::RwLock::new(None)),
             logs,
@@ -114,6 +119,74 @@ impl DeviceConnectService {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_else(|_| "IMD Device".to_string())
+    }
+
+    pub fn auto_accept_pairing(&self) -> bool {
+        self.auto_accept_pairing.load(Ordering::SeqCst)
+    }
+
+    pub fn set_auto_accept_pairing(&self, enabled: bool) {
+        self.auto_accept_pairing.store(enabled, Ordering::SeqCst);
+        self.logs.info(
+            "device_connect",
+            if enabled {
+                "Auto-accept incoming pairing requests enabled."
+            } else {
+                "Auto-accept incoming pairing requests disabled."
+            },
+            "",
+            None,
+        );
+        self.emit_status();
+    }
+
+    pub fn set_device_auto_accept_downloads(
+        &self,
+        device_id: &str,
+        enabled: bool,
+    ) -> Result<PairedDeviceView, String> {
+        let valid_id = validate_device_id(device_id)?;
+        let view = self
+            .store
+            .lock()
+            .map_err(|_| "Store lock poisoned.".to_string())?
+            .set_device_auto_accept_downloads(&valid_id, enabled)?;
+        self.logs.info(
+            "device_connect",
+            format!(
+                "Auto-accept incoming download queues {} for {} ({valid_id}).",
+                if enabled { "enabled" } else { "disabled" },
+                view.device_name
+            ),
+            "",
+            None,
+        );
+        self.emit_status();
+        Ok(view)
+    }
+
+    pub fn should_auto_accept_downloads(&self, device_id: &str) -> bool {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|st| {
+                st.get_trusted_device(device_id)
+                    .map(|d| !d.requires_repair && d.auto_accept_downloads)
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn claim_incoming_transfer(&self, transfer_id: &str) -> bool {
+        self.processing_transfers
+            .lock()
+            .map(|mut set| set.insert(transfer_id.to_string()))
+            .unwrap_or(false)
+    }
+
+    pub fn release_incoming_transfer(&self, transfer_id: &str) {
+        if let Ok(mut set) = self.processing_transfers.lock() {
+            set.remove(transfer_id);
+        }
     }
 
     pub fn set_pin(&self, pin: &str) -> Result<(), String> {
@@ -236,10 +309,12 @@ impl DeviceConnectService {
                             match first {
                                 WireMessage::PairHello { .. } => {
                                     let on_upd_svc = conn_svc.clone();
+                                    let auto_pair = conn_svc.auto_accept_pairing();
                                     let res = handle_incoming_pair_hello(
                                         &mut stream,
                                         peer_ip,
                                         local_name,
+                                        auto_pair,
                                         conn_svc.store.clone(),
                                         conn_svc.pending_decisions.clone(),
                                         conn_svc.pending_requests.clone(),
@@ -247,13 +322,30 @@ impl DeviceConnectService {
                                         first,
                                     )
                                     .await;
-                                    if let Err(err) = res {
-                                        conn_svc.logs.warn(
-                                            "device_connect",
-                                            "Pairing handshake rejected",
-                                            &err,
-                                            None,
-                                        );
+                                    match res {
+                                        Ok((Some(view), true)) => {
+                                            conn_svc.logs.info(
+                                                "device_connect",
+                                                format!(
+                                                    "Auto-accepted authenticated pairing from {} ({}).",
+                                                    view.device_name, view.device_id
+                                                ),
+                                                "",
+                                                None,
+                                            );
+                                            if let Ok(v) = serde_json::to_value(&view) {
+                                                conn_svc.emit("dc-auto-paired", v);
+                                            }
+                                        }
+                                        Ok(_) => {}
+                                        Err(err) => {
+                                            conn_svc.logs.warn(
+                                                "device_connect",
+                                                "Pairing handshake rejected",
+                                                &err,
+                                                None,
+                                            );
+                                        }
                                     }
                                     conn_svc.emit_status();
                                 }
@@ -393,6 +485,7 @@ impl DeviceConnectService {
             fingerprint,
             port: running_port.unwrap_or(0),
             pin_configured,
+            auto_accept_pairing: self.auto_accept_pairing(),
             last_error: self.last_error.lock().ok().and_then(|g| g.clone()),
             discovered_devices: discovered_list,
             paired_devices: paired,
@@ -701,6 +794,78 @@ mod tests {
             )
             .await;
         assert!(blocked.is_err());
+
+        desktop.stop();
+        phone.stop();
+    }
+
+    #[tokio::test]
+    async fn auto_accept_pairing_still_rejects_wrong_pin_and_supports_per_device_queue_auto_accept() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let logs = ActivityBus::new();
+
+        let desktop = DeviceConnectService::new(dir_a.path().into(), "Desktop".into(), logs.clone()).unwrap();
+        let phone = DeviceConnectService::new(dir_b.path().into(), "Phone".into(), logs).unwrap();
+
+        desktop.set_pin("482916").unwrap();
+        phone.set_pin("739154").unwrap();
+        assert!(!desktop.auto_accept_pairing());
+        desktop.set_auto_accept_pairing(true);
+
+        let port_desktop = desktop.start(0, false).await.unwrap();
+        let _port_phone = phone.start(0, false).await.unwrap();
+        let desktop_id = desktop.status().device_id;
+
+        // Wrong PIN MUST still be rejected even when auto-accept pairing is enabled.
+        let bad = phone
+            .pair_with_device(&desktop_id, "111222", Some("127.0.0.1".into()), Some(port_desktop))
+            .await;
+        assert!(bad.is_err());
+
+        // Valid PIN pairs automatically without calling respond_to_pairing.
+        let paired = phone
+            .pair_with_device(&desktop_id, "482916", Some("127.0.0.1".into()), Some(port_desktop))
+            .await
+            .unwrap();
+        assert_eq!(paired.device_id, desktop_id);
+        let phone_id = phone.status().device_id;
+        // Responder commits trusted device on its background task immediately after reading pair_ack.
+        for _ in 0..80 {
+            if desktop.status().paired_devices.iter().any(|d| d.device_id == phone_id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!desktop.should_auto_accept_downloads(&phone_id));
+
+        // Enable auto-accept downloads for this device only.
+        desktop.set_device_auto_accept_downloads(&phone_id, true).unwrap();
+        assert!(desktop.should_auto_accept_downloads(&phone_id));
+
+        let tx = phone
+            .send_queue(
+                &desktop_id,
+                vec![TransferQueueItem {
+                    item_id: "auto1".into(),
+                    url: "https://example.com/file.mp4".into(),
+                    title: Some("Auto".into()),
+                    mode: "video".into(),
+                    output_format: Some("mp4".into()),
+                    quality_hint: None,
+                    destination_hint: None,
+                    collection_name: None,
+                    client_category_hint: None,
+                }],
+                Some("tx_auto_001".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tx.status, TransferStatus::Received);
+
+        // Changing PIN invalidates trust and resets auto-accept downloads.
+        desktop.set_pin("845291").unwrap();
+        assert!(!desktop.should_auto_accept_downloads(&phone_id));
 
         desktop.stop();
         phone.stop();
