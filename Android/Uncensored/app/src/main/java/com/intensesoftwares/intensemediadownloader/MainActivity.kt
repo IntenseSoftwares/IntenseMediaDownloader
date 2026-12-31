@@ -1,0 +1,223 @@
+package com.intensesoftwares.intensemediadownloader
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferQueueItem
+import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferStatus
+import com.intensesoftwares.intensemediadownloader.ui.screens.*
+import com.intensesoftwares.intensemediadownloader.ui.theme.ImdTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    private var sharedTextState = mutableStateOf<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        extractSharedText(intent)
+        val app = application as ImdApplication
+
+        setContent {
+            var themeMode by remember { mutableStateOf(app.prefs.themeMode) }
+            var currentTab by remember { mutableIntStateOf(0) }
+            val jobs by app.jobs.collectAsState()
+            val dcSnap by app.deviceConnect.snapshot.collectAsState()
+            val sharedUrl by sharedTextState
+            val scope = rememberCoroutineScope()
+
+            var sendItems by remember { mutableStateOf<List<TransferQueueItem>?>(null) }
+            var sendLabel by remember { mutableStateOf("") }
+            var reviewTransferId by remember { mutableStateOf<String?>(null) }
+            var sendStatus by remember { mutableStateOf<String?>(null) }
+
+            val notifPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission(),
+            ) {
+                app.notifications.ensureChannels()
+            }
+
+            ImdTheme(themeMode = themeMode) {
+                Scaffold(
+                    bottomBar = {
+                        NavigationBar {
+                            NavigationBarItem(selected = currentTab == 0, onClick = { currentTab = 0 }, icon = { Icon(Icons.Outlined.Download, null) }, label = { Text("Home") })
+                            NavigationBarItem(selected = currentTab == 1, onClick = { currentTab = 1 }, icon = { Icon(Icons.Outlined.Queue, null) }, label = { Text("Queue") })
+                            NavigationBarItem(selected = currentTab == 2, onClick = { currentTab = 2 }, icon = { Icon(Icons.Outlined.Build, null) }, label = { Text("Tools") })
+                            NavigationBarItem(selected = currentTab == 3, onClick = { currentTab = 3 }, icon = { Icon(Icons.Outlined.Devices, null) }, label = { Text("Devices") })
+                            NavigationBarItem(selected = currentTab == 4, onClick = { currentTab = 4 }, icon = { Icon(Icons.Outlined.Settings, null) }, label = { Text("Settings") })
+                        }
+                    },
+                ) { padding ->
+                    Box(Modifier.fillMaxSize().padding(padding)) {
+                        when (currentTab) {
+                            0 -> HomeScreen(
+                                app = app,
+                                sharedUrl = sharedUrl,
+                                onSharedUrlConsumed = { sharedTextState.value = null },
+                                onQueued = { currentTab = 1 },
+                                onSendToDevice = { items, label ->
+                                    sendItems = items
+                                    sendLabel = label
+                                    sendStatus = null
+                                },
+                            )
+                            1 -> QueueScreen(app, jobs) { items, label ->
+                                sendItems = items
+                                sendLabel = label
+                                sendStatus = null
+                            }
+                            2 -> ToolsScreen(app)
+                            3 -> DeviceConnectScreen(app, dcSnap) { tid -> reviewTransferId = tid }
+                            4 -> SettingsScreen(
+                                app = app,
+                                themeMode = themeMode,
+                                onThemeChanged = {
+                                    themeMode = it
+                                    app.prefs.themeMode = it
+                                },
+                                onRequestNotificationPermission = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Incoming pairing SAS confirmation dialog
+                val incomingPair = dcSnap.pendingPairings.firstOrNull { it.direction == "incoming" }
+                if (incomingPair != null) {
+                    AlertDialog(
+                        onDismissRequest = { app.deviceConnect.respondToPairing(incomingPair.requestId, false) },
+                        title = { Text("Confirm device pairing") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("${incomingPair.peerDeviceName} (${incomingPair.peerDeviceType}) wants to pair.")
+                                Text(
+                                    "${incomingPair.sasCode.take(3)} ${incomingPair.sasCode.drop(3)}",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text("Only accept if this 6-digit code matches the other device.", style = MaterialTheme.typography.bodySmall)
+                            }
+                        },
+                        confirmButton = {
+                            Button(onClick = { app.deviceConnect.respondToPairing(incomingPair.requestId, true) }) { Text("Accept") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { app.deviceConnect.respondToPairing(incomingPair.requestId, false) }) { Text("Reject") }
+                        },
+                    )
+                }
+
+                // Incoming queue transfer review dialog
+                val awaitingTx = reviewTransferId?.let { id -> dcSnap.incomingTransfers.firstOrNull { it.transferId == id } }
+                    ?: dcSnap.incomingTransfers.firstOrNull { it.status == TransferStatus.AWAITING_APPROVAL }
+                if (awaitingTx != null && incomingPair == null) {
+                    AlertDialog(
+                        onDismissRequest = { reviewTransferId = null },
+                        title = { Text("Incoming download queue") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Sender: ${awaitingTx.peerDeviceName}")
+                                Text("Items: ${awaitingTx.itemCount}")
+                                awaitingTx.items.take(5).forEach { it ->
+                                    Text("• ${it.title ?: it.url}", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Button(onClick = {
+                                app.acceptIncomingTransfer(awaitingTx.transferId)
+                                reviewTransferId = null
+                                currentTab = 1
+                            }) { Text("Accept") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                app.deviceConnect.markIncomingDecision(awaitingTx.transferId, TransferStatus.REJECTED, "Rejected by user.", 0)
+                                reviewTransferId = null
+                            }) { Text("Reject") }
+                        },
+                    )
+                }
+
+                // Send to Device picker dialog
+                if (sendItems != null) {
+                    val itemsToSend = sendItems!!
+                    AlertDialog(
+                        onDismissRequest = { sendItems = null },
+                        title = { Text("Send queue to device") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("${itemsToSend.size} item(s) from $sendLabel", style = MaterialTheme.typography.bodySmall)
+                                if (!dcSnap.running) {
+                                    Text("Enable Device Connect in the Devices tab first.", color = MaterialTheme.colorScheme.error)
+                                } else if (dcSnap.pairedDevices.isEmpty()) {
+                                    Text("No paired devices yet. Pair a PC or phone in the Devices tab.")
+                                } else {
+                                    dcSnap.pairedDevices.forEach { dev ->
+                                        OutlinedCard(Modifier.fillMaxWidth()) {
+                                            Row(Modifier.padding(10.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(dev.deviceName, fontWeight = FontWeight.Medium)
+                                                    Text(
+                                                        if (dev.requiresRepair) "Re-pair required" else if (dev.online) "${dev.deviceType} · Online" else "Offline — IMD must be open",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                    )
+                                                }
+                                                Button(
+                                                    enabled = dev.online && !dev.requiresRepair,
+                                                    onClick = {
+                                                        scope.launch {
+                                                            val res = app.deviceConnect.sendQueue(dev.deviceId, itemsToSend)
+                                                            sendStatus = res.fold(
+                                                                { "Sent ${it.itemCount} item(s) to ${dev.deviceName}." },
+                                                                { it.message ?: "Transfer failed." },
+                                                            )
+                                                        }
+                                                    },
+                                                ) { Text("Send") }
+                                            }
+                                        }
+                                    }
+                                }
+                                sendStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { sendItems = null }) { Text("Close") }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        extractSharedText(intent)
+    }
+
+    private fun extractSharedText(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            intent.getStringExtra(Intent.EXTRA_TEXT)?.let { sharedTextState.value = it }
+        }
+    }
+}

@@ -21,6 +21,7 @@ import type {
   ConversionPreset,
   CookieProfile,
   DependencyReport,
+  DeviceConnectStatus,
   DependencyStatus,
   DirectDownloadJob,
   DirectInspectResult,
@@ -33,6 +34,7 @@ import type {
   MatchCandidate,
   NotifyEventPayload,
   OptionalEngineStatus,
+  PairedDeviceView,
   ParsedInput,
   PreviewResult,
   SessionManifest,
@@ -48,6 +50,8 @@ import type {
   TagVerificationResult,
   TrackJob,
   TrackMetadata,
+  TransferQueueItem,
+  TransferRecord,
   TutorialState,
   UniversalDownloadRequest,
   UniversalInspectResult,
@@ -179,6 +183,59 @@ export const api = {
   openExternalUrl: (url: string) => invoke<void>('open_external_url', { url }),
   getSoundDataUri: (choice: string, customPath?: string | null) =>
     invoke<string>('get_sound_data_uri', { choice, customPath: customPath ?? null }),
+  playNotificationSound: (choice: string, customPath: string | null, volumePercent: number) =>
+    invoke<boolean>('play_notification_sound', {
+      choice,
+      customPath: customPath ?? null,
+      volumePercent,
+    }),
+  importCustomSoundFile: (path: string) =>
+    invoke<string>('import_custom_sound_file', { path }),
+  restoreNotificationDefaults: () =>
+    invoke<AppSettings>('restore_notification_defaults_cmd'),
+
+  // Device Connect (local-network pairing & queue transfer)
+  dcGetStatus: () => invoke<DeviceConnectStatus>('dc_get_status'),
+  dcEnable: (deviceName: string, pin?: string | null, port?: number | null) =>
+    invoke<DeviceConnectStatus>('dc_enable', {
+      deviceName,
+      pin: pin ?? null,
+      port: port ?? null,
+    }),
+  dcDisable: () => invoke<DeviceConnectStatus>('dc_disable'),
+  dcUpdateName: (name: string) => invoke<DeviceConnectStatus>('dc_update_name', { name }),
+  dcChangePin: (newPin: string) => invoke<DeviceConnectStatus>('dc_change_pin', { newPin }),
+  dcPairDevice: (
+    deviceId: string,
+    pin: string,
+    host?: string | null,
+    port?: number | null,
+  ) =>
+    invoke<PairedDeviceView>('dc_pair_device', {
+      deviceId,
+      pin,
+      host: host ?? null,
+      port: port ?? null,
+    }),
+  dcRespondPairing: (requestId: string, accept: boolean) =>
+    invoke<void>('dc_respond_pairing', { requestId, accept }),
+  dcRemoveDevice: (deviceId: string) => invoke<boolean>('dc_remove_device', { deviceId }),
+  dcPingDevice: (deviceId: string) => invoke<boolean>('dc_ping_device', { deviceId }),
+  dcSendQueue: (
+    deviceId: string,
+    items: TransferQueueItem[],
+    transferId?: string | null,
+  ) =>
+    invoke<TransferRecord>('dc_send_queue', {
+      deviceId,
+      items,
+      transferId: transferId ?? null,
+    }),
+  dcAcceptIncomingTransfer: (transferId: string) =>
+    invoke<TransferRecord>('dc_accept_incoming_transfer', { transferId }),
+  dcRejectIncomingTransfer: (transferId: string) =>
+    invoke<TransferRecord>('dc_reject_incoming_transfer', { transferId }),
+  dcClearTransferHistory: () => invoke<void>('dc_clear_transfer_history'),
 
   // M3U8 / Direct Downloads
   directInspectUrl: (url: string) => invoke<DirectInspectResult>('direct_inspect_url', { url }),
@@ -375,4 +432,12 @@ export function onSocialBatchUpdated(cb: (batch: SocialBatchRecord) => void): Pr
 
 export function onActivityUpdated(cb: (job: ActivityJob) => void): Promise<UnlistenFn> {
   return listen<ActivityJob>('activity-updated', (ev) => cb(ev.payload));
+}
+
+export function onDcStatusUpdated(cb: (status: DeviceConnectStatus) => void): Promise<UnlistenFn> {
+  return listen<DeviceConnectStatus>('dc-status-updated', (ev) => cb(ev.payload));
+}
+
+export function onDcIncomingTransfer(cb: (rec: TransferRecord) => void): Promise<UnlistenFn> {
+  return listen<TransferRecord>('dc-incoming-transfer', (ev) => cb(ev.payload));
 }

@@ -11,52 +11,37 @@
 
 ```text
 .
+├── AGENTS.md                 # ICM Architect L0 entry router
 ├── src/                      # Svelte 5 + TypeScript frontend
-│   ├── App.svelte            # Shell, 9-item sidebar, modals, event wiring
-│   ├── app.css               # Theme palettes, layout, non-resizable .textarea styling
-│   ├── views/                # 9 main views (no separate HistoryView)
-│   ├── components/           # TutorialOverlay, WelcomeTutorialModal, UpdaterPanel, etc.
-│   └── lib/                  # types.ts, format.ts, windowTitle.ts, tutorials.ts
-├── src-tauri/                # Rust / Tauri v2 backend
-│   ├── src/                  # Modules (see Architecture)
-│   ├── tests/                # Integration & regression suites
-│   ├── Cargo.toml            # Crate metadata (v4.3.2)
-│   └── tauri.conf.json       # Tauri bundle & updater config (v4.3.2)
+├── src-tauri/                # Rust / Tauri v2 backend (incl. device_connect/)
+├── Android/
+│   ├── Uncensored/           # Full Android edition (CI-built APK/AAB)
+│   └── PlayStore/            # Separate Play Store Android Studio project (manual only)
 ├── scripts/release/          # Version sync/verify & GitHub Release publishing CLI
 ├── docs/wiki/                # Version-controlled mirror of the GitHub Wiki
-└── .github/workflows/        # Automated Windows build, signing & release workflow
+└── .github/workflows/        # Automated Windows + Android Uncensored release workflow
 ```
 
-## Frontend Development & Checks
+## Android Builds
 
-```powershell
-npm install
-npm run dev                  # Vite dev server
-npm run check                # svelte-check TypeScript & Svelte diagnostics
-npm run build                # Production frontend bundle (Vite only)
-node --test src/lib/format.test.mjs src/lib/windowTitle.test.mjs scripts/release/release.test.mjs
-```
-
-## Rust Tests & Tauri Dev
-
-```powershell
-npm run tauri dev            # Run full desktop app in dev mode
-cargo test --manifest-path src-tauri/Cargo.toml --lib --tests
-cargo test --manifest-path src-tauri/Cargo.toml --test ytm_artwork_regression
-```
-
-> Note: The pre-existing `bulk_import::tests::regression_fixture_chatexport_zip_extracts_all_15_in_order` unit test expects an external fixture `src-tauri/tests/fixtures/ChatExport_2026-12-29.zip` that is not committed in the repository.
+- **Android Uncensored (`Android/Uncensored/`):**
+  ```powershell
+  cd Android\Uncensored
+  .\gradlew.bat assembleDebug
+  ```
+  Automatically compiled on push to `main` by `.github/workflows/release.yml`. Configure optional secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` for production-signed APK/AAB outputs.
+- **Android Play Store (`Android/PlayStore/`):** Open directly in Android Studio to build and sign manually. Never compiled by GitHub Actions.
 
 ## Version Synchronization
 
 Use the bundled release script so every version reference stays aligned without altering dependency versions or `MIN_DENO_VERSION`:
 
 ```powershell
-node scripts/release/cli.mjs sync-version --version 4.3.2
-node scripts/release/cli.mjs verify-version --version 4.3.2
+node scripts/release/cli.mjs sync-version --version 5.0.0
+node scripts/release/cli.mjs verify-version --version 5.0.0
 ```
 
-Files kept in sync include `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src-tauri/src/constants.rs`, `src/App.svelte`, `src/components/UpdaterPanel.svelte`, and `src/views/SettingsView.svelte`.
+Files kept in sync include `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src-tauri/src/constants.rs`, `src/App.svelte`, `src/components/UpdaterPanel.svelte`, `src/views/SettingsView.svelte`, `Android/Uncensored/app/build.gradle.kts`, and `Android/PlayStore/app/build.gradle.kts`.
 
 ## Release Process
 

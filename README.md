@@ -2,56 +2,87 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/IntenseSoftwares/IntenseMediaDownloader)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest)
 [![GitHub Downloads](https://img.shields.io/github/downloads/IntenseSoftwares/IntenseMediaDownloader/total)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases)
-[![License](https://img.shields.io/badge/license-MIT%20Attribution-blue)](LICENSE)
+[![GitHub Stars](https://img.shields.io/github/stars/IntenseSoftwares/IntenseMediaDownloader)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/stargazers)
+[![Top Language](https://img.shields.io/github/languages/top/IntenseSoftwares/IntenseMediaDownloader)](https://github.com/IntenseSoftwares/IntenseMediaDownloader)
+[![Languages](https://img.shields.io/github/languages/count/IntenseSoftwares/IntenseMediaDownloader)](https://github.com/IntenseSoftwares/IntenseMediaDownloader)
+[![Platform Windows](https://img.shields.io/badge/Windows-10%20%7C%2011%20(x64)-0078D4?logo=windows&logoColor=white)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest)
+[![Platform Android](https://img.shields.io/badge/Android-8.0%2B%20(Uncensored%20APK)-3DDC84?logo=android&logoColor=white)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest)
 [![Release Workflow](https://img.shields.io/github/actions/workflow/status/IntenseSoftwares/IntenseMediaDownloader/release.yml?branch=main&label=release)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/actions/workflows/release.yml)
-[![Last Commit](https://img.shields.io/github/last-commit/IntenseSoftwares/IntenseMediaDownloader)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/commits/main)
+[![License](https://img.shields.io/badge/license-MIT%20Attribution-blue)](LICENSE)
+[![Citation](https://img.shields.io/badge/citation-CFF%201.2.0-lightgrey)](CITATION.cff)
+[![Profile Views (external)](https://hits.sh/github.com/IntenseSoftwares/IntenseMediaDownloader.svg?label=views&color=3159cf)](https://hits.sh/github.com/IntenseSoftwares/IntenseMediaDownloader/)
 
-**Free, open-source Windows desktop application with no ads and no telemetry** by **Parijat Das, Intense Softwares** for downloading and converting media from Spotify, YouTube Music, YouTube, Instagram, Threads, Facebook, Telegram chat exports, direct HTTP/HTTPS links, and HLS (`.m3u8`) streams. Built with Tauri 2, Rust, and Svelte 5.
+> *Note on the views badge:* GitHub's official repository traffic analytics are private and not available as a public dynamic badge. The `views` badge above uses `hits.sh`, an externally hosted counter, and does **not** represent GitHub's official traffic analytics.
 
-**Current release:** `v4.4.2` — Adds guided Instagram session import assistance with two methods: (1) recommended manual Netscape `cookies.txt` export using `Get cookies.txt LOCALLY` with step-by-step instructions and contextual recovery inside preview cards, and (2) consent-gated direct import from detected Chrome, Edge, Brave, and Firefox profiles (honestly reporting Chrome 127+ Application-Bound Encryption without bypassing it), plus strict social-domain filtering, session verification, and full YouTube vs. Social cookie profile isolation.
+**Free, open-source Windows and Android media downloader ecosystem with no ads and no telemetry** by **Parijat Das, Intense Softwares**. Supports Spotify, YouTube Music, YouTube, Instagram, Threads, Facebook, Telegram chat exports, direct HTTP/HTTPS links, HLS (`.m3u8`) streams, local conversion, configurable notifications & sounds, and **Device Connect** encrypted local-network queue transfers.
+
+**Current release:** `v5.0.0` — Major multi-platform release introducing **Android Uncensored** (full-featured native Android app built with Kotlin & Jetpack Compose), **Android Play Store** (separate source-only compliant Android Studio project), **Device Connect** (`IMD-DC-v1` encrypted local Wi-Fi pairing & queue transfers between Windows and Android), and a **rewritten notifications & native Windows audio engine**.
+
+## Editions & Platform Support
+
+| Edition | Platform | Distribution | Key Capabilities |
+|---|---|---|---|
+| **Windows Desktop** | Windows 10 & Windows 11 (x64) | NSIS installer (`.exe`) + Portable `.zip` (GitHub Releases) | Full Tauri 2 / Rust / Svelte 5 desktop app with signed auto-updates, native notification sound playback, `yt-dlp`/Deno/FFmpeg management, bulk Telegram import, local converter, Music Library, and Device Connect. |
+| **Android Uncensored** | Android 8.0+ (API 26+) | APK attached to GitHub Releases (compiled by GitHub Actions) | Native Material 3 mobile-first app (`com.intensesoftwares.intensemediadownloader`) with `youtubedl-android` (`yt-dlp` + FFmpeg), Spotify metadata lookup, direct/M3U8 downloads, Telegram export link extraction, local image/media/archive conversion, MediaStore library, notification channels/custom sounds, and Device Connect. |
+| **Android Play Store** | Android 8.0+ (API 26+) | Source-only Android Studio project (`Android/PlayStore/`) — **not yet published on Google Play** | Separate compliant edition (`com.intensesoftwares.intensemediadownloader.playstore`) focused on direct publicly accessible HTTPS downloads, non-DRM HLS streams, notifications, and sending links to a paired Windows IMD installation over local Wi-Fi. Never built by GitHub Actions. |
+
+## How to Download & Install
+
+No GitHub account, Rust, Node.js, or Python is required to use the app.
+
+### Windows (10 / 11, 64-bit)
+
+1. Open the **[Latest Releases Page](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest)**.
+2. Download **[`Intense-Media-Downloader-Windows-x64-setup.exe`](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-setup.exe)** (recommended per-user installer with signed in-app updates) **or** **[`Intense-Media-Downloader-Windows-x64-Portable.zip`](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-Portable.zip)**.
+3. Run the installer (no administrator prompt required) or extract the ZIP and launch `intense-media-downloader.exe`.
+4. Open **Settings → Updates & Dependencies** and confirm **yt-dlp**, **Deno**, **FFmpeg**, and **FFprobe** report **Ready**.
+
+### Android Uncensored (APK)
+
+1. Open the **[Latest Releases Page](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest)**.
+2. Download **[`Intense-Media-Downloader-Android-Uncensored.apk`](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Android-Uncensored.apk)** (or the versioned/ARM64 APK attached to the release).
+3. Tap the downloaded APK on your phone, allow installation from your browser/file manager if prompted, and open **Intense Media Downloader**.
+4. Grant notification permission when prompted if you want download progress and completion alerts.
+
+*Do not download "Source code (zip)" unless you are building from source. Checksums (`SHA256SUMS.txt` and `SHA256SUMS-Android-Uncensored.txt`) are attached to releases.*
+
+### Android Play Store Edition
+
+Not yet published on Google Play. Developers can open `Android/PlayStore/` directly in Android Studio to inspect, configure signing, and build manually.
+
+## Device Connect (Local Wi-Fi Queue Transfers)
+
+Pair your Windows PC and Android devices directly on the same local Wi-Fi network — **no cloud account or external server required**:
+
+1. **Off by default.** Open **Settings → Device Connect** (Windows) or the **Devices** tab (Android).
+2. Set an editable **Device Name** and a **6–12 digit PIN** (stored only as an Argon2id hash — never plaintext, never logged, never broadcast).
+3. Enable **Device Connect** on both devices. Discovery uses mDNS (`_imd-connect._tcp.local.`) with a private-subnet UDP fallback beacon.
+4. Select a nearby device (or enter its **Device ID** and **PIN**), confirm the matching **6-digit verification code** on both devices, and complete pairing.
+5. Click **Send to Device** in Music & Video, Social Media, Universal Downloader, M3U8, or Bulk Import. Transfers use X25519 + Ed25519 + ChaCha20-Poly1305 encryption, prevent duplicates via idempotent transfer IDs, and require **Review / Accept / Reject** confirmation on the receiving device.
+6. The receiving device **always re-classifies incoming URLs** using its own provider router.
+
+> **Important:** The receiving IMD application **must be open with Device Connect enabled** on the same Wi-Fi network. Closed applications cannot receive download queues.
+
+## Notifications & Custom Sounds
+
+- Configurable per-event notifications across **Individual completed**, **Individual failed**, **Entire queue completed** (enabled by default), **Download requires user attention** (enabled by default), **Playlist/release**, **Bulk batch**, **Social Media batch**, **Universal/Direct/M3U8**, **Conversion**, **App update available** (enabled by default), **External tools update available**, and **Device Connect queue received**.
+- **Windows:** Native non-blocking background audio engine (`rodio` on a dedicated worker thread) — plays built-in chimes (`Soft Chime`, `Crystal Bell`, `Warm Tone`, `Subtle Drop`) or validated imported `.wav`, `.mp3`, `.ogg`, `.m4a`, `.flac` files (copied into app storage) at `0–100%` volume even when minimized. Includes **Preview**, **Test Notification**, per-event sound toggles, and **Restore Defaults**.
+- **Android:** Proper Android 8+ Notification Channels, runtime `POST_NOTIFICATIONS` permission handling, built-in/custom sound selection, and direct links to Android system channel settings (since Android always gives OS channel settings precedence over app preferences).
+
+## Key Features
+
+- **Free, open source, no ads, no telemetry:** Zero accounts, subscriptions, tracking, or cloud uploads.
+- **Music & Video:** Spotify tracks/albums/playlists via public metadata matching; native YouTube Music InnerTube collection resolution; standalone YouTube video Aeri-style Songs-filter resolver; Video mode (`MP4`, `MKV`, `WebM`).
+- **Social Media:** Anonymous-first public Instagram, Threads, and Facebook extraction with guided optional cookie import (Windows DPAPI-encrypted, isolated from YouTube profiles).
+- **Bulk Import & Telegram Exports:** Reads `.zip`, HTML, JSON, CSV, TXT, and pasted text directly in memory without executing scripts.
+- **Universal Downloader & Local Converter:** Direct HTTP/HTTPS downloads with SSRF guards and `Range` resume, webpage resource extraction, non-DRM HLS/M3U8 downloads, and offline format conversion.
+- **Unified Downloads, Failed & Music Library:** Single normalized activity view, failure/attention diagnostics, and local library management.
 
 ## Documentation & Wiki
 
 - **GitHub Wiki:** https://github.com/IntenseSoftwares/IntenseMediaDownloader/wiki
 - **Repository Wiki Source:** [docs/wiki/Home.md](docs/wiki/Home.md)
-
-## Download for Windows
-
-No GitHub account, Rust, Node.js, or Python is required to run the app.
-
-- **Latest Release Page:** https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest
-- **Windows Installer (recommended):** [Download `Intense-Media-Downloader-Windows-x64-setup.exe`](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-setup.exe) — per-user NSIS installer (no administrator prompt) with Start Menu shortcut and signed in-app updates.
-- **Portable ZIP:** [Download `Intense-Media-Downloader-Windows-x64-Portable.zip`](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-Portable.zip) — extract and run `intense-media-downloader.exe`.
-
-Do not download "Source code (zip)" unless building from source. Checksums (`SHA256SUMS.txt`) are attached to every release.
-
-### Setup & Updating
-
-1. Run `Intense-Media-Downloader-Windows-x64-setup.exe` (Windows 10/11, 64-bit) or extract the portable ZIP.
-2. Open **Settings → Updates & Dependencies** and confirm **yt-dlp**, **Deno**, **FFmpeg**, and **FFprobe** show **Ready**.
-3. App updates install via signed GitHub Releases (`latest.json`); media tools update separately in the same panel.
-
-## Features
-
-- **Free, open source, no ads, no telemetry:** Zero accounts, subscriptions, tracking, or cloud uploads; all data stays locally in `%APPDATA%\Intense Media Downloader`.
-- **Music & Video:**
-  - **Audio mode:** Routes immutably by originating input source (`AudioResolutionStrategy`). **Spotify** tracks, albums, playlists, and structured local imports use the restored original Spotify-to-YouTube Music matcher (`SpotifyLegacy`, `matcher.rs`). **YouTube / YouTube Music** artist channels, releases, albums, playlists, and songs resolve directly through native YouTube Music InnerTube collections (`navigation/resolve_url`, paginated artist release grids, native album pages with safeguarded Android VR `album_queue` song replacement, and multi-page playlists — queuing verified native songs directly without rematching). Standalone YouTube videos use the independent Aeri-style English Songs-filter resolver (`DirectYouTubeAeri`, `ytm_aeri_resolver.rs` — order-independent artist matching, no `primary_guest_only`, no original-video fallback, strict `same_song` predicates, narrow 5s canonical `Original Mix` equivalence), with square 1:1 artwork eligibility checks, embedded metadata (`MP3`, `M4A`, `AAC`, `OPUS`, `FLAC`, `WAV`), and Windows folder icons.
-  - **Video mode:** YouTube videos, playlists, and channel tabs with real `yt-dlp` format selection and FFmpeg merging (`MP4`, `MKV`, `WebM`).
-- **Social Media (public content, no login required):** Anonymous-first extraction for public **Instagram**, **Threads**, and **Facebook** Reels, videos, photos, and multi-item carousels (isolated `yt-dlp` without forcing `--no-playlist` on Instagram, plus optional user-installed `gallery-dl` CLI fallback); corroborating CAPTCHA/checkpoint detection with no bypass attempts; conservative `Retry-After` per-host rate-limit cooldowns; pre-flight media validation; distinct **Public download-ready**, **Preview only**, **Awaiting browser verification**, **Awaiting authorization**, **Rate limited**, and **Media unavailable** states; guided **How to import your Instagram session** recovery (recommended **Netscape `cookies.txt`** export via the third-party [`Get cookies.txt LOCALLY`](https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc) extension, plus consent-gated direct import from detected Chrome, Edge, Brave, and Firefox profiles respecting Chrome 127+ Application-Bound Encryption); session verification; DPAPI-encrypted cookies isolated from YouTube profiles; per-item conversions; and ZIP/PDF/contact-sheet/GIF/video combining. Note: posts that Instagram restricts behind verification, private accounts, or CAPTCHA cannot be guaranteed downloadable even with an imported session.
-- **Universal Bulk Import:** Imports Telegram Desktop `.zip`, HTML, and `result.json` exports, CSV/TXT/Markdown files, or pasted text; extracts, classifies, deduplicates, and routes links across Music & Video, Social Media, HLS, and Universal Downloader.
-- **Universal Downloader:** Direct HTTP/HTTPS downloads (including extensionless URLs) with SSRF/private-network guards and `Range` resume, webpage resource extraction, HLS stream inspection, and optional download-and-convert.
-- **Converter (dedicated sidebar tab):** Private, 100% local batch file and folder conversion with signature-based type detection, presets, and hierarchy preservation for images/SVG (`resvg`, `svg2pdf`), audio/video (FFmpeg), Markdown→HTML, archives (`ZIP`, `TAR`, `GZ`, `BZ2`, `XZ`), plus optional detected engines (`libvips`, `Pandoc`, `LibreOffice`, `7-Zip`).
-- **M3U8 / HLS Streams:** Master/media playlist inspection, variant selection, live recording controls, FFmpeg remuxing, and explicit DRM refusal.
-- **Unified Downloads & Failed Management:** Single **Downloads** view (**Active**, **Completed**, **All**, plus **Sessions & Batches**) and unified **Failed** diagnostics across every subsystem, separating ordinary failures from review/auth items. Candidate Review distinguishes metadata match score from strict catalogue validation status and displays exact rejection reasons.
-- **Music Library:** Local folder scanning, metadata/artwork editing, duplicate detection, and confirmation-gated file operations.
-- **Notifications & Sounds:** Per-event controls (notification, sound, or both), adjustable playback volume (`0–100%`), built-in chimes, validated custom audio files, and persistent deduplication.
-- **Guided Onboarding & Themes:** First-launch tour, per-page top-to-bottom tutorials, and Light/Dark/System themes.
-
-## Troubleshooting
-
-- Confirm **yt-dlp**, **Deno**, **FFmpeg**, and **FFprobe** report **Ready** under **Settings → Updates & Dependencies**.
-- Check **Settings → Advanced & Logs** for redacted diagnostic logs.
-- See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) and the [Wiki](docs/wiki/Home.md) for common fixes.
+- **Guides:** [Device Connect Protocol](docs/device-connect-protocol.md) · [User Guide](USER_GUIDE.md) · [Installation](INSTALLATION.md) · [Settings](SETTINGS.md) · [Architecture](ARCHITECTURE.md) · [Building](BUILDING.md) · [Releases](docs/RELEASING.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ## Citation
 
@@ -59,19 +90,6 @@ GitHub-native citation metadata is provided in [CITATION.cff](CITATION.cff) (Cit
 
 ## License & Third-Party Notices
 
-Original source code, documentation, and assets are licensed under the custom **MIT Attribution License (Intense Softwares)** (`LicenseRef-IntenseSoftwares-MIT-Attribution`) — see [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md). Reusing substantial portions requires crediting **Parijat Das, Intense Softwares** and linking to this repository.
-
-Third-party libraries, external binaries, and studied clean-room references retain their own licenses — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-## Links
-
-- **Repository:** https://github.com/IntenseSoftwares/IntenseMediaDownloader
-- **Issues:** https://github.com/IntenseSoftwares/IntenseMediaDownloader/issues
-- **Website:** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/
-- **Docs:** [Wiki](docs/wiki/Home.md) · [User Guide](USER_GUIDE.md) · [Installation](INSTALLATION.md) · [Settings](SETTINGS.md) · [Architecture](ARCHITECTURE.md) · [Building](BUILDING.md) · [Releases](docs/RELEASING.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
-
-## Privacy
-
-No telemetry, analytics, ads, or cloud accounts. Settings, history, caches, logs, and optional DPAPI-encrypted cookies stay local in `%APPDATA%\Intense Media Downloader`. Automatic clipboard watching is off by default and requires explicit user consent.
+Original source code, documentation, and assets are licensed under the custom **MIT Attribution License (Intense Softwares)** (`LicenseRef-IntenseSoftwares-MIT-Attribution`) — see [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md). Third-party libraries and external binaries retain their own licenses — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 *Only download content you have permission to save. Intense Media Downloader does not bypass DRM, paywalls, private-account restrictions, or anti-bot checks.*

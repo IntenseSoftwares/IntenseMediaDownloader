@@ -1,24 +1,37 @@
-### Home
-- [Home](Home)
+### Intense Media Downloader
 
-### Using the App
-- [Installation and First Launch](Installation-and-First-Launch)
-- [Music & Video](Music-and-Video)
-- [Bulk Import](Bulk-Import)
-- [Social Media](Social-Media)
-- [Universal Downloader](Universal-Downloader)
-- [Converter](Conversion)
-- [M3U8 & Direct](M3U8-and-Direct)
-- [Music Library](Music-Library)
-- [Downloads and Failed](Downloads-and-Failed)
-- [Settings](Settings)
-- [Tutorials and Help](Tutorials-and-Help)
-- [Dependencies](Dependencies)
-- [Troubleshooting](Troubleshooting)
-
-### Developer & Policies
-- [Architecture](Architecture)
-- [Database and Migrations](Database-and-Migrations)
-- [Development and Building](Development-and-Building)
-- [Privacy and Security](Privacy-and-Security)
-- [Licensing and Attribution](Licensing-and-Attribution)
+- [[Home]]
+- **Platforms & Editions**
+  - [[Windows Application]]
+  - [[Android Uncensored]]
+  - [[Android Play Store]]
+  - [[GitHub Releases]]
+- **Device Connect**
+  - [[Device Connect]]
+  - [[Device Pairing]]
+  - [[Queue Transfers]]
+- **Getting Started**
+  - [[Installation and First Launch|Installation-and-First-Launch]]
+  - [[Tutorials and Help|Tutorials-and-Help]]
+- **Features**
+  - [[Music and Video|Music-and-Video]]
+  - [[Social Media|Social-Media]]
+  - [[Bulk Import|Bulk-Import]]
+  - [[Universal Downloader|Universal-Downloader]]
+  - [[Conversion]]
+  - [[M3U8 and Direct|M3U8-and-Direct]]
+  - [[Downloads and Failed|Downloads-and-Failed]]
+  - [[Music Library|Music-Library]]
+- **Notifications & Settings**
+  - [[Notification Settings]]
+  - [[Notification Sounds]]
+  - [[Settings]]
+  - [[Dependencies]]
+- **Reference**
+  - [[Architecture]]
+  - [[Database and Migrations|Database-and-Migrations]]
+  - [[Development and Building|Development-and-Building]]
+  - [[Security and Privacy]]
+  - [[Privacy and Security|Privacy-and-Security]]
+  - [[Troubleshooting]]
+  - [[Licensing and Attribution|Licensing-and-Attribution]]

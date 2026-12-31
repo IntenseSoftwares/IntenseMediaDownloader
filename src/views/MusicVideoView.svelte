@@ -16,6 +16,7 @@
     ParsedInput,
     PreviewResult,
     TrackJob,
+    TransferQueueItem,
   } from '../lib/types';
 
   interface Props {
@@ -27,6 +28,7 @@
     onQueued: (sessionId: string) => void;
     onNavigateDownloads: () => void;
     onStartTutorial?: () => void;
+    onSendToDevice?: (items: TransferQueueItem[], sourceLabel: string) => void;
   }
 
   let {
@@ -38,6 +40,7 @@
     onQueued,
     onNavigateDownloads,
     onStartTutorial,
+    onSendToDevice,
   }: Props = $props();
 
   let inputText = $state('');
@@ -428,6 +431,42 @@
     </div>
 
     <div class="row" style="justify-content: flex-end;" data-tour="mv-action-buttons">
+      {#if onSendToDevice}
+        <button
+          class="btn"
+          onclick={() => {
+            const urls = inputText
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter((l) => /^https?:\/\//i.test(l));
+            const items: TransferQueueItem[] = (preview?.collection?.tracks?.length
+              ? preview.collection.tracks
+                  .filter((t) => !!t.source_url && /^https?:\/\//i.test(t.source_url))
+                  .map((t, i) => ({
+                    item_id: `mv_${i}`,
+                    url: t.source_url!,
+                    title: t.title,
+                    mode,
+                    output_format: mode === 'audio' ? settings.audio_format : settings.video_container,
+                    quality_hint: mode === 'audio' ? String(settings.bitrate_kbps) : settings.video_resolution,
+                    collection_name: preview?.collection?.name ?? null,
+                    client_category_hint: 'music_video',
+                  }))
+              : urls.map((u, i) => ({
+                  item_id: `mv_${i}`,
+                  url: u,
+                  mode,
+                  output_format: mode === 'audio' ? settings.audio_format : settings.video_container,
+                  quality_hint: mode === 'audio' ? String(settings.bitrate_kbps) : settings.video_resolution,
+                  client_category_hint: 'music_video',
+                })));
+            onSendToDevice?.(items, 'Music & Video');
+          }}
+          disabled={!inputText.trim() && !preview?.collection?.tracks?.length}
+        >
+          <Icon name="devices" size={14} /> Send to Device
+        </button>
+      {/if}
       <button class="btn" data-tour="mv-preview-btn" onclick={() => handlePreview(null)} disabled={resolving || queueing || !inputText.trim()}>
         <Icon name="search" size={14} /> {resolving ? 'Inspecting…' : 'Preview'}
       </button>

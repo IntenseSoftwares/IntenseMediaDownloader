@@ -12,6 +12,7 @@
     BulkImportItem,
     BulkImportRecord,
     DownloadMode,
+    TransferQueueItem,
   } from '../lib/types';
 
   interface Props {
@@ -22,6 +23,7 @@
     onQueued: () => Promise<void>;
     onNavigateDownloads: () => void;
     onStartTutorial?: () => void;
+    onSendToDevice?: (items: TransferQueueItem[], sourceLabel: string) => void;
   }
 
   let {
@@ -32,6 +34,7 @@
     onQueued,
     onNavigateDownloads,
     onStartTutorial,
+    onSendToDevice,
   }: Props = $props();
 
   type InputTab = 'file' | 'paste' | 'history';
@@ -835,6 +838,25 @@
         </div>
 
         <div class="row-wrap" style="gap: 6px;">
+          {#if onSendToDevice}
+            <button
+              class="btn"
+              disabled={supportedItems.length === 0}
+              onclick={() => {
+                const chosen = supportedItems.filter((it) => it.selected && /^https?:\/\//i.test(it.original_url));
+                const list = (chosen.length > 0 ? chosen : supportedItems.filter((it) => /^https?:\/\//i.test(it.original_url))).map((it, i) => ({
+                  item_id: `bulk_${i}`,
+                  url: it.original_url,
+                  title: it.title,
+                  mode,
+                  client_category_hint: it.route || 'bulk',
+                }));
+                onSendToDevice?.(list, 'Bulk Import');
+              }}
+            >
+              <Icon name="devices" size={14} /> Send to Device
+            </button>
+          {/if}
           <button
             class="btn"
             onclick={() => submitQueue(false)}

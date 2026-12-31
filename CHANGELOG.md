@@ -4,6 +4,37 @@ All notable changes to **Intense Media Downloader** are documented here.
 
 ## [Unreleased]
 
+## [5.0.0] — Multi-Platform Ecosystem, Device Connect & Notification Engine Overhaul
+
+### Added
+- **Device Connect (`IMD-DC-v1`) local-network pairing & queue transfers (`src-tauri/src/device_connect/`, `docs/device-connect-protocol.md`):**
+  - Off by default with zero listening sockets or broadcasts while disabled.
+  - Unique random device identity (`IMD-DESKTOP-XXXXXX` / `IMD-ANDROID-XXXXXX`) with Ed25519 keypair, editable friendly name, and 6–12 digit PIN stored only as an Argon2id hash (pairing secret DPAPI-sealed on Windows / Android Keystore-protected on Android; never plaintext, logged, or broadcast).
+  - mDNS/DNS-SD discovery (`_imd-connect._tcp.local.`) with private-subnet UDP fallback beacon (port `47832`).
+  - Authenticated pairing handshake (ephemeral X25519 DH + PIN-derived HKDF-SHA256 + Ed25519 signatures + constant-time HMAC-SHA256 proof + 6-digit SAS verification code + explicit mutual confirmation on both devices + per-IP exponential rate limiting after 5 failed attempts).
+  - ChaCha20-Poly1305 AEAD encrypted sessions with monotonic counter nonces, replay nonce cache, and strict local-network IP boundaries.
+  - Idempotent queue transfers (`transfer_id`), explicit **Review Queue / Accept / Reject** prompt on the receiver, offline-device explanations, PIN-change re-pairing invalidation, device trust revocation, and transfer history.
+  - **Send to Device** integrated into Music & Video, Social Media, Universal Downloader, M3U8 & Direct, and Bulk Import. Incoming URLs are always re-classified locally by the receiving device's own router (client category hints are never trusted) and queued into the existing centralized scheduler.
+- **Two strictly separate Android editions (`Android/`):**
+  - `Android/Uncensored/` (`com.intensesoftwares.intensemediadownloader`) — Full-featured native Kotlin + Jetpack Compose Material 3 mobile-first app with `youtubedl-android` (`yt-dlp` + FFmpeg), Spotify public oEmbed resolution, direct HTTPS & non-DRM HLS downloads, Telegram/bulk export link extraction, local image/media/archive conversion, MediaStore music library scanner, foreground download service, persistent SQLite queue recovery, Android 8+ Notification Channels & custom sounds, and Device Connect. Compiled automatically by GitHub Actions.
+  - `Android/PlayStore/` (`com.intensesoftwares.intensemediadownloader.playstore`) — Completely separate Google Play compliant Android Studio project focused on direct publicly accessible HTTPS downloads, non-DRM HLS streams, notifications, and pairing with Windows IMD over local Wi-Fi to forward links. Source-only; excluded from GitHub Actions.
+- **ICM Architect workspace structure:**
+  - Added root `AGENTS.md` routing table and scoped `CONTEXT.md` contracts for `src-tauri/src/device_connect/`, `Android/`, `Android/Uncensored/`, and `Android/PlayStore/`.
+- **GitHub Actions multi-platform release workflow (`.github/workflows/release.yml`, `scripts/release/release-lib.mjs`):**
+  - Extended the existing release workflow with an `android_uncensored` job that compiles `Android/Uncensored/` ONLY, packages universal + arm64-v8a APKs (and AAB when release signing secrets are configured), generates `SHA256SUMS-Android-Uncensored.txt`, and attaches assets to the corresponding GitHub Release. Clearly labels debug-signed dev APKs when signing secrets are absent.
+  - Synchronizes version metadata across Windows and both Android Gradle projects.
+- **Expanded README & Wiki documentation:**
+  - Added accurate Windows 10/11 x64, Android, top-language, language count, stars, release, downloads, license, build status, citation, and externally hosted `hits.sh` views badges (with explicit disclosure that `hits.sh` is not official GitHub traffic analytics).
+  - Added Wiki pages for Windows Application, Android Uncensored, Android Play Store, Device Connect, Device Pairing, Queue Transfers, Notification Settings, Notification Sounds, Security and Privacy, and GitHub Releases.
+
+### Fixed
+- **Notifications & Windows sound playback overhaul (`src-tauri/src/notifications.rs`, `src-tauri/src/settings.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/pipeline.rs`, `src/App.svelte`, `src/views/SettingsView.svelte`):**
+  - Fixed silent defaults: previously all event channels defaulted to `Notification` (without sound) even when `sound_enabled` was `true`. One-time migration upgrades legacy silent defaults cleanly.
+  - Replaced fragile WebView2-only `new Audio().play()` (silently caught errors, autoplay blocks, and background throttling) with a native non-blocking Windows background audio worker thread powered by `rodio` (supports built-in chimes + `.wav`, `.mp3`, `.ogg`, `.m4a`, `.flac` at `0–100%` volume with burst debouncing and device-change retry).
+  - Added validated custom sound import copying files into `%APPDATA%\Intense Media Downloader\sounds\` so moving source files never breaks playback.
+  - Added missing required notification events: **Entire queue completed** (debounced across all subsystems), **Download requires user attention** (single and collection review/auth holds), **Application update available**, **External tools update available**, and **Device Connect queue received**.
+  - Added dedicated **Notification Sounds** section in Settings with master toggle, per-event sound toggles, 4 built-in chimes (`Soft Chime`, `Crystal Bell`, `Warm Tone`, `Subtle Drop`), custom file import, native **Preview**, **Test Notification**, volume slider, and **Restore Defaults**.
+
 ## [4.4.2] — Guided Instagram Session Import & Direct Browser Cookie Extraction
 
 ### Added

@@ -105,14 +105,26 @@ pub struct AppSettings {
     pub notify_individual: NotificationChannel,
     pub notify_playlist: NotificationChannel,
     pub notify_batch: NotificationChannel,
+    pub notify_queue_complete: NotificationChannel,
     pub notify_failure: NotificationChannel,
+    pub notify_attention: NotificationChannel,
     pub notify_social_batch: NotificationChannel,
     pub notify_universal: NotificationChannel,
     pub notify_conversion: NotificationChannel,
+    pub notify_app_update: NotificationChannel,
+    pub notify_tool_update: NotificationChannel,
+    pub notify_device_connect: NotificationChannel,
+    #[serde(default)]
+    pub notification_defaults_v2_migrated: bool,
     pub sound_enabled: bool,
-    pub sound_choice: String, // "soft_chime" | "crystal_bell" | "warm_tone" | "custom"
-    pub sound_volume_percent: u8, // 0..=100 playback volume (default 60)
+    pub sound_choice: String, // "soft_chime" | "crystal_bell" | "warm_tone" | "subtle_drop" | "custom"
+    pub sound_volume_percent: u8, // 0..=100 playback volume (default 70)
     pub custom_sound_path: String,
+
+    // Device Connect (disabled by default; PIN and keys are never stored in settings.json)
+    pub device_connect_enabled: bool,
+    pub device_connect_name: String,
+    pub device_connect_port: u16,
 
     // Quality of Life
     pub clipboard_watch_enabled: bool,
@@ -241,16 +253,26 @@ impl Default for AppSettings {
             dismissed_update_version: None,
 
             notify_individual: NotificationChannel::None,
-            notify_playlist: NotificationChannel::None,
-            notify_batch: NotificationChannel::Notification,
-            notify_failure: NotificationChannel::Notification,
-            notify_social_batch: NotificationChannel::Notification,
+            notify_playlist: NotificationChannel::Notification,
+            notify_batch: NotificationChannel::Both,
+            notify_queue_complete: NotificationChannel::Both,
+            notify_failure: NotificationChannel::Both,
+            notify_attention: NotificationChannel::Both,
+            notify_social_batch: NotificationChannel::Both,
             notify_universal: NotificationChannel::Notification,
             notify_conversion: NotificationChannel::Notification,
+            notify_app_update: NotificationChannel::Notification,
+            notify_tool_update: NotificationChannel::Notification,
+            notify_device_connect: NotificationChannel::Both,
+            notification_defaults_v2_migrated: true,
             sound_enabled: true,
             sound_choice: "soft_chime".to_string(),
-            sound_volume_percent: 60,
+            sound_volume_percent: 70,
             custom_sound_path: String::new(),
+
+            device_connect_enabled: false,
+            device_connect_name: default_device_name(),
+            device_connect_port: 47_831,
 
             clipboard_watch_enabled: false,
             clipboard_consent_granted: false,
@@ -364,12 +386,38 @@ impl AppSettings {
         if !["intense", "slate", "emerald"].contains(&self.accent.as_str()) {
             self.accent = "intense".to_string();
         }
-        if !["soft_chime", "crystal_bell", "warm_tone", "custom"]
+        if !["soft_chime", "crystal_bell", "warm_tone", "subtle_drop", "custom"]
             .contains(&self.sound_choice.as_str())
         {
             self.sound_choice = "soft_chime".to_string();
         }
         self.sound_volume_percent = self.sound_volume_percent.min(100);
+        // One-time upgrade for older settings files that defaulted all channels to silent Notification-only.
+        if !self.notification_defaults_v2_migrated {
+            self.notification_defaults_v2_migrated = true;
+            if self.notify_batch == NotificationChannel::Notification {
+                self.notify_batch = NotificationChannel::Both;
+            }
+            if self.notify_failure == NotificationChannel::Notification {
+                self.notify_failure = NotificationChannel::Both;
+            }
+            if self.notify_social_batch == NotificationChannel::Notification {
+                self.notify_social_batch = NotificationChannel::Both;
+            }
+            if self.notify_queue_complete == NotificationChannel::None {
+                self.notify_queue_complete = NotificationChannel::Both;
+            }
+            if self.notify_attention == NotificationChannel::None {
+                self.notify_attention = NotificationChannel::Both;
+            }
+        }
+        self.device_connect_name = self.device_connect_name.trim().chars().take(48).collect();
+        if self.device_connect_name.is_empty() {
+            self.device_connect_name = default_device_name();
+        }
+        if self.device_connect_port != 0 && self.device_connect_port < 1024 {
+            self.device_connect_port = 47_831;
+        }
         // Never allow clipboard monitoring without explicit user consent.
         if !self.clipboard_consent_granted {
             self.clipboard_watch_enabled = false;
@@ -501,6 +549,23 @@ impl AppSettings {
             }
         }
         self.validate();
+    }
+}
+
+fn default_device_name() -> String {
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default();
+    let trimmed = host.trim();
+    if !trimmed.is_empty() {
+        return trimmed.chars().take(48).collect();
+    }
+    if cfg!(target_os = "windows") {
+        "IMD Windows PC".to_string()
+    } else if cfg!(target_os = "android") {
+        "IMD Android Device".to_string()
+    } else {
+        "IMD Desktop".to_string()
     }
 }
 

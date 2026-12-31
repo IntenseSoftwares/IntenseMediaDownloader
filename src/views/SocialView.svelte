@@ -22,6 +22,7 @@
     SocialResolutionState,
     SocialScope,
     SocialSessionVerificationResult,
+    TransferQueueItem,
   } from '../lib/types';
 
   interface Props {
@@ -33,9 +34,10 @@
     onSettingsChange?: (next: AppSettings) => Promise<void>;
     onNavigateDownloads?: () => void;
     onStartTutorial?: () => void;
+    onSendToDevice?: (items: TransferQueueItem[], sourceLabel: string) => void;
   }
 
-  let { settings, jobs, batches, onRefresh, onOpenSettings, onSettingsChange, onNavigateDownloads, onStartTutorial }: Props = $props();
+  let { settings, jobs, batches, onRefresh, onOpenSettings, onSettingsChange, onNavigateDownloads, onStartTutorial, onSendToDevice }: Props = $props();
 
   interface AssetSelectionState {
     selected: boolean;
@@ -913,14 +915,48 @@
             <input type="checkbox" bind:checked={saveSidecar} /> Save metadata JSON
           </label>
         </div>
-        <button
-          class="btn btn-primary"
-          disabled={queueing || selectedItems.length === 0}
-          onclick={() => enqueueSelection()}
-        >
-          <Icon name="download" size={14} />
-          {queueing ? 'Queueing…' : `Download Selected (${selectedItems.length})`}
-        </button>
+        <div class="row" style="gap: 8px;">
+          {#if onSendToDevice}
+            <button
+              class="btn"
+              disabled={selectedItems.length === 0 && !inputText.trim()}
+              onclick={() => {
+                const seen = new Set<string>();
+                const list: TransferQueueItem[] = [];
+                for (const it of selectedItems) {
+                  const link = it.post.permalink || it.post.original_url;
+                  if (/^https?:\/\//i.test(link) && !seen.has(link)) {
+                    seen.add(link);
+                    list.push({
+                      item_id: `soc_${list.length}`,
+                      url: link,
+                      title: it.post.caption?.slice(0, 120) || it.asset.filename_hint,
+                      mode: it.asset.media_type === 'video' ? 'video' : 'auto',
+                      output_format: it.asset.original_format || 'original',
+                      client_category_hint: 'social',
+                    });
+                  }
+                }
+                if (list.length === 0) {
+                  for (const u of inputText.split(/\r?\n/).map((l) => l.trim()).filter((l) => /^https?:\/\//i.test(l))) {
+                    list.push({ item_id: `soc_${list.length}`, url: u, mode: 'auto', client_category_hint: 'social' });
+                  }
+                }
+                onSendToDevice?.(list, 'Social Media');
+              }}
+            >
+              <Icon name="devices" size={14} /> Send to Device
+            </button>
+          {/if}
+          <button
+            class="btn btn-primary"
+            disabled={queueing || selectedItems.length === 0}
+            onclick={() => enqueueSelection()}
+          >
+            <Icon name="download" size={14} />
+            {queueing ? 'Queueing…' : `Download Selected (${selectedItems.length})`}
+          </button>
+        </div>
       </div>
     </section>
   {/if}

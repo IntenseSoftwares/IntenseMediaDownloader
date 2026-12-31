@@ -1,0 +1,3 @@
+-keep class org.bouncycastle.** { *; }
+-keep class com.yausername.** { *; }
+-dontwarn org.bouncycastle.**

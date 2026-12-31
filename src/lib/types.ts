@@ -615,11 +615,24 @@ export interface PreviewResult {
 
 export interface NotifyEventPayload {
   event_key?: string;
-  kind: 'individual' | 'playlist' | 'batch' | 'failure' | 'social_batch' | 'universal' | 'conversion';
+  kind:
+    | 'individual'
+    | 'playlist'
+    | 'batch'
+    | 'queue_complete'
+    | 'failure'
+    | 'attention'
+    | 'social_batch'
+    | 'universal'
+    | 'conversion'
+    | 'app_update'
+    | 'tool_update'
+    | 'device_connect';
   title: string;
   body: string;
   session_id?: string;
   provider?: string;
+  sound_played_natively?: boolean;
 }
 
 export interface ActivitySummary {
@@ -723,14 +736,24 @@ export interface AppSettings {
   notify_individual: NotificationChannel;
   notify_playlist: NotificationChannel;
   notify_batch: NotificationChannel;
+  notify_queue_complete: NotificationChannel;
   notify_failure: NotificationChannel;
+  notify_attention: NotificationChannel;
   notify_social_batch: NotificationChannel;
   notify_universal: NotificationChannel;
   notify_conversion: NotificationChannel;
+  notify_app_update: NotificationChannel;
+  notify_tool_update: NotificationChannel;
+  notify_device_connect: NotificationChannel;
+  notification_defaults_v2_migrated?: boolean;
   sound_enabled: boolean;
   sound_choice: string;
   sound_volume_percent: number;
   custom_sound_path: string;
+
+  device_connect_enabled: boolean;
+  device_connect_name: string;
+  device_connect_port: number;
 
   clipboard_watch_enabled: boolean;
   clipboard_consent_granted: boolean;
@@ -1448,6 +1471,101 @@ export interface TutorialState {
   full_tutorial_completed: boolean;
   completed_tutorials: string[];
   last_tutorial_version: string | null;
+}
+
+// ── Device Connect (Local-Network Pairing & Queue Transfer) ─────────────────
+export type TransferStatus =
+  | 'sending'
+  | 'received'
+  | 'awaiting_approval'
+  | 'accepted'
+  | 'rejected'
+  | 'failed'
+  | 'device_disconnected';
+
+export interface DiscoveredDevice {
+  device_id: string;
+  device_name: string;
+  device_type: string;
+  host: string;
+  port: number;
+  fingerprint: string;
+  source: string;
+  last_seen_at: string;
+  paired: boolean;
+  online: boolean;
+}
+
+export interface PairedDeviceView {
+  device_id: string;
+  device_name: string;
+  device_type: string;
+  fingerprint: string;
+  last_host: string | null;
+  last_port: number | null;
+  paired_at: string;
+  last_connected_at: string | null;
+  online: boolean;
+  requires_repair: boolean;
+}
+
+export interface PendingPairingRequest {
+  request_id: string;
+  direction: 'incoming' | 'outgoing' | string;
+  peer_device_id: string;
+  peer_device_name: string;
+  peer_device_type: string;
+  peer_fingerprint: string;
+  peer_host: string;
+  sas_code: string;
+  created_at: string;
+  expires_at: string;
+  status: string;
+  message: string | null;
+}
+
+export interface TransferQueueItem {
+  item_id: string;
+  url: string;
+  title?: string | null;
+  mode: 'audio' | 'video' | 'auto' | string;
+  output_format?: string | null;
+  quality_hint?: string | null;
+  destination_hint?: string | null;
+  collection_name?: string | null;
+  client_category_hint?: string | null;
+}
+
+export interface TransferRecord {
+  transfer_id: string;
+  direction: 'incoming' | 'outgoing' | string;
+  peer_device_id: string;
+  peer_device_name: string;
+  status: TransferStatus;
+  items: TransferQueueItem[];
+  item_count: number;
+  created_at: string;
+  updated_at: string;
+  message: string | null;
+  queued_count: number | null;
+  route_summary: string[] | null;
+}
+
+export interface DeviceConnectStatus {
+  enabled: boolean;
+  running: boolean;
+  device_id: string;
+  device_name: string;
+  device_type: string;
+  fingerprint: string;
+  port: number;
+  pin_configured: boolean;
+  last_error: string | null;
+  discovered_devices: DiscoveredDevice[];
+  paired_devices: PairedDeviceView[];
+  pending_pairings: PendingPairingRequest[];
+  incoming_transfers: TransferRecord[];
+  outgoing_transfers: TransferRecord[];
 }
 
 export type AppPage =

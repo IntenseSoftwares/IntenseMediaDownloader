@@ -4,7 +4,7 @@
   import Icon from '../components/Icon.svelte';
   import { api } from '../lib/api';
   import { formatBytes, formatDuration, statusLabel } from '../lib/format';
-  import type { DirectDownloadJob, DirectInspectResult } from '../lib/types';
+  import type { DirectDownloadJob, DirectInspectResult, TransferQueueItem } from '../lib/types';
 
   interface Props {
     defaultDir: string;
@@ -14,9 +14,10 @@
     onClearIncoming?: () => void;
     onNavigateDownloads?: () => void;
     onStartTutorial?: () => void;
+    onSendToDevice?: (items: TransferQueueItem[], sourceLabel: string) => void;
   }
 
-  let { defaultDir, downloads, onRefresh, incomingUrl = '', onClearIncoming, onNavigateDownloads, onStartTutorial }: Props = $props();
+  let { defaultDir, downloads, onRefresh, incomingUrl = '', onClearIncoming, onNavigateDownloads, onStartTutorial, onSendToDevice }: Props = $props();
 
   let inputText = $state('');
   let destDir = $state('');
@@ -230,6 +231,22 @@
     <div class="row" style="justify-content: space-between;">
       <span class="muted">Authorized resources only. DRM-protected streams and access controls are never bypassed.</span>
       <div class="row">
+        {#if onSendToDevice}
+          <button
+            class="btn"
+            disabled={!inputText.trim()}
+            onclick={() => {
+              const items: TransferQueueItem[] = inputText
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .filter((l) => /^https?:\/\//i.test(l))
+                .map((u, i) => ({ item_id: `m3u8_${i}`, url: u, mode: 'video', client_category_hint: 'm3u8' }));
+              onSendToDevice?.(items, 'M3U8 & Direct');
+            }}
+          >
+            <Icon name="devices" size={14} /> Send to Device
+          </button>
+        {/if}
         <button class="btn" data-tour="m3u8-inspect-btn" onclick={inspectFirst} disabled={busy || !inputText.trim()}>
           <Icon name="search" size={14} /> Inspect URL
         </button>

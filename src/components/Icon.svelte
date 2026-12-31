@@ -107,5 +107,13 @@
     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" /><path d="M14 2v6h6" />
   {:else if name === 'arrow_right'}
     <path d="M5 12h14" /><path d="m12 5 7 7-7 7" />
+  {:else if name === 'devices'}
+    <rect x="2" y="4" width="14" height="10" rx="1.5" /><path d="M6 18h6" /><path d="M9 14v4" />
+    <rect x="17" y="9" width="5" height="11" rx="1" /><line x1="19.5" y1="17.5" x2="19.5" y2="17.51" />
+  {:else if name === 'send'}
+    <path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" />
+  {:else if name === 'wifi'}
+    <path d="M5 12.55a11 11 0 0 1 14.08 0" /><path d="M1.42 9a16 16 0 0 1 21.16 0" />
+    <path d="M8.53 16.11a6 6 0 0 1 6.95 0" /><circle cx="12" cy="20" r="1" />
   {/if}
 </svg>

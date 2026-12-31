@@ -4768,6 +4768,26 @@ impl PipelineService {
                         ) {
                             self.emit("notify-event", &ev);
                         }
+                    } else if matches!(st, "needs_review" | "needs_authorization") {
+                        if let Some(ev) = prepare_unique_notification(
+                            &self.db,
+                            format!("mv_job:{}:attention:{}", persisted.job_id, st),
+                            "attention",
+                            "Download requires attention",
+                            format!(
+                                "{} — {}",
+                                persisted.track.title,
+                                if st == "needs_authorization" {
+                                    "Authorization needed to continue."
+                                } else {
+                                    "Please review candidate matches."
+                                }
+                            ),
+                            Some(persisted.session_id.clone()),
+                            Some(persisted.provider.clone()),
+                        ) {
+                            self.emit("notify-event", &ev);
+                        }
                     }
                 }
                 if let Some(ref m) = updated_manifest {

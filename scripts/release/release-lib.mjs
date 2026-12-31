@@ -21,6 +21,8 @@ export const VERSION_FILES = [
   'src/App.svelte',
   'src/components/UpdaterPanel.svelte',
   'src/views/SettingsView.svelte',
+  'Android/Uncensored/app/build.gradle.kts',
+  'Android/PlayStore/app/build.gradle.kts',
 ];
 
 const CORE_VERSION_FILES = [
@@ -249,6 +251,15 @@ export function readRepoVersions(rootDir) {
     'src/views/SettingsView.svelte',
     (t) => readSvelteFallbackVersion(t, 'app'),
   );
+  for (const gradleRel of [
+    'Android/Uncensored/app/build.gradle.kts',
+    'Android/PlayStore/app/build.gradle.kts',
+  ]) {
+    versions[gradleRel] = tryRead(gradleRel, (t) => {
+      const m = /versionName\s*=\s*"([^"]+)"/.exec(t);
+      return m ? parseSemver(m[1])?.raw ?? null : null;
+    });
+  }
 
   const coreParsed = CORE_VERSION_FILES
     .map((k) => versions[k])
@@ -393,6 +404,29 @@ export function syncVersionInRepo(rootDir, version) {
   updateFile('src/views/SettingsView.svelte', (text, rel) =>
     replaceOrThrow(text, /(appInfo\?\.version \|\| ')([^']+)(')/g, keepWrap, rel),
   );
+
+  const parsedClean = parseSemver(clean);
+  const versionCode = parsedClean.major * 10000 + parsedClean.minor * 100 + parsedClean.patch;
+  for (const gradleRel of [
+    'Android/Uncensored/app/build.gradle.kts',
+    'Android/PlayStore/app/build.gradle.kts',
+  ]) {
+    updateFile(gradleRel, (text, rel) => {
+      let next = replaceOrThrow(
+        text,
+        /(versionCode\s*=\s*)(\d+)/,
+        (_m, prefix) => `${prefix}${versionCode}`,
+        `${rel} (versionCode)`,
+      );
+      next = replaceOrThrow(
+        next,
+        /(versionName\s*=\s*")([^"]+)(")/,
+        keepWrap,
+        `${rel} (versionName)`,
+      );
+      return next;
+    });
+  }
 
   const verification = verifyVersionInRepo(rootDir, clean);
   if (!verification.ok) {
@@ -821,7 +855,12 @@ export function buildReleaseNotes({
       `- **Updater Manifest & Signature:** \`${names.updaterManifest}\` and \`${names.signature}\` — used automatically by installed copies of ${APP_NAME}.`,
       `- **Release Notes & Checksums:** \`${names.releaseNotes}\` and \`${names.checksums}\`.`,
       '',
-      'Verify downloaded files against `SHA256SUMS.txt` if desired. Application updates are completely separate from `yt-dlp`, `FFmpeg`, and `Deno` dependency updates inside Settings.',
+      '## Downloads (Android Uncensored)',
+      '',
+      `- **Universal APK:** \`Intense-Media-Downloader-Android-Uncensored.apk\` (or versioned \`Intense-Media-Downloader-${clean}-Android-Uncensored*.apk\`) — attached automatically by GitHub Actions after the Windows release publishes.`,
+      '- **Play Store Edition:** Maintained as a separate source-only Android Studio project under `Android/PlayStore/` (not compiled by CI).',
+      '',
+      'Verify downloaded files against `SHA256SUMS.txt` / `SHA256SUMS-Android-Uncensored.txt` if desired. Application updates are completely separate from `yt-dlp`, `FFmpeg`, and `Deno` dependency updates inside Settings.',
     ].join('\n'),
   );
 

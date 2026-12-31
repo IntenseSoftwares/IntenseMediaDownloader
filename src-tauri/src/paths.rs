@@ -63,6 +63,14 @@ pub fn get_backups_dir() -> PathBuf {
     ensure_sub(&get_app_data_dir(), "backups")
 }
 
+pub fn get_sounds_dir() -> PathBuf {
+    ensure_sub(&get_app_data_dir(), "sounds")
+}
+
+pub fn get_device_connect_dir() -> PathBuf {
+    ensure_sub(&get_app_data_dir(), "device_connect")
+}
+
 pub fn get_tools_dir() -> PathBuf {
     ensure_sub(&get_app_data_dir(), "tools")
 }

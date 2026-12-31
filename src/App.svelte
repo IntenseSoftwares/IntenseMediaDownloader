@@ -10,6 +10,8 @@
   import Icon from './components/Icon.svelte';
   import CandidateReviewModal from './components/CandidateReviewModal.svelte';
   import ClipboardConsentModal from './components/ClipboardConsentModal.svelte';
+  import DeviceConnectModals from './components/DeviceConnectModals.svelte';
+  import SendToDeviceModal from './components/SendToDeviceModal.svelte';
   import TutorialOverlay from './components/TutorialOverlay.svelte';
   import WelcomeTutorialModal from './components/WelcomeTutorialModal.svelte';
   import MusicVideoView from './views/MusicVideoView.svelte';
@@ -25,6 +27,8 @@
   import {
     api,
     onActivityUpdated,
+    onDcIncomingTransfer,
+    onDcStatusUpdated,
     onDepsUpdated,
     onDirectJobUpdated,
     onJobUpdated,
@@ -55,6 +59,7 @@
     AppUpdateStatus,
     BulkImportRecord,
     DependencyReport,
+    DeviceConnectStatus,
     DirectDownloadJob,
     MatchCandidate,
     NotificationChannel,
@@ -63,6 +68,8 @@
     SocialBatchRecord,
     SocialDownloadJob,
     TrackJob,
+    TransferQueueItem,
+    TransferRecord,
     TutorialState,
     UniversalJob,
   } from './lib/types';
@@ -131,6 +138,52 @@
   let showWelcomeModal = $state(false);
   let activeTutorial = $state<ActiveTutorial | null>(null);
 
+  // Device Connect state (disabled by default)
+  let dcStatus = $state<DeviceConnectStatus | null>(null);
+  let sendModalOpen = $state(false);
+  let sendModalItems = $state<TransferQueueItem[]>([]);
+  let sendModalSource = $state('');
+  let activeIncomingTransfer = $state<TransferRecord | null>(null);
+
+  function openSendToDevice(items: TransferQueueItem[], sourceLabel: string) {
+    if (items.length === 0) {
+      pushToast('Nothing to send', 'Enter or select at least one valid URL first.', 'warn');
+      return;
+    }
+    sendModalItems = items;
+    sendModalSource = sourceLabel;
+    sendModalOpen = true;
+    api.dcGetStatus().then((st) => (dcStatus = st)).catch(() => {});
+  }
+
+  async function handleSendQueueToDevice(deviceId: string, items: TransferQueueItem[]) {
+    const rec = await api.dcSendQueue(deviceId, items);
+    dcStatus = await api.dcGetStatus();
+    pushToast('Queue sent', `Delivered ${rec.item_count} item(s) to ${rec.peer_device_name}.`, 'ok');
+  }
+
+  async function handleRespondPairing(requestId: string, accept: boolean) {
+    await api.dcRespondPairing(requestId, accept);
+    dcStatus = await api.dcGetStatus();
+    pushToast(accept ? 'Device paired' : 'Pairing rejected', accept ? 'Trusted connection established.' : 'Request declined.', accept ? 'ok' : 'info');
+  }
+
+  async function handleAcceptTransfer(transferId: string) {
+    const rec = await api.dcAcceptIncomingTransfer(transferId);
+    activeIncomingTransfer = null;
+    dcStatus = await api.dcGetStatus();
+    await refreshAll();
+    pushToast('Incoming queue accepted', rec.message || `Queued ${rec.queued_count ?? 0} item(s).`, 'ok');
+    activePage = 'downloads';
+  }
+
+  async function handleRejectTransfer(transferId: string) {
+    await api.dcRejectIncomingTransfer(transferId);
+    activeIncomingTransfer = null;
+    dcStatus = await api.dcGetStatus();
+    pushToast('Incoming queue rejected', 'No items were added to your queue.', 'info');
+  }
+
   // QoL states
   let showRecoveryBanner = $state(false);
   let showClipboardConsent = $state(false);
@@ -175,55 +228,88 @@
     }, 5200);
   }
 
-  async function playConfiguredSound() {
+  async function playConfiguredSound(eventKind?: string) {
     if (!settings || !settings.sound_enabled) return;
-    const rawVol = typeof settings.sound_volume_percent === 'number' ? settings.sound_volume_percent : 60;
-    const vol = Math.max(0, Math.min(100, Math.round(rawVol))) / 100;
+    const rawVol = typeof settings.sound_volume_percent === 'number' ? settings.sound_volume_percent : 70;
+    const vol = Math.max(0, Math.min(100, Math.round(rawVol)));
     if (vol === 0) return;
     try {
-      const uri = await api.getSoundDataUri(
+      const playedNatively = await api.playNotificationSound(
         settings.sound_choice,
         settings.sound_choice === 'custom' ? settings.custom_sound_path : null,
+        vol,
       );
-      const audio = new Audio(uri);
-      audio.volume = vol;
-      await audio.play();
-    } catch {
-      // Non-fatal
+      if (!playedNatively) {
+        const uri = await api.getSoundDataUri(
+          settings.sound_choice,
+          settings.sound_choice === 'custom' ? settings.custom_sound_path : null,
+        );
+        const audio = new Audio(uri);
+        audio.volume = vol / 100;
+        await audio.play();
+      }
+    } catch (err) {
+      console.warn('Notification sound playback failed:', eventKind, err);
     }
   }
 
-  async function emitOsNotification(title: string, body: string) {
+  async function emitOsNotification(title: string, body: string): Promise<boolean> {
     try {
       let granted = await isPermissionGranted();
       if (!granted) {
         const perm = await requestPermission();
         granted = perm === 'granted';
       }
-      if (granted) {
-        sendNotification({ title, body });
+      if (!granted) {
+        pushToast('Notifications blocked', 'Allow notifications for Intense Media Downloader in Windows Settings.', 'warn');
+        return false;
       }
-    } catch {
-      // Non-fatal
+      sendNotification({ title, body });
+      return true;
+    } catch (err) {
+      console.warn('OS notification failed:', err);
+      pushToast('Notification error', String(err), 'warn');
+      return false;
     }
   }
 
-  async function dispatchNotification(ev: NotifyEventPayload) {
+  async function sendTestNotification() {
+    const ok = await emitOsNotification(
+      'Intense Media Downloader',
+      'Notifications and sound alerts are working properly.',
+    );
+    await playConfiguredSound('attention');
+    if (ok) {
+      pushToast('Test sent', 'Check Windows Notification Center and audio output.', 'ok');
+    }
+  }
+
+  async function dispatchNotification(ev: NotifyEventPayload & { sound_played_natively?: boolean }) {
     if (!settings) return;
     const channel: NotificationChannel =
       ev.kind === 'individual'
         ? settings.notify_individual
         : ev.kind === 'playlist'
           ? settings.notify_playlist
-          : ev.kind === 'failure'
-            ? settings.notify_failure
-            : ev.kind === 'social_batch'
-              ? settings.notify_social_batch
-              : ev.kind === 'universal'
-                ? settings.notify_universal
-                : ev.kind === 'conversion'
-                  ? settings.notify_conversion
-                  : settings.notify_batch;
+          : ev.kind === 'queue_complete'
+            ? settings.notify_queue_complete
+            : ev.kind === 'failure'
+              ? settings.notify_failure
+              : ev.kind === 'attention'
+                ? settings.notify_attention
+                : ev.kind === 'social_batch'
+                  ? settings.notify_social_batch
+                  : ev.kind === 'universal'
+                    ? settings.notify_universal
+                    : ev.kind === 'conversion'
+                      ? settings.notify_conversion
+                      : ev.kind === 'app_update'
+                        ? settings.notify_app_update
+                        : ev.kind === 'tool_update'
+                          ? settings.notify_tool_update
+                          : ev.kind === 'device_connect'
+                            ? settings.notify_device_connect
+                            : settings.notify_batch;
     if (channel === 'none') return;
 
     const inForeground = windowFocused && !windowMinimized;
@@ -231,14 +317,15 @@
     const wantsSound = (channel === 'sound' || channel === 'both') && settings.sound_enabled;
 
     if (wantsNotif) {
+      const toastKind = ev.kind === 'failure' ? 'err' : ev.kind === 'attention' ? 'warn' : ev.kind === 'app_update' || ev.kind === 'tool_update' || ev.kind === 'device_connect' ? 'info' : 'ok';
       if (inForeground) {
-        pushToast(ev.title, ev.body, ev.kind === 'failure' ? 'err' : 'ok');
+        pushToast(ev.title, ev.body, toastKind);
       } else {
         await emitOsNotification(ev.title, ev.body);
       }
     }
-    if (wantsSound) {
-      await playConfiguredSound();
+    if (wantsSound && !ev.sound_played_natively) {
+      await playConfiguredSound(ev.kind);
     }
   }
 
@@ -657,7 +744,7 @@
     window.addEventListener('blur', () => (windowFocused = false));
 
     (async () => {
-      const [s, info, cachedDeps, upd, tutState] = await Promise.all([
+      const [s, info, cachedDeps, upd, tutState, dc] = await Promise.all([
         api.getSettings(),
         api.getAppInfo(),
         api.getCachedDependencies(),
@@ -669,12 +756,14 @@
           completed_tutorials: [],
           last_tutorial_version: null,
         })),
+        api.dcGetStatus().catch(() => null),
       ]);
       settings = s;
       appInfo = info;
       depReport = cachedDeps;
       updateStatus = upd;
       tutorialState = tutState;
+      dcStatus = dc;
       applyTheme(s.theme, s.accent);
       if (info.incomplete_queue_count > 0) {
         showRecoveryBanner = true;
@@ -720,6 +809,16 @@
       unlisteners.push(
         await onNotifyEvent((ev) => {
           dispatchNotification(ev);
+        }),
+      );
+      unlisteners.push(
+        await onDcStatusUpdated((st) => {
+          dcStatus = st;
+        }),
+      );
+      unlisteners.push(
+        await onDcIncomingTransfer((rec) => {
+          activeIncomingTransfer = rec;
         }),
       );
       unlisteners.push(
@@ -932,7 +1031,7 @@
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '4.4.2'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '5.0.0'}</div>
     </div>
   </aside>
 
@@ -970,6 +1069,7 @@
           onQueued={async () => { await refreshAll(); }}
           onNavigateDownloads={() => (activePage = 'downloads')}
           onStartTutorial={() => startPageTutorial('music_video')}
+          onSendToDevice={openSendToDevice}
         />
       {:else if activePage === 'bulk'}
         <BulkImportView
@@ -980,6 +1080,7 @@
           onQueued={async () => { await refreshAll(); }}
           onNavigateDownloads={() => (activePage = 'downloads')}
           onStartTutorial={() => startPageTutorial('bulk')}
+          onSendToDevice={openSendToDevice}
         />
       {:else if activePage === 'social'}
         <SocialView
@@ -991,6 +1092,7 @@
           onSettingsChange={saveSettings}
           onNavigateDownloads={() => (activePage = 'downloads')}
           onStartTutorial={() => startPageTutorial('social')}
+          onSendToDevice={openSendToDevice}
         />
       {:else if activePage === 'downloads'}
         <DownloadsView
@@ -1018,6 +1120,7 @@
           onNavigateDownloads={() => (activePage = 'downloads')}
           onRefresh={refreshAll}
           onStartTutorial={() => startPageTutorial('universal')}
+          onSendToDevice={openSendToDevice}
         />
       {:else if activePage === 'converter'}
         <ConverterView
@@ -1038,6 +1141,7 @@
           onNavigateDownloads={() => (activePage = 'downloads')}
           onRefresh={refreshAll}
           onStartTutorial={() => startPageTutorial('m3u8')}
+          onSendToDevice={openSendToDevice}
         />
       {:else if activePage === 'library'}
         <LibraryView
@@ -1058,6 +1162,7 @@
           {depReport}
           {updateStatus}
           {tutorialState}
+          {dcStatus}
           initialSection={settingsInitialSection}
           onSave={saveSettings}
           onCheckDeps={checkDeps}
@@ -1066,6 +1171,12 @@
             statusText = rep.summary;
           }}
           onUpdateStatusChange={(st) => (updateStatus = st)}
+          onDcStatusChange={(st) => (dcStatus = st)}
+          onReviewTransfer={(tid) => {
+            const found = dcStatus?.incoming_transfers.find((t) => t.transfer_id === tid) || null;
+            if (found) activeIncomingTransfer = found;
+          }}
+          onTestNotification={sendTestNotification}
           onThemePreview={applyTheme}
           onRequestClipboardConsent={() => (showClipboardConsent = true)}
           onStartFullTour={startFullTour}
@@ -1082,6 +1193,16 @@
     <footer class="status-bar">
       <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{statusText}</span>
       <div class="row" style="gap: 10px;">
+        {#if dcStatus?.running}
+          <button
+            class="btn btn-ghost btn-sm"
+            style="padding: 1px 6px; font-size: 11px; color: var(--ok);"
+            onclick={() => openSettingsSection('device_connect')}
+            title="Device Connect is active on local Wi-Fi — click to manage"
+          >
+            <Icon name="wifi" size={11} /> Device Connect ON
+          </button>
+        {/if}
         {#if clipboardMonitoringActive}
           <button
             class="btn btn-ghost btn-sm"
@@ -1156,3 +1277,22 @@
     onApprove={handleApproveCandidate}
   />
 {/if}
+
+<SendToDeviceModal
+  open={sendModalOpen}
+  items={sendModalItems}
+  sourceLabel={sendModalSource}
+  {dcStatus}
+  onClose={() => (sendModalOpen = false)}
+  onSend={handleSendQueueToDevice}
+  onOpenSettings={() => openSettingsSection('device_connect')}
+/>
+
+<DeviceConnectModals
+  pairingRequest={dcStatus?.pending_pairings.find((p) => p.direction === 'incoming' && p.status === 'awaiting_confirmation') ?? null}
+  incomingTransfer={activeIncomingTransfer}
+  onRespondPairing={handleRespondPairing}
+  onAcceptTransfer={handleAcceptTransfer}
+  onRejectTransfer={handleRejectTransfer}
+  onDismissTransfer={() => (activeIncomingTransfer = null)}
+/>

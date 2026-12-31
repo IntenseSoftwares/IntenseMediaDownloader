@@ -2,6 +2,7 @@
   import { open } from '@tauri-apps/plugin-dialog';
   import Icon from '../components/Icon.svelte';
   import UpdaterPanel from '../components/UpdaterPanel.svelte';
+  import DeviceConnectSettingsPanel from '../components/DeviceConnectSettingsPanel.svelte';
   import InstagramCookieTutorial from '../components/InstagramCookieTutorial.svelte';
   import BrowserCookieImportModal from '../components/BrowserCookieImportModal.svelte';
   import imdIcon from '../assets/imd-icon.svg';
@@ -20,7 +21,9 @@
     AppUpdateStatus,
     CookieProfile,
     DependencyReport,
+    DeviceConnectStatus,
     LogEvent,
+    NotificationChannel,
     OptionalEngineStatus,
     SocialSessionVerificationResult,
     TutorialState,
@@ -32,10 +35,14 @@
     depReport: DependencyReport | null;
     updateStatus: AppUpdateStatus | null;
     tutorialState: TutorialState;
+    dcStatus: DeviceConnectStatus | null;
     onSave: (next: AppSettings) => Promise<void>;
     onCheckDeps: (force: boolean) => Promise<void>;
     onDepReportUpdated?: (rep: DependencyReport) => void;
     onUpdateStatusChange: (next: AppUpdateStatus) => void;
+    onDcStatusChange: (next: DeviceConnectStatus) => void;
+    onReviewTransfer: (transferId: string) => void;
+    onTestNotification: () => Promise<void>;
     onThemePreview: (theme: string, accent: string) => void;
     onRequestClipboardConsent?: () => void;
     onStartFullTour: () => void;
@@ -50,10 +57,14 @@
     depReport,
     updateStatus,
     tutorialState,
+    dcStatus,
     onSave,
     onCheckDeps,
     onDepReportUpdated,
     onUpdateStatusChange,
+    onDcStatusChange,
+    onReviewTransfer,
+    onTestNotification,
     onThemePreview,
     onRequestClipboardConsent,
     onStartFullTour,
@@ -72,6 +83,7 @@
     { id: 'youtube', label: 'YouTube & Cookies' },
     { id: 'spotify', label: 'Spotify' },
     { id: 'social', label: 'Social Media' },
+    { id: 'device_connect', label: 'Device Connect' },
     { id: 'notifications', label: 'Notifications & Sounds' },
     { id: 'dependencies', label: 'Updates & Dependencies' },
     { id: 'appearance', label: 'Appearance' },
@@ -218,32 +230,67 @@
 
   async function pickCustomSound() {
     const selected = await open({
-      filters: [{ name: 'Audio Sound', extensions: ['wav', 'mp3', 'ogg', 'm4a'] }],
+      filters: [{ name: 'Audio Sound', extensions: ['wav', 'mp3', 'ogg', 'm4a', 'flac'] }],
     });
     if (typeof selected === 'string') {
-      draft.custom_sound_path = selected;
-      draft.sound_choice = 'custom';
+      try {
+        const storedPath = await api.importCustomSoundFile(selected);
+        draft.custom_sound_path = storedPath;
+        draft.sound_choice = 'custom';
+        setNote('Custom sound validated and imported into app storage.', 'ok');
+      } catch (e) {
+        setNote(`Custom sound rejected: ${e}`, 'err');
+      }
     }
   }
 
   async function previewSound() {
-    const rawVol = typeof draft.sound_volume_percent === 'number' ? draft.sound_volume_percent : 60;
-    const vol = Math.max(0, Math.min(100, Math.round(rawVol))) / 100;
+    const rawVol = typeof draft.sound_volume_percent === 'number' ? draft.sound_volume_percent : 70;
+    const vol = Math.max(0, Math.min(100, Math.round(rawVol)));
     if (vol === 0) {
       setNote('Volume is 0% (silent). Raise the slider to hear a preview.', 'info');
       return;
     }
     try {
-      const uri = await api.getSoundDataUri(
+      const playedNatively = await api.playNotificationSound(
         draft.sound_choice,
         draft.sound_choice === 'custom' ? draft.custom_sound_path : null,
+        vol,
       );
-      const audio = new Audio(uri);
-      audio.volume = vol;
-      await audio.play();
+      if (!playedNatively) {
+        const uri = await api.getSoundDataUri(
+          draft.sound_choice,
+          draft.sound_choice === 'custom' ? draft.custom_sound_path : null,
+        );
+        const audio = new Audio(uri);
+        audio.volume = vol / 100;
+        await audio.play();
+      }
+      setNote('Preview played.', 'ok');
     } catch (e) {
       setNote(`Could not preview sound: ${e}`, 'err');
     }
+  }
+
+  async function restoreNotifDefaults() {
+    try {
+      const saved = await api.restoreNotificationDefaults();
+      draft = JSON.parse(JSON.stringify(saved));
+      await onSave(saved);
+      setNote('Notification and sound settings restored to defaults.', 'ok');
+    } catch (e) {
+      setNote(`Could not restore defaults: ${e}`, 'err');
+    }
+  }
+
+  function hasSound(ch: NotificationChannel): boolean {
+    return ch === 'sound' || ch === 'both';
+  }
+
+  function toggleSoundBit(ch: NotificationChannel, checked: boolean): NotificationChannel {
+    const hasNotif = ch === 'notification' || ch === 'both';
+    if (checked) return hasNotif ? 'both' : 'sound';
+    return hasNotif ? 'notification' : 'none';
   }
 
   async function runDepCheck() {
@@ -1077,22 +1124,71 @@
         />
       </div>
 
+    {:else if activeSection === 'device_connect'}
+      <DeviceConnectSettingsPanel
+        {dcStatus}
+        defaultDeviceName={draft.device_connect_name}
+        onStatusChange={onDcStatusChange}
+        {onReviewTransfer}
+      />
+
     {:else if activeSection === 'notifications'}
       <div class="panel">
         <div class="section-head">
           <div>
-            <h3 class="section-title">Completion Notifications &amp; Sounds</h3>
-            <p class="muted" style="margin: 2px 0 0;">Applies across Spotify, YouTube Music, YouTube, Social Media, Universal, Direct, M3U8, and Conversions. Duplicate events are suppressed persistently. Failures never block downloads.</p>
+            <h3 class="section-title">Notifications</h3>
+            <p class="muted" style="margin: 2px 0 0;">Applies across Music &amp; Video, Social Media, Universal, Direct, M3U8, Conversions, Updates, and Device Connect. Duplicate events are suppressed persistently.</p>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn btn-sm" onclick={onTestNotification}>
+              <Icon name="bell" size={13} /> Test Notification
+            </button>
+            <button class="btn btn-ghost btn-sm" onclick={restoreNotifDefaults}>
+              Restore Defaults
+            </button>
           </div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Individual download completed</div><div class="desc">Default: Neither (avoids ringing on every song in a large playlist).</div></div>
+          <div class="setting-meta"><div class="name">Individual download completed</div><div class="desc">Configurable. Default: Off (avoids ringing on every song in a playlist).</div></div>
           <div class="setting-ctrl">
             <select class="select" bind:value={draft.notify_individual}>
-              <option value="none">Neither</option>
-              <option value="notification">Windows notification</option>
+              <option value="none">Off</option>
+              <option value="notification">Notification</option>
               <option value="sound">Sound</option>
-              <option value="both">Both</option>
+              <option value="both">Notification + Sound</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Individual download failed</div><div class="desc">Configurable alert when any download or conversion fails.</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.notify_failure}>
+              <option value="none">Off</option>
+              <option value="notification">Notification</option>
+              <option value="sound">Sound</option>
+              <option value="both">Notification + Sound</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Entire queue completed</div><div class="desc">Enabled by default. Fires once after all active downloads settle.</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.notify_queue_complete}>
+              <option value="none">Off</option>
+              <option value="notification">Notification</option>
+              <option value="sound">Sound</option>
+              <option value="both">Notification + Sound</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Download requires user attention</div><div class="desc">Enabled by default for candidate review or login/authorization holds.</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.notify_attention}>
+              <option value="none">Off</option>
+              <option value="notification">Notification</option>
+              <option value="sound">Sound</option>
+              <option value="both">Notification + Sound</option>
             </select>
           </div>
         </div>
@@ -1100,21 +1196,21 @@
           <div class="setting-meta"><div class="name">Playlist or release completed</div></div>
           <div class="setting-ctrl">
             <select class="select" bind:value={draft.notify_playlist}>
-              <option value="none">Neither</option>
-              <option value="notification">Windows notification</option>
+              <option value="none">Off</option>
+              <option value="notification">Notification</option>
               <option value="sound">Sound</option>
-              <option value="both">Both</option>
+              <option value="both">Notification + Sound</option>
             </select>
           </div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Entire batch completed</div><div class="desc">Bulk imports and multi-item batches.</div></div>
+          <div class="setting-meta"><div class="name">Bulk batch completed</div><div class="desc">Bulk imports and multi-item batches.</div></div>
           <div class="setting-ctrl">
             <select class="select" bind:value={draft.notify_batch}>
-              <option value="none">Neither</option>
-              <option value="notification">Windows notification</option>
+              <option value="none">Off</option>
+              <option value="notification">Notification</option>
               <option value="sound">Sound</option>
-              <option value="both">Both</option>
+              <option value="both">Notification + Sound</option>
             </select>
           </div>
         </div>
@@ -1122,10 +1218,10 @@
           <div class="setting-meta"><div class="name">Social media batch completed</div><div class="desc">Instagram, Threads, and Facebook combined packages (ZIP/PDF/video).</div></div>
           <div class="setting-ctrl">
             <select class="select" bind:value={draft.notify_social_batch}>
-              <option value="none">Neither</option>
-              <option value="notification">Windows notification</option>
+              <option value="none">Off</option>
+              <option value="notification">Notification</option>
               <option value="sound">Sound</option>
-              <option value="both">Both</option>
+              <option value="both">Notification + Sound</option>
             </select>
           </div>
         </div>
@@ -1133,10 +1229,10 @@
           <div class="setting-meta"><div class="name">Universal / Direct / M3U8 download completed</div></div>
           <div class="setting-ctrl">
             <select class="select" bind:value={draft.notify_universal}>
-              <option value="none">Neither</option>
-              <option value="notification">Windows notification</option>
+              <option value="none">Off</option>
+              <option value="notification">Notification</option>
               <option value="sound">Sound</option>
-              <option value="both">Both</option>
+              <option value="both">Notification + Sound</option>
             </select>
           </div>
         </div>
@@ -1144,44 +1240,78 @@
           <div class="setting-meta"><div class="name">Conversion completed</div><div class="desc">Local file and folder conversions.</div></div>
           <div class="setting-ctrl">
             <select class="select" bind:value={draft.notify_conversion}>
-              <option value="none">Neither</option>
-              <option value="notification">Windows notification</option>
+              <option value="none">Off</option>
+              <option value="notification">Notification</option>
               <option value="sound">Sound</option>
-              <option value="both">Both</option>
+              <option value="both">Notification + Sound</option>
             </select>
           </div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Download failure</div></div>
+          <div class="setting-meta"><div class="name">Application update available</div><div class="desc">Enabled by default when a newer signed release is found.</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.notify_failure}>
-              <option value="none">Neither</option>
-              <option value="notification">Windows notification</option>
+            <select class="select" bind:value={draft.notify_app_update}>
+              <option value="none">Off</option>
+              <option value="notification">Notification</option>
               <option value="sound">Sound</option>
-              <option value="both">Both</option>
+              <option value="both">Notification + Sound</option>
             </select>
           </div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Enable notification sounds</div></div>
+          <div class="setting-meta"><div class="name">External tools update available</div><div class="desc">Configurable alerts for yt-dlp, Deno, FFmpeg, and FFprobe updates.</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.notify_tool_update}>
+              <option value="none">Off</option>
+              <option value="notification">Notification</option>
+              <option value="sound">Sound</option>
+              <option value="both">Notification + Sound</option>
+            </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Device Connect queue received</div><div class="desc">When a paired device sends downloads for review.</div></div>
+          <div class="setting-ctrl">
+            <select class="select" bind:value={draft.notify_device_connect}>
+              <option value="none">Off</option>
+              <option value="notification">Notification</option>
+              <option value="sound">Sound</option>
+              <option value="both">Notification + Sound</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="section-head">
+          <div>
+            <h3 class="section-title">Notification Sounds</h3>
+            <p class="muted" style="margin: 2px 0 0;">Played natively on a dedicated background audio thread on Windows (works while minimized and never blocks downloads).</p>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Enable notification sounds</div><div class="desc">Master switch for all alert chimes.</div></div>
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.sound_enabled} /></div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Notification sound</div></div>
-          <div class="setting-ctrl" style="width: 340px;">
+          <div class="setting-meta"><div class="name">Built-in / custom sound</div></div>
+          <div class="setting-ctrl" style="width: 360px; gap: 8px;">
             <select class="select" bind:value={draft.sound_choice}>
               <option value="soft_chime">Soft Chime (built-in)</option>
               <option value="crystal_bell">Crystal Bell (built-in)</option>
               <option value="warm_tone">Warm Tone (built-in)</option>
+              <option value="subtle_drop">Subtle Drop (built-in)</option>
               <option value="custom">Custom sound file…</option>
             </select>
-            <button class="btn" onclick={previewSound} title="Preview sound at selected volume"><Icon name="volume" size={14} /> Preview</button>
+            <button class="btn" onclick={previewSound} title="Preview sound at selected volume">
+              <Icon name="volume" size={14} /> Preview
+            </button>
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta">
             <div class="name">Sound volume</div>
-            <div class="desc">Applies to built-in sounds, custom files, previews, and notifications. 0% is silent.</div>
+            <div class="desc">Applies to built-in chimes, custom files, previews, and alerts. 0% is silent.</div>
           </div>
           <div class="setting-ctrl" style="width: 280px; gap: 10px;">
             <input
@@ -1193,23 +1323,40 @@
               aria-label="Notification sound volume"
               style="flex: 1; accent-color: var(--accent);"
             />
-            <span class="mono" style="width: 42px; text-align: right;">{draft.sound_volume_percent ?? 60}%</span>
+            <span class="mono" style="width: 42px; text-align: right;">{draft.sound_volume_percent ?? 70}%</span>
           </div>
         </div>
-        {#if draft.sound_choice === 'custom'}
-          <div class="setting-row">
-            <div class="setting-meta">
-              <div class="name">Custom Sound File (.wav, .mp3, .ogg, .m4a · max 5 MB)</div>
-              <div class="desc mono" style="word-break: break-all;">{draft.custom_sound_path || 'None selected'}</div>
-            </div>
-            <div class="setting-ctrl" style="gap: 6px;">
-              <button class="btn" onclick={pickCustomSound}>Choose File…</button>
-              {#if draft.custom_sound_path}
-                <button class="btn btn-ghost" onclick={() => (draft.custom_sound_path = '')}>Clear</button>
-              {/if}
-            </div>
+        <div class="setting-row">
+          <div class="setting-meta">
+            <div class="name">Import custom sound (.wav, .mp3, .ogg, .m4a, .flac · max 5 MB)</div>
+            <div class="desc mono" style="word-break: break-all;">{draft.custom_sound_path || 'No custom sound imported'}</div>
           </div>
-        {/if}
+          <div class="setting-ctrl" style="gap: 6px;">
+            <button class="btn" onclick={pickCustomSound}>Import File…</button>
+            {#if draft.custom_sound_path}
+              <button class="btn btn-ghost" onclick={() => { draft.custom_sound_path = ''; if (draft.sound_choice === 'custom') draft.sound_choice = 'soft_chime'; }}>Clear</button>
+            {/if}
+          </div>
+        </div>
+        <div class="setting-row" style="align-items: flex-start;">
+          <div class="setting-meta">
+            <div class="name">Individual sound events</div>
+            <div class="desc">Toggle sound per event directly (synced with Notifications above).</div>
+          </div>
+          <div class="setting-ctrl" style="display: grid; grid-template-columns: repeat(2, minmax(180px, 1fr)); gap: 6px 14px; font-size: 12.5px;">
+            <label style="display: flex; align-items: center; gap: 6px;"><input type="checkbox" checked={hasSound(draft.notify_queue_complete)} onchange={(e) => (draft.notify_queue_complete = toggleSoundBit(draft.notify_queue_complete, e.currentTarget.checked))} /> Queue completed</label>
+            <label style="display: flex; align-items: center; gap: 6px;"><input type="checkbox" checked={hasSound(draft.notify_failure)} onchange={(e) => (draft.notify_failure = toggleSoundBit(draft.notify_failure, e.currentTarget.checked))} /> Download failed</label>
+            <label style="display: flex; align-items: center; gap: 6px;"><input type="checkbox" checked={hasSound(draft.notify_attention)} onchange={(e) => (draft.notify_attention = toggleSoundBit(draft.notify_attention, e.currentTarget.checked))} /> Attention needed</label>
+            <label style="display: flex; align-items: center; gap: 6px;"><input type="checkbox" checked={hasSound(draft.notify_individual)} onchange={(e) => (draft.notify_individual = toggleSoundBit(draft.notify_individual, e.currentTarget.checked))} /> Individual completed</label>
+            <label style="display: flex; align-items: center; gap: 6px;"><input type="checkbox" checked={hasSound(draft.notify_batch)} onchange={(e) => (draft.notify_batch = toggleSoundBit(draft.notify_batch, e.currentTarget.checked))} /> Bulk batch completed</label>
+            <label style="display: flex; align-items: center; gap: 6px;"><input type="checkbox" checked={hasSound(draft.notify_social_batch)} onchange={(e) => (draft.notify_social_batch = toggleSoundBit(draft.notify_social_batch, e.currentTarget.checked))} /> Social batch completed</label>
+            <label style="display: flex; align-items: center; gap: 6px;"><input type="checkbox" checked={hasSound(draft.notify_universal)} onchange={(e) => (draft.notify_universal = toggleSoundBit(draft.notify_universal, e.currentTarget.checked))} /> Universal / M3U8</label>
+            <label style="display: flex; align-items: center; gap: 6px;"><input type="checkbox" checked={hasSound(draft.notify_conversion)} onchange={(e) => (draft.notify_conversion = toggleSoundBit(draft.notify_conversion, e.currentTarget.checked))} /> Conversion completed</label>
+            <label style="display: flex; align-items: center; gap: 6px;"><input type="checkbox" checked={hasSound(draft.notify_app_update)} onchange={(e) => (draft.notify_app_update = toggleSoundBit(draft.notify_app_update, e.currentTarget.checked))} /> App update</label>
+            <label style="display: flex; align-items: center; gap: 6px;"><input type="checkbox" checked={hasSound(draft.notify_tool_update)} onchange={(e) => (draft.notify_tool_update = toggleSoundBit(draft.notify_tool_update, e.currentTarget.checked))} /> Tool update</label>
+            <label style="display: flex; align-items: center; gap: 6px;"><input type="checkbox" checked={hasSound(draft.notify_device_connect)} onchange={(e) => (draft.notify_device_connect = toggleSoundBit(draft.notify_device_connect, e.currentTarget.checked))} /> Device Connect</label>
+          </div>
+        </div>
       </div>
 
     {:else if activeSection === 'dependencies'}
@@ -1620,7 +1767,7 @@
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '4.4.2'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '5.0.0'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>

@@ -28,6 +28,12 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: write
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      versioned_sha: ${{ steps.git_tag.outputs.versioned_sha }}
+      release_url: ${{ steps.publish.outputs.release_url }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -245,3 +251,139 @@ jobs:
             $lines += "- ``$($_.Name)`` ($($_.Length) bytes)"
           }
           ($lines -join "`n") >> $env:GITHUB_STEP_SUMMARY
+
+  android_uncensored:
+    name: Build & Attach Android Uncensored APK
+    needs: release
+    if: needs.release.outputs.action != 'skip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout versioned release commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release.outputs.versioned_sha }}
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Configure optional release signing
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PW" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PW" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/imd-release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=$RUNNER_TEMP/imd-release.jks" >> "$GITHUB_OUTPUT"
+            echo "Using configured production release signing keystore."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "::warning::Android signing secrets not configured; producing debug-signed development APK for Android/Uncensored."
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Android Uncensored ONLY (PlayStore edition is never built in CI)
+        working-directory: Android/Uncensored
+        env:
+          IMD_ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          IMD_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          IMD_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          IMD_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            ./gradlew bundleRelease --no-daemon
+          fi
+
+      - name: Package Android Uncensored artifacts and checksums
+        id: pkg
+        shell: bash
+        env:
+          REL_VERSION: ${{ needs.release.outputs.version }}
+          IS_SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          OUT="$RUNNER_TEMP/imd-android-assets"
+          rm -rf "$OUT"
+          mkdir -p "$OUT"
+          APK_DIR="Android/Uncensored/app/build/outputs/apk/release"
+          SUFFIX=""
+          if [ "$IS_SIGNED" != "true" ]; then
+            SUFFIX="-dev"
+          fi
+
+          UNIV=$(find "$APK_DIR" -maxdepth 1 -name "*universal*.apk" | head -n 1)
+          if [ -z "$UNIV" ]; then
+            UNIV=$(find "$APK_DIR" -maxdepth 1 -name "*.apk" | head -n 1)
+          fi
+          if [ -z "$UNIV" ]; then
+            echo "::error::No Android Uncensored APK found in $APK_DIR"
+            exit 1
+          fi
+
+          cp "$UNIV" "$OUT/Intense-Media-Downloader-${REL_VERSION}-Android-Uncensored${SUFFIX}.apk"
+          cp "$UNIV" "$OUT/Intense-Media-Downloader-Android-Uncensored.apk"
+
+          ARM64=$(find "$APK_DIR" -maxdepth 1 -name "*arm64-v8a*.apk" | head -n 1)
+          if [ -n "$ARM64" ]; then
+            cp "$ARM64" "$OUT/Intense-Media-Downloader-${REL_VERSION}-Android-Uncensored-arm64-v8a${SUFFIX}.apk"
+          fi
+
+          AAB_DIR="Android/Uncensored/app/build/outputs/bundle/release"
+          if [ -d "$AAB_DIR" ] && [ "$IS_SIGNED" = "true" ]; then
+            AAB=$(find "$AAB_DIR" -maxdepth 1 -name "*.aab" | head -n 1)
+            if [ -n "$AAB" ]; then
+              cp "$AAB" "$OUT/Intense-Media-Downloader-${REL_VERSION}-Android-Uncensored.aab"
+            fi
+          fi
+
+          (cd "$OUT" && sha256sum * > "SHA256SUMS-Android-Uncensored.txt")
+          ls -lh "$OUT"
+          echo "out_dir=$OUT" >> "$GITHUB_OUTPUT"
+
+      - name: Attach Android Uncensored artifacts to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ needs.release.outputs.tag }}
+          OUT_DIR: ${{ steps.pkg.outputs.out_dir }}
+        run: |
+          gh release upload "$REL_TAG" "$OUT_DIR"/* --clobber --repo "${{ github.repository }}"
+
+      - name: Write Android build summary
+        shell: bash
+        env:
+          REL_TAG: ${{ needs.release.outputs.tag }}
+          IS_SIGNED: ${{ steps.signing.outputs.signed }}
+          OUT_DIR: ${{ steps.pkg.outputs.out_dir }}
+        run: |
+          {
+            echo "### Android Uncensored (${REL_TAG})"
+            echo ""
+            if [ "$IS_SIGNED" = "true" ]; then
+              echo "- **Signing:** Production release keystore"
+            else
+              echo "- **Signing:** Development debug-signed APK (signing secrets not configured)"
+            fi
+            echo "- **Play Store edition:** Intentionally excluded from CI (manual Android Studio build only)"
+            echo ""
+            echo "#### Uploaded Android Assets"
+            for f in "$OUT_DIR"/*; do
+              echo "- \`$(basename "$f")\` ($(stat -c%s "$f") bytes)"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,196 @@
+package com.intensesoftwares.intensemediadownloader.ui.screens
+
+import android.content.Intent
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.intensesoftwares.intensemediadownloader.BuildConfig
+import com.intensesoftwares.intensemediadownloader.ImdApplication
+import com.intensesoftwares.intensemediadownloader.model.NotificationPreferences
+import com.intensesoftwares.intensemediadownloader.model.NotificationSoundChoice
+import com.intensesoftwares.intensemediadownloader.notify.NotificationHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    app: ImdApplication,
+    themeMode: String,
+    onThemeChanged: (String) -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var np by remember { mutableStateOf(app.prefs.getNotificationPrefs()) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+    var updatingEngine by remember { mutableStateOf(false) }
+
+    fun saveNp(next: NotificationPreferences, recreateChannels: Boolean = false) {
+        np = next
+        app.prefs.saveNotificationPrefs(next)
+        if (recreateChannels) app.notifications.ensureChannels(recreateForNewSound = true)
+    }
+
+    val soundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "custom_sound"
+        saveNp(np.copy(soundChoice = NotificationSoundChoice.CUSTOM, customSoundUri = uri.toString(), customSoundName = name), recreateChannels = true)
+        statusMsg = "Imported custom sound: $name (updated notification channels)."
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        }
+
+        item {
+            ElevatedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (key, label) ->
+                            FilterChip(selected = themeMode == key, onClick = { onThemeChanged(key) }, label = { Text(label) })
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            ElevatedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Notifications & Android Channels", style = MaterialTheme.typography.titleMedium)
+                    if (!app.notifications.hasNotificationPermission()) {
+                        Button(onClick = onRequestNotificationPermission) { Text("Grant Notification Permission") }
+                    }
+                    Text(
+                        "Android lets you customize or mute each notification channel in System Settings. App preferences do not override Android channel settings.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SwitchRow("Queue completed", np.notifyQueueComplete) { saveNp(np.copy(notifyQueueComplete = it)) }
+                    SwitchRow("Download failed", np.notifyIndividualFailed) { saveNp(np.copy(notifyIndividualFailed = it)) }
+                    SwitchRow("Attention required", np.notifyAttention) { saveNp(np.copy(notifyAttention = it)) }
+                    SwitchRow("Individual download completed", np.notifyIndividualComplete) { saveNp(np.copy(notifyIndividualComplete = it)) }
+                    SwitchRow("App update available", np.notifyAppUpdate) { saveNp(np.copy(notifyAppUpdate = it)) }
+                    SwitchRow("External tool updates", np.notifyToolUpdate) { saveNp(np.copy(notifyToolUpdate = it)) }
+                    SwitchRow("Device Connect queue received", np.notifyDeviceConnect) { saveNp(np.copy(notifyDeviceConnect = it)) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { app.notifications.openSystemChannelSettings(NotificationHelper.CH_QUEUE) }) {
+                            Text("System Channel Settings")
+                        }
+                        OutlinedButton(onClick = { app.notifications.notifyEvent("queue_complete", "Intense Media Downloader", "Notification channel test succeeded.") }) {
+                            Text("Test")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            ElevatedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Notification Sounds", style = MaterialTheme.typography.titleMedium)
+                    SwitchRow("Enable notification sounds", np.soundEnabled) { saveNp(np.copy(soundEnabled = it), recreateChannels = true) }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NotificationSoundChoice.entries.forEach { ch ->
+                            FilterChip(
+                                selected = np.soundChoice == ch,
+                                onClick = {
+                                    if (ch == NotificationSoundChoice.CUSTOM && np.customSoundUri == null) {
+                                        soundPicker.launch(arrayOf("audio/*"))
+                                    } else {
+                                        saveNp(np.copy(soundChoice = ch), recreateChannels = true)
+                                    }
+                                },
+                                label = { Text(ch.label.substringBefore(" (")) },
+                            )
+                        }
+                    }
+                    np.customSoundName?.let { Text("Custom: $it", style = MaterialTheme.typography.labelSmall) }
+                    Text("Preview volume: ${np.soundVolumePercent}%", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = np.soundVolumePercent.toFloat(),
+                        onValueChange = { saveNp(np.copy(soundVolumePercent = it.toInt())) },
+                        valueRange = 0f..100f,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            val res = app.notifications.previewSound(np)
+                            statusMsg = res.fold({ "Preview played." }, { it.message ?: "Preview failed." })
+                        }) { Text("Preview") }
+                        OutlinedButton(onClick = { soundPicker.launch(arrayOf("audio/*")) }) { Text("Import Sound") }
+                        TextButton(onClick = {
+                            saveNp(NotificationPreferences(), recreateChannels = true)
+                            statusMsg = "Notification and sound settings restored to defaults."
+                        }) { Text("Defaults") }
+                    }
+                }
+            }
+        }
+
+        item {
+            ElevatedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Media Engine", style = MaterialTheme.typography.titleMedium)
+                    Button(
+                        enabled = !updatingEngine,
+                        onClick = {
+                            scope.launch {
+                                updatingEngine = true
+                                val res = withContext(Dispatchers.IO) { app.ytDlpEngine.updateYtDlp() }
+                                statusMsg = res.fold({ "yt-dlp status: $it" }, { "Update failed: ${it.message}" })
+                                updatingEngine = false
+                            }
+                        },
+                    ) { Text(if (updatingEngine) "Updating yt-dlp…" else "Update yt-dlp") }
+                }
+            }
+        }
+
+        item {
+            ElevatedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("About & Privacy", style = MaterialTheme.typography.titleMedium)
+                    Text("Intense Media Downloader (Android Uncensored) v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
+                    Text("Publisher: Intense Softwares · MIT Attribution License", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("No ads, no analytics, no accounts, no cloud servers. Only download media you have permission to save.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        statusMsg?.let { msg ->
+            item {
+                Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+                    Text(msg, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

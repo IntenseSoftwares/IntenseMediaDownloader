@@ -10,6 +10,7 @@
     ConflictPolicy,
     ConversionCapability,
     ConversionOptions,
+    TransferQueueItem,
     UniversalInspectResult,
     UniversalJob,
     UniversalJobStatus,
@@ -25,6 +26,7 @@
     onNavigateDownloads?: () => void;
     onRefresh: () => void;
     onStartTutorial?: () => void;
+    onSendToDevice?: (items: TransferQueueItem[], sourceLabel: string) => void;
   }
 
   let {
@@ -37,6 +39,7 @@
     onNavigateDownloads,
     onRefresh,
     onStartTutorial,
+    onSendToDevice,
   }: Props = $props();
 
   // Shared options state
@@ -466,6 +469,21 @@
         </div>
 
         <div class="row" data-tour="uni-action-btns">
+          {#if onSendToDevice}
+            <button
+              class="btn"
+              disabled={!urlInput.trim()}
+              onclick={() => {
+                const u = urlInput.trim();
+                const items: TransferQueueItem[] = /^https?:\/\//i.test(u)
+                  ? [{ item_id: 'uni_0', url: u, mode: 'auto', output_format: dlTargetFormat || 'original', client_category_hint: 'universal' }]
+                  : [];
+                onSendToDevice?.(items, 'Universal Downloader');
+              }}
+            >
+              <Icon name="devices" size={14} /> Send to Device
+            </button>
+          {/if}
           <button class="btn" onclick={inspectFirstUrl} disabled={busy || !urlInput.trim()}>
             <Icon name="search" size={14} /> Inspect URL
           </button>
