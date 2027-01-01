@@ -17,7 +17,11 @@ Every normal **Intense Media Downloader** GitHub Release (`v6.0.0+`) attaches an
 
 ## Store Listing Screenshots
 
-Genuine desktop captures of the running Windows application (v6.0.0) and Partner Center captions (<= 200 characters each) are stored in [`store-assets/microsoft-store/screenshots/`](../store-assets/microsoft-store/screenshots/README.md).
+Genuine desktop captures of the running Windows application and Partner Center captions (<= 200 characters each) are stored in [`store-assets/microsoft-store/screenshots/`](../store-assets/microsoft-store/screenshots/README.md).
+
+Evergreen promotional assets (kept strictly separate from genuine app screenshots):
+- Microsoft Store 2:3 vertical poster art (`1440×2160`): [`store-assets/microsoft-store/`](../store-assets/microsoft-store/README.md)
+- Multi-ratio promotional banners (`16:9`, `1:1`, `9:16` across 3 concepts): [`store-assets/promo/`](../store-assets/promo/README.md)
 
 ## Exact Two-Stage Build Command
 
