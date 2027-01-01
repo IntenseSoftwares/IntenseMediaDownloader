@@ -1029,12 +1029,15 @@ async fn queue_collection(
 }
 
 #[tauri::command]
-fn queue_direct_audio(
+async fn queue_direct_audio(
     state: State<'_, AppState>,
     raw_inputs: Vec<String>,
 ) -> Result<DirectAudioQueueResult, String> {
     let settings = state.settings.get();
-    state.pipeline.queue_direct_audio(raw_inputs, settings)
+    state
+        .pipeline
+        .queue_direct_audio(raw_inputs, settings)
+        .await
 }
 
 #[tauri::command]

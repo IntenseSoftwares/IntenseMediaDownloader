@@ -61,6 +61,10 @@ data class DownloadJob(
     val relativePath: String? = null,
     val errorMessage: String? = null,
     val directAudio: Boolean = false,
+    val thumbnailUrl: String? = null,
+    val durationSeconds: Double? = null,
+    val metadataWarning: String? = null,
+    val artworkWarning: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

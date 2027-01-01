@@ -266,26 +266,241 @@ pub fn atomic_write_bytes(target: &Path, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+pub const MAX_DIRECT_THUMBNAIL_BYTES: usize = 15 * 1024 * 1024;
+
 pub struct ArtworkManager {
     client: reqwest::Client,
     cache_dir: PathBuf,
     max_size_px: u32,
+    timeout_secs: u64,
 }
 
 impl ArtworkManager {
     pub fn new(max_size_px: u32, timeout_secs: u64, cache_dir: Option<PathBuf>) -> Self {
         let dir = cache_dir.unwrap_or_else(get_artwork_cache_dir);
         let _ = std::fs::create_dir_all(&dir);
+        let timeout = timeout_secs.max(5);
         let client = reqwest::Client::builder()
             .user_agent(USER_AGENT)
-            .timeout(Duration::from_secs(timeout_secs.max(5)))
+            .timeout(Duration::from_secs(timeout))
             .build()
             .unwrap_or_default();
         Self {
             client,
             cache_dir: dir,
             max_size_px: max_size_px.clamp(300, 3000),
+            timeout_secs: timeout,
         }
+    }
+
+    /// Fetch, safety-validate, and decode the source thumbnail for an explicit `DirectSourceAudio`
+    /// job. This is an intentional exception to the strict 1:1 catalogue-artwork rules: ordinary
+    /// 16:9 YouTube thumbnails are accepted and their original aspect ratio is preserved.
+    pub async fn fetch_direct_source_thumbnail(&self, url: &str) -> Result<ArtworkAsset, String> {
+        self.fetch_direct_source_thumbnail_inner(url, false).await
+    }
+
+    async fn fetch_direct_source_thumbnail_inner(
+        &self,
+        url: &str,
+        allow_local_network: bool,
+    ) -> Result<ArtworkAsset, String> {
+        let target = url.trim();
+        if target.is_empty() {
+            return Err("Source thumbnail URL is empty.".to_string());
+        }
+        let parsed = crate::universal_resolver::validate_url_safety(target, allow_local_network)?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err("Thumbnail URL with embedded credentials is not allowed.".to_string());
+        }
+
+        let key = sha256_bytes(format!("direct_src:{target}").as_bytes());
+        let img_file = self.cache_dir.join(format!("{key}.img"));
+        let mime_file = self.cache_dir.join(format!("{key}.mime"));
+
+        if img_file.is_file() && mime_file.is_file() {
+            if let Ok(bytes) = std::fs::read(&img_file) {
+                let mime_hint = std::fs::read_to_string(&mime_file).ok();
+                if let Ok(asset) = self.validate_direct_thumbnail_bytes(
+                    &bytes,
+                    mime_hint.as_deref(),
+                    Some(img_file.clone()),
+                ) {
+                    return Ok(asset);
+                }
+                let _ = std::fs::remove_file(&img_file);
+                let _ = std::fs::remove_file(&mime_file);
+            }
+        }
+
+        let safe_client = crate::universal_resolver::build_safe_http_client(
+            self.timeout_secs.min(30),
+            allow_local_network,
+        );
+        let resp = safe_client
+            .get(target)
+            .header("Accept", "image/jpeg,image/png,image/webp,image/*;q=0.8")
+            .send()
+            .await
+            .map_err(|e| format!("Failed downloading source thumbnail: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Source thumbnail returned HTTP {}.",
+                resp.status().as_u16()
+            ));
+        }
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.split(';').next().unwrap_or(s).trim().to_ascii_lowercase());
+        if let Some(ref ct) = content_type {
+            if ct.starts_with("text/")
+                || ct.contains("html")
+                || ct.contains("json")
+                || ct.contains("xml")
+                || ct.contains("javascript")
+            {
+                return Err(format!(
+                    "Source thumbnail response was not an image (Content-Type: {ct})."
+                ));
+            }
+        }
+        if let Some(len) = resp.content_length() {
+            if len > MAX_DIRECT_THUMBNAIL_BYTES as u64 {
+                return Err(format!(
+                    "Source thumbnail exceeds {} MB size limit.",
+                    MAX_DIRECT_THUMBNAIL_BYTES / (1024 * 1024)
+                ));
+            }
+        }
+
+        use futures_util::StreamExt;
+        let mut stream = resp.bytes_stream();
+        let mut buf: Vec<u8> = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(|e| format!("Error reading thumbnail bytes: {e}"))?;
+            if buf.len().saturating_add(bytes.len()) > MAX_DIRECT_THUMBNAIL_BYTES {
+                return Err(format!(
+                    "Source thumbnail exceeds {} MB size limit.",
+                    MAX_DIRECT_THUMBNAIL_BYTES / (1024 * 1024)
+                ));
+            }
+            buf.extend_from_slice(&bytes);
+        }
+
+        let mut asset =
+            self.validate_direct_thumbnail_bytes(&buf, content_type.as_deref(), None)?;
+        let _ = atomic_write_bytes(&img_file, &asset.data);
+        let _ = atomic_write_bytes(&mime_file, asset.mime_type.as_bytes());
+        asset.cache_path = Some(img_file);
+        Ok(asset)
+    }
+
+    /// Validate raw source-thumbnail bytes while preserving the original aspect ratio (never cropping
+    /// 16:9 YouTube video thumbnails into a square). Rejects HTML error pages, corrupt bytes,
+    /// unsupported formats, tiny images (< 64px), and payloads larger than 15 MB.
+    pub fn validate_direct_thumbnail_bytes(
+        &self,
+        raw: &[u8],
+        content_type: Option<&str>,
+        cache_path: Option<PathBuf>,
+    ) -> Result<ArtworkAsset, String> {
+        if raw.len() < 128 {
+            return Err("Source thumbnail file is empty or too small.".to_string());
+        }
+        if raw.len() > MAX_DIRECT_THUMBNAIL_BYTES {
+            return Err(format!(
+                "Source thumbnail exceeds {} MB size limit.",
+                MAX_DIRECT_THUMBNAIL_BYTES / (1024 * 1024)
+            ));
+        }
+        if let Some(ct) = content_type {
+            let low = ct.trim().to_ascii_lowercase();
+            if low.starts_with("text/") || low.contains("html") || low.contains("json") {
+                return Err(format!(
+                    "Source thumbnail returned unsupported Content-Type ({low})."
+                ));
+            }
+        }
+        let head_str = String::from_utf8_lossy(&raw[..raw.len().min(64)])
+            .trim_start()
+            .to_ascii_lowercase();
+        if head_str.starts_with("<!doctype")
+            || head_str.starts_with("<html")
+            || head_str.starts_with("<?xml")
+            || head_str.starts_with("<svg")
+        {
+            return Err("Source thumbnail response was HTML/XML instead of a raster image.".into());
+        }
+        let detected = image::guess_format(raw)
+            .map_err(|_| "Source thumbnail bytes are not a supported image format.".to_string())?;
+        if !matches!(
+            detected,
+            ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP | ImageFormat::Gif | ImageFormat::Bmp
+        ) {
+            return Err(format!(
+                "Unsupported source thumbnail image format ({detected:?})."
+            ));
+        }
+        let img = image::load_from_memory(raw)
+            .map_err(|e| format!("Failed to decode source thumbnail image: {e}"))?;
+        let (orig_w, orig_h) = (img.width(), img.height());
+        if orig_w < 64 || orig_h < 64 {
+            return Err(format!(
+                "Source thumbnail dimensions are too small ({orig_w}x{orig_h})."
+            ));
+        }
+
+        let is_jpeg_or_png = matches!(detected, ImageFormat::Jpeg | ImageFormat::Png);
+        let oversized = orig_w.max(orig_h) > self.max_size_px;
+        if is_jpeg_or_png && !oversized {
+            let mime = match detected {
+                ImageFormat::Png => "image/png",
+                _ => "image/jpeg",
+            };
+            return Ok(ArtworkAsset {
+                source_sha256: sha256_bytes(raw),
+                data: raw.to_vec(),
+                mime_type: mime.to_string(),
+                width: orig_w,
+                height: orig_h,
+                cache_path,
+            });
+        }
+
+        // Preserve exact aspect ratio (`resize` fits within max_size_px without cropping or stretching).
+        let resized = if oversized {
+            img.resize(self.max_size_px, self.max_size_px, FilterType::Lanczos3)
+        } else {
+            img
+        };
+        let mut out = Cursor::new(Vec::new());
+        let keep_png = matches!(detected, ImageFormat::Png);
+        let (mime, format) = if keep_png {
+            ("image/png", ImageFormat::Png)
+        } else {
+            ("image/jpeg", ImageFormat::Jpeg)
+        };
+        if format == ImageFormat::Jpeg {
+            let rgb = resized.to_rgb8();
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92);
+            enc.encode_image(&rgb)
+                .map_err(|e| format!("Failed encoding thumbnail JPEG: {e}"))?;
+        } else {
+            resized
+                .write_to(&mut out, ImageFormat::Png)
+                .map_err(|e| format!("Failed encoding thumbnail PNG: {e}"))?;
+        }
+        let final_bytes = out.into_inner();
+        Ok(ArtworkAsset {
+            source_sha256: sha256_bytes(&final_bytes),
+            data: final_bytes,
+            mime_type: mime.to_string(),
+            width: resized.width(),
+            height: resized.height(),
+            cache_path,
+        })
     }
 
     /// Fetch and validate an artwork URL or local file, always enforcing a square 1:1 result
@@ -709,5 +924,88 @@ mod tests {
             .expect("Square album cover must be accepted");
         assert_eq!(asset.width, 544);
         assert_eq!(asset.height, 544);
+    }
+
+    #[tokio::test]
+    async fn direct_source_thumbnail_preserves_landscape_aspect_and_rejects_html_and_ssrf() {
+        let cache_dir = tempfile::tempdir().unwrap();
+        let mgr = ArtworkManager::new(1200, 10, Some(cache_dir.path().to_path_buf()));
+
+        // SSRF check must block loopback URLs on the public entry point.
+        assert!(mgr
+            .fetch_direct_source_thumbnail("http://127.0.0.1:9/thumb.jpg")
+            .await
+            .is_err());
+
+        // Start a local test HTTP server serving valid 16:9 JPEG, valid WebP, HTML error page, and 404.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let wide_jpg = {
+            let img = image::RgbImage::from_fn(640, 360, |x, _| {
+                if x < 100 || x >= 540 {
+                    image::Rgb([220, 40, 40])
+                } else {
+                    image::Rgb([30, 90, 220])
+                }
+            });
+            let mut buf = Cursor::new(Vec::new());
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 90);
+            enc.encode_image(&img).unwrap();
+            buf.into_inner()
+        };
+        let wide_jpg_c = wide_jpg.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut req = [0u8; 1024];
+                let n = sock.read(&mut req).await.unwrap_or(0);
+                let line = String::from_utf8_lossy(&req[..n]);
+                if line.contains("GET /thumb.jpg ") {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        wide_jpg_c.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&wide_jpg_c).await;
+                } else if line.contains("GET /error.html ") {
+                    let body = b"<!doctype html><html><body>Access denied error page with extra padding bytes to exceed 128 byte minimum check.</body></html>";
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(body).await;
+                } else {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            }
+        });
+
+        let ok_asset = mgr
+            .fetch_direct_source_thumbnail_inner(&format!("http://127.0.0.1:{port}/thumb.jpg"), true)
+            .await
+            .expect("16:9 direct source thumbnail must be accepted");
+        assert_eq!(ok_asset.width, 640);
+        assert_eq!(ok_asset.height, 360);
+        assert_eq!(ok_asset.mime_type, "image/jpeg");
+        // Verify outer red bars were NOT cropped off.
+        let dec = image::load_from_memory(&ok_asset.data).unwrap().to_rgb8();
+        let left_edge = dec.get_pixel(10, 180);
+        assert!(left_edge[0] > 180 && left_edge[2] < 80, "landscape edge must be preserved");
+
+        assert!(mgr
+            .fetch_direct_source_thumbnail_inner(&format!("http://127.0.0.1:{port}/error.html"), true)
+            .await
+            .is_err());
+        assert!(mgr
+            .fetch_direct_source_thumbnail_inner(&format!("http://127.0.0.1:{port}/missing.jpg"), true)
+            .await
+            .is_err());
+        let _ = server.await;
     }
 }

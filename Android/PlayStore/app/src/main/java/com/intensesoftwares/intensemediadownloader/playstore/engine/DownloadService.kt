@@ -219,16 +219,69 @@ class DownloadService : Service() {
 
             val published: PublishedMedia = if (preparing.directAudio) {
                 if (preparing.route == RouteKind.SPOTIFY) error(LinkClassifier.DIRECT_SPOTIFY_UNSUPPORTED_MESSAGE)
-                app.ytDlpEngine.download(
-                    job = preparing,
+                var directJob = preparing.copy(status = JobStatus.RESOLVING, updatedAt = System.currentTimeMillis())
+                app.updateJob(directJob)
+                updateForegroundNotification(app, directJob.title, "Inspecting source metadata…", -1)
+
+                app.ytDlpEngine.inspectDirectAudioMetadata(directJob.id, directJob.url)
+                    .onSuccess { meta ->
+                        val resolvedTitle = meta.title?.takeIf { it.isNotBlank() } ?: directJob.title
+                        val resolvedThumb = meta.thumbnailUrl ?: directJob.thumbnailUrl
+                        val metaWarn = when {
+                            meta.title.isNullOrBlank() && resolvedThumb.isNullOrBlank() ->
+                                "Source metadata did not expose a title or thumbnail; using fallback filename."
+                            meta.title.isNullOrBlank() ->
+                                "Source metadata did not expose a title; using fallback filename."
+                            resolvedThumb.isNullOrBlank() ->
+                                "Source thumbnail was unavailable; audio will download without embedded cover art."
+                            else -> null
+                        }
+                        directJob = directJob.copy(
+                            title = resolvedTitle,
+                            thumbnailUrl = resolvedThumb,
+                            durationSeconds = meta.durationSeconds ?: directJob.durationSeconds,
+                            metadataWarning = metaWarn,
+                            status = JobStatus.DOWNLOADING,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                        app.updateJob(directJob)
+                    }
+                    .onFailure { err ->
+                        directJob = directJob.copy(
+                            metadataWarning = directJob.metadataWarning
+                                ?: "Could not retrieve source metadata; using fallback filename (${DirectAudioMetadata.redactUrlForLog(err.message.orEmpty()).take(120)}).",
+                            status = JobStatus.DOWNLOADING,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                        app.updateJob(directJob)
+                    }
+                if (isStopped()) throw CancellationException("Stopped.")
+
+                var thumbReady = false
+                val thumbUrl = directJob.thumbnailUrl
+                if (!thumbUrl.isNullOrBlank()) {
+                    app.ytDlpEngine.cacheDirectAudioThumbnail(directJob.id, thumbUrl)
+                        .onSuccess { thumbReady = true }
+                        .onFailure { err ->
+                            directJob = directJob.copy(
+                                artworkWarning = "Source thumbnail could not be validated: ${err.message ?: "unavailable"}.",
+                                updatedAt = System.currentTimeMillis(),
+                            )
+                            app.updateJob(directJob)
+                        }
+                }
+
+                val res = app.ytDlpEngine.downloadWithOptions(
+                    job = directJob,
                     saveMode = saveMode,
+                    embedThumbnail = thumbReady,
                     isCancelled = isStopped,
                     onProgress = { pct, line ->
                         val converting = line.contains("[ExtractAudio]", true) ||
                             line.contains("[Merger]", true) ||
                             line.contains("[VideoConvertor]", true)
                         app.updateJob(
-                            (app.getJob(jobId) ?: preparing).copy(
+                            (app.getJob(jobId) ?: directJob).copy(
                                 status = if (converting) JobStatus.CONVERTING else JobStatus.DOWNLOADING,
                                 progressPercent = pct,
                                 updatedAt = System.currentTimeMillis(),
@@ -238,10 +291,19 @@ class DownloadService : Service() {
                         if (now - lastProgressNotifMs >= 450L) {
                             lastProgressNotifMs = now
                             val label = if (converting) "Converting…" else "Direct $pct%"
-                            updateForegroundNotification(app, preparing.title, label, pct)
+                            updateForegroundNotification(app, directJob.title, label, pct)
                         }
                     },
                 )
+                if (!res.artworkWarning.isNullOrBlank()) {
+                    app.updateJob(
+                        (app.getJob(jobId) ?: directJob).copy(
+                            artworkWarning = res.artworkWarning,
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                res.published
             } else {
                 when (job.route) {
                     RouteKind.DIRECT -> {
@@ -319,8 +381,14 @@ class DownloadService : Service() {
 
             completedInCycle.incrementAndGet()
             app.prefs.incrementCompletedDownloads()
-            val done = (app.getJob(jobId) ?: preparing).copy(
-                title = published.displayName.ifBlank { job.title },
+            val latestDone = app.getJob(jobId) ?: preparing
+            val finalTitle = if (latestDone.directAudio && latestDone.title.isNotBlank()) {
+                latestDone.title
+            } else {
+                published.displayName.ifBlank { latestDone.title }
+            }
+            val done = latestDone.copy(
+                title = finalTitle,
                 status = JobStatus.COMPLETED,
                 progressPercent = 100,
                 bytesDownloaded = published.sizeBytes,

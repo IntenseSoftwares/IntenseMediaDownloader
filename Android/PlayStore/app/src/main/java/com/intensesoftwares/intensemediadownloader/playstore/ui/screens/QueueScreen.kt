@@ -1,5 +1,8 @@
 package com.intensesoftwares.intensemediadownloader.playstore.ui.screens
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,6 +16,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -22,6 +28,8 @@ import com.intensesoftwares.intensemediadownloader.playstore.data.DownloadHistor
 import com.intensesoftwares.intensemediadownloader.playstore.data.PlayStoreStorage
 import com.intensesoftwares.intensemediadownloader.playstore.data.SavedDownloadFile
 import com.intensesoftwares.intensemediadownloader.playstore.deviceconnect.TransferQueueItem
+import com.intensesoftwares.intensemediadownloader.playstore.engine.DirectAudioMetadata
+import com.intensesoftwares.intensemediadownloader.playstore.engine.YtDlpEngine
 import com.intensesoftwares.intensemediadownloader.playstore.model.DownloadJob
 import com.intensesoftwares.intensemediadownloader.playstore.model.JobStatus
 import com.intensesoftwares.intensemediadownloader.playstore.ui.theme.GlassCard
@@ -30,6 +38,8 @@ import com.intensesoftwares.intensemediadownloader.playstore.ui.theme.playStoreD
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -240,9 +250,15 @@ fun QueueScreen(
                 items(filtered, key = { it.id }) { job ->
                     GlassCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text(job.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Spacer(Modifier.width(8.dp))
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (job.thumbnailUrl != null || job.directAudio) {
+                                    DirectAudioThumbnail(job.id, job.thumbnailUrl)
+                                }
+                                Text(job.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 AssistChip(onClick = {}, label = { Text(job.status.label) })
                             }
                             Text(
@@ -275,6 +291,12 @@ fun QueueScreen(
                                 if (detail.isNotBlank()) {
                                     Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
+                            }
+                            job.metadataWarning?.takeIf { it.isNotBlank() }?.let {
+                                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                            }
+                            job.artworkWarning?.takeIf { it.isNotBlank() }?.let {
+                                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
                             }
                             job.errorMessage?.let {
                                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -370,6 +392,67 @@ fun QueueScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DirectAudioThumbnail(jobId: String, thumbnailUrl: String?) {
+    val context = LocalContext.current
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, jobId, thumbnailUrl) {
+        value = withContext(Dispatchers.IO) {
+            val cached = YtDlpEngine.cachedThumbnailFile(context, jobId)
+            if (cached.isFile && cached.length() > 128L) {
+                val bmp = runCatching { BitmapFactory.decodeFile(cached.absolutePath) }.getOrNull()
+                if (bmp != null) return@withContext bmp.asImageBitmap()
+            }
+            val urlStr = thumbnailUrl?.takeIf { DirectAudioMetadata.isValidThumbnailHttpUrl(it) } ?: return@withContext null
+            val host = runCatching { java.net.URI(urlStr).host }.getOrNull() ?: return@withContext null
+            if (!DirectAudioMetadata.isPublicAddress(host)) return@withContext null
+            runCatching {
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 10000
+                    instanceFollowRedirects = true
+                    setRequestProperty("Accept", "image/*")
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val bytes = conn.inputStream.use { it.readBytes() }
+                    if (!DirectAudioMetadata.looksLikeRasterImage(bytes, conn.contentType)) return@runCatching null
+                    cached.parentFile?.mkdirs()
+                    runCatching { cached.writeBytes(bytes) }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+        }
+    }
+    val img = bitmap
+    if (img != null) {
+        Image(
+            bitmap = img,
+            contentDescription = "Source thumbnail",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(width = 64.dp, height = 38.dp)
+                .clip(RoundedCornerShape(6.dp)),
+        )
+    } else {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(width = 48.dp, height = 38.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            Icon(
+                Icons.Outlined.MusicNote,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

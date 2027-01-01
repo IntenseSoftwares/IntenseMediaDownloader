@@ -25,6 +25,15 @@ fn render_template(template: &str, ctx: &HashMap<&str, String>) -> String {
 
 pub fn render_track_filename(track: &TrackMetadata, output_format: &str, template: &str) -> String {
     let ext = output_format.trim_start_matches('.').to_lowercase();
+    if track.is_direct_source_audio() {
+        let raw_title = if track.title.trim().is_empty() {
+            "Untitled"
+        } else {
+            track.title.trim()
+        };
+        let final_stem = sanitize_filename_component(raw_title, "Untitled", 180);
+        return format!("{final_stem}.{ext}");
+    }
     let clean_title = strip_video_noise(if track.title.is_empty() {
         "Untitled"
     } else {

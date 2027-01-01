@@ -100,7 +100,7 @@ To build from source, open `Android/PlayStore/` directly in Android Studio (`com
 
 ### Microsoft Store Submission MSI (Windows)
 
-Each `v6.0.0+` GitHub Release also attaches an offline-WebView2 Windows x64 MSI (`Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi` when Authenticode signing secrets are not configured, or without `-UNSIGNED` once signed) intended for manual Microsoft Partner Center submission. **Normal GitHub Windows users should use the NSIS installer or Portable ZIP above.** See [docs/MICROSOFT_STORE_BUILD.md](docs/MICROSOFT_STORE_BUILD.md).
+Each `v6.0.0+` GitHub Release also attaches an offline-WebView2 Windows x64 MSI (`Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi` when Authenticode signing secrets are not configured, or without `-UNSIGNED` once signed) intended for manual Microsoft Partner Center submission. **Normal GitHub Windows users should use the NSIS installer or Portable ZIP above.** See [docs/MICROSOFT_STORE_BUILD.md](docs/MICROSOFT_STORE_BUILD.md) and the genuine desktop screenshots & captions in [store-assets/microsoft-store/screenshots/](store-assets/microsoft-store/screenshots/README.md).
 
 ---
 

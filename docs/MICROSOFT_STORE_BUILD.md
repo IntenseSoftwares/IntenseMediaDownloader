@@ -9,10 +9,15 @@ Every normal **Intense Media Downloader** GitHub Release (`v6.0.0+`) attaches an
 - Overlay configuration: [`src-tauri/tauri.microsoftstore.conf.json`](../src-tauri/tauri.microsoftstore.conf.json)
 - Cargo feature: `microsoft-store` (in `src-tauri/Cargo.toml`)
 - `bundle.targets`: `["msi"]`
+- `bundle.publisher`: `"Intense Softwares"` (explicitly declared in both `src-tauri/tauri.conf.json` and `src-tauri/tauri.microsoftstore.conf.json` so Windows Installer sets `Manufacturer = Intense Softwares`, which maps to Add/Remove Programs `Publisher = Intense Softwares`)
 - `bundle.createUpdaterArtifacts`: `false` (Microsoft Store manages updates; GitHub self-update checks are disabled in binaries built with `--features microsoft-store` so Store copies never download or run an NSIS installer)
 - `bundle.windows.webviewInstallMode.type`: `"offlineInstaller"` (required by Tauri's Microsoft Store EXE/MSI guidance; substantially increases MSI size)
 - `bundle.windows.wix.upgradeCode`: `b6a67bb2-93b8-5421-a3f4-99169fedfbba` (locked from `npx tauri inspect wix-upgrade-code` so Windows Installer upgrades replace previous versions cleanly instead of installing side-by-side)
-- Preserved identity: `productName = "Intense Media Downloader"`, `identifier = "com.intensesoftwares.mediadownloader"`, `publisher = "Intense Softwares"`
+- Preserved identity: `productName = "Intense Media Downloader"`, `identifier = "com.intensesoftwares.mediadownloader"`, `publisher = "Intense Softwares"`, `version = "6.0.0"`
+
+## Store Listing Screenshots
+
+Genuine desktop captures of the running Windows application (v6.0.0) and Partner Center captions (<= 200 characters each) are stored in [`store-assets/microsoft-store/screenshots/`](../store-assets/microsoft-store/screenshots/README.md).
 
 ## Exact Two-Stage Build Command
 
@@ -77,33 +82,55 @@ node scripts/release/cli.mjs inspect-msi --path ".\Intense-Media-Downloader-<ver
 
 ## Silent Installation & Uninstall Verification
 
-On a disposable Windows test machine or runner:
+On a disposable Windows test machine or runner (matching Microsoft Partner Center's documented MSI switch `/qn`):
 
 ```powershell
 # Install silently
-msiexec /i ".\Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi" /quiet /norestart /L*V msi-install.log
+msiexec /i ".\Intense-Media-Downloader-6.0.0-Windows-x64-Microsoft-Store.msi" /qn /norestart /L*V ".\msi-install.log"
 
 # Uninstall silently
-msiexec /x ".\Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi" /quiet /norestart /L*V msi-uninstall.log
+msiexec /x ".\Intense-Media-Downloader-6.0.0-Windows-x64-Microsoft-Store.msi" /qn /norestart /L*V ".\msi-uninstall.log"
 ```
 
-The release workflow treats exit code `0` (success) and `3010` (`ERROR_SUCCESS_REBOOT_REQUIRED` under `/norestart`) as valid completions, prints the tail of the verbose MSI log on any failure, verifies the installed `intense-media-downloader.exe` via Windows Installer uninstall registry metadata and standard install paths, and confirms both the executable and uninstall registry registration are removed after uninstall.
+The release workflow:
+1. Checks the effective merged Tauri config (`productName = "Intense Media Downloader"`, `bundle.publisher = "Intense Softwares"`).
+2. Validates the staged MSI header and `Property` table (`ProductName`, `Manufacturer`, `ProductVersion`, locked `UpgradeCode`, and reads optional `ProductCode`).
+3. Runs `msiexec /i <same-staged-msi> /qn /norestart /L*V msi-install.log`, treats exit codes `0` and `3010` (`ERROR_SUCCESS_REBOOT_REQUIRED`) as valid completions, and verifies the log records Windows Installer completion status `0` or `3010`.
+4. Verifies exactly one Windows Installer Add/Remove Programs entry exists across 64-bit HKLM, WOW6432Node HKLM, and HKCU with `WindowsInstaller = 1`, `DisplayName = "Intense Media Downloader"`, `Publisher = "Intense Softwares"`, `DisplayVersion = "6.0.0"` (or `6.0.0.0`), non-empty `UninstallString`, and a valid installed `intense-media-downloader.exe`.
+5. Diffs new Add/Remove Programs entries to verify no unrelated third-party bundleware is installed (only the app and, if absent on the host, the Microsoft Edge WebView2 Runtime prerequisite).
+6. Runs `msiexec /x <same-staged-msi> /qn /norestart /L*V msi-uninstall.log` and verifies both the executable and uninstall registry registration are removed.
 
 ## Updating Behavior & Manual Partner Center Submission
 
 - Store-distributed builds are compiled with `--features microsoft-store`, disabling GitHub Releases self-updates so Microsoft Store manages updates cleanly.
 - To submit manually:
   1. Ensure the MSI is Authenticode-signed with a trusted certificate (never self-signed) and passes `signtool verify /pa /v`.
-  2. Upload the signed MSI (or point Partner Center at the signed installer URL) in **Microsoft Partner Center → Apps and games → Intense Media Downloader → Packages**.
-  3. Supply the required silent install switches (`/quiet /norestart`) and privacy policy URL (`https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/`).
-  4. Verify accessibility requirements (keyboard navigation, Narrator/screen reader, WCAG contrast, Windows Contrast Themes, and Accessibility Insights checks).
-  5. Complete certification and publish manually. Automation never submits or publishes to Partner Center.
+  2. In **Microsoft Partner Center → Apps and games → Intense Media Downloader → Packages**, select package type **MSI** and architecture **x64**.
+  3. **Leave the EXE-only installer-parameters input blank.** Microsoft automatically invokes MSI installers using `/qn`; do **not** change the package type to EXE just to type `/qn`.
+  4. Point the package URL at the exact final, immutable, Authenticode-signed MSI binary intended for submission. Do not rebuild or replace bytes behind the same URL after validation; use a new URL/submission for a changed binary.
+  5. Supply the privacy policy URL (`https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/`), upload the screenshots from `store-assets/microsoft-store/screenshots/`, verify accessibility requirements (keyboard navigation, Narrator/screen reader, WCAG contrast, Windows Contrast Themes, Accessibility Insights), and complete certification manually.
+  6. Download the exact MSI from the package URL before validation and test `/qn` install, **Control Panel → Programs → Programs and Features** (or **Settings → Apps → Installed apps**) showing **Intense Media Downloader** — Publisher: **Intense Softwares** — Version: **6.0.0**, and `/qn` uninstall.
+
+### Troubleshooting Partner Center Validation Failures
+
+If Partner Center reports:
+- **Silent install check:** *"We could not identify if your app is installing silently."*
+- **Entry in add or remove programs / Bundleware check:** *"We could not identify the app name and the publisher name that your app has added in the add or remove programs."*
+
+Check the following:
+1. Confirm the package type in Partner Center is **MSI** (blank silent install parameters is expected and correct for MSI packages).
+2. Run `node scripts/release/cli.mjs inspect-msi --path "<exact-msi>" --version "6.0.0"` and confirm `ProductName = "Intense Media Downloader"`, `Manufacturer = "Intense Softwares"`, `ProductVersion = "6.0.0"`, and `UpgradeCode = "{B6A67BB2-93B8-5421-A3F4-99169FEDFBBA}"`.
+3. Inspect the verbose `/L*V` install and uninstall logs and the exact exit code from `msiexec /i ... /qn /norestart` and `msiexec /x ... /qn /norestart`.
+4. Verify the URL served to Partner Center returns the exact same tested MSI bytes (compare SHA-256).
+5. **Elevation / `Error 1925`:** Tauri's WiX MSI uses `InstallScope="perMachine"` (`ALLUSERS = 1`). When run in a **non-elevated** standard-user context without UAC elevation, Windows Installer fails with exit code `1603` (`Error 1925: You do not have sufficient privileges to complete this installation for all users of the machine`). Run the local verification from an elevated PowerShell prompt. Partner Center permits UAC elevation during MSI installation; confirm the MSI invokes cleanly with `/qn` when elevated.
+6. On a clean machine without WebView2 preinstalled, note that the offline WebView2 prerequisite installs **Microsoft Edge WebView2 Runtime** (a Microsoft runtime dependency, not unrelated bundleware).
+7. Re-run Partner Center validation only after uploading a changed package binary or updating the applicable package field, as required by Partner Center. Do not consider validation passed until Partner Center itself reports success.
 
 ## Future Releases
 
 Every normal push to `main` (without `[skip ci]`) runs the single `.github/workflows/release.yml` workflow, which:
 
 1. Builds, verifies, and stages the normal NSIS installer, `.sig`, and portable ZIP first.
-2. Builds the matching Microsoft Store MSI from the exact same commit and synchronized version in a separate step (validating PFX + SignTool when Authenticode secrets are configured, or clearly warning and labeling `-UNSIGNED.msi` when absent).
-3. Runs `node scripts/release/cli.mjs inspect-msi` (backed by `scripts/release/read-msi-metadata.ps1` and `validateMsiMetadata()`) to verify the MSI header and `Property` table (`ProductName`, `Manufacturer`, `ProductVersion`, `UpgradeCode`), then runs silent install + uninstall smoke tests on the Windows runner.
+2. Verifies the effective Store `productName` and `bundle.publisher` and builds the matching Microsoft Store MSI from the exact same commit and synchronized version in a separate step (validating PFX + SignTool when Authenticode secrets are configured, or clearly warning and labeling `-UNSIGNED.msi` when absent).
+3. Runs `node scripts/release/cli.mjs inspect-msi` (backed by `scripts/release/read-msi-metadata.ps1` and `validateMsiMetadata()`) to verify the MSI header and `Property` table (`ProductName`, `Manufacturer`, `ProductVersion`, `UpgradeCode`), then runs silent `/qn` install, ARP `DisplayName`/`Publisher`/`DisplayVersion`/bundleware verification, and `/qn` uninstall smoke tests on the Windows runner.
 4. Re-validates the MSI through `prepare-assets` (same shared helper), stages it into the same draft release, adds it to `SHA256SUMS.txt`, verifies size/digest, and publishes atomically alongside all normal release assets.

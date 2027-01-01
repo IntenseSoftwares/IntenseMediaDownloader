@@ -2,18 +2,24 @@
 //! (`AudioResolutionStrategy::DirectSourceAudio`).
 
 use async_trait::async_trait;
+use intense_media_downloader_lib::activity::from_track_job;
+use intense_media_downloader_lib::artwork::{
+    atomic_write_bytes, is_audio_artwork_source_eligible, sha256_bytes, ArtworkSourceKind,
+};
 use intense_media_downloader_lib::cookies::CookieManager;
 use intense_media_downloader_lib::db::Database;
 use intense_media_downloader_lib::deps::DependencyManager;
 use intense_media_downloader_lib::ffmpeg::{verify_duration_preserved, FFmpegTools};
 use intense_media_downloader_lib::logging::ActivityBus;
 use intense_media_downloader_lib::models::{
-    classify_audio_resolution_strategy, AudioResolutionStrategy, CollectionMetadata, DownloadMode,
-    MatchCandidate, MatchDecision, MetadataFreshness, QualityMode, ResourceType, SessionManifest,
-    StageStatus, TrackJob, TrackMetadata,
+    classify_audio_resolution_strategy, AudioResolutionStrategy, CollectionMetadata,
+    ConflictPolicy, DownloadMode, MatchCandidate, MatchDecision, MetadataFreshness, QualityMode,
+    ResourceType, SessionManifest, StageStatus, TrackJob, TrackMetadata,
 };
+use intense_media_downloader_lib::naming::render_track_filename;
 use intense_media_downloader_lib::pipeline::PipelineService;
 use intense_media_downloader_lib::settings::AppSettings;
+use intense_media_downloader_lib::tagger::{read_tags, verify_file_metadata_with_opts};
 use intense_media_downloader_lib::url_parser::{
     validate_direct_audio_url, DIRECT_DOWNLOAD_SPOTIFY_ERROR,
 };
@@ -22,6 +28,7 @@ use intense_media_downloader_lib::ytdlp::{
 };
 use serde_json::Value;
 use std::collections::HashMap;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -30,16 +37,41 @@ use tokio::sync::watch;
 struct MockMediaExtractor {
     fixture_audio: Option<PathBuf>,
     fail_download: Option<String>,
-    inspect_calls: Arc<Mutex<Vec<String>>>,
+    inspect_responses: HashMap<String, Result<Value, String>>,
+    inspect_delay_ms: u64,
+    inspect_calls: Arc<Mutex<Vec<(String, bool)>>>,
     search_calls: Arc<Mutex<Vec<String>>>,
     download_audio_urls: Arc<Mutex<Vec<String>>>,
 }
 
+impl MockMediaExtractor {
+    fn new() -> Self {
+        Self {
+            fixture_audio: None,
+            fail_download: None,
+            inspect_responses: HashMap::new(),
+            inspect_delay_ms: 0,
+            inspect_calls: Arc::new(Mutex::new(Vec::new())),
+            search_calls: Arc::new(Mutex::new(Vec::new())),
+            download_audio_urls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
 #[async_trait]
 impl MediaExtractor for MockMediaExtractor {
-    async fn inspect_url(&self, url: &str, _flat_playlist: bool) -> Result<Value, String> {
-        self.inspect_calls.lock().unwrap().push(url.to_string());
-        Err("inspect_url must NOT be called for Direct Download".to_string())
+    async fn inspect_url(&self, url: &str, flat_playlist: bool) -> Result<Value, String> {
+        self.inspect_calls
+            .lock()
+            .unwrap()
+            .push((url.to_string(), flat_playlist));
+        if self.inspect_delay_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(self.inspect_delay_ms)).await;
+        }
+        if let Some(res) = self.inspect_responses.get(url) {
+            return res.clone();
+        }
+        Err("simulated metadata unavailable".to_string())
     }
 
     async fn search_yt(&self, query: &str, _limit: usize) -> Result<Vec<MatchCandidate>, String> {
@@ -110,7 +142,8 @@ fn build_test_pipeline(dir: &Path, output_dir: &Path) -> (PipelineService, Datab
     let logs = ActivityBus::new();
     let deps = DependencyManager::new(db.clone());
     let cookies = CookieManager::new(db.clone(), Some(dir.join("cookies")));
-    let pipeline = PipelineService::new(db.clone(), deps, cookies, logs);
+    let pipeline = PipelineService::new(db.clone(), deps, cookies, logs)
+        .with_artwork_cache_dir(dir.join("art_cache"));
     let mut settings = AppSettings::default();
     settings.output_dir = output_dir.to_string_lossy().to_string();
     settings.audio_format = "mp3".to_string();
@@ -215,24 +248,55 @@ async fn queue_direct_audio_persists_strategy_and_reports_multiline_errors() {
     let (pipeline, db, settings) = build_test_pipeline(dir.path(), &out_dir);
 
     let exact_url = "https://www.youtube.com/watch?v=MashupVid19&t=15&si=OrigToken123";
+    let sc_url = "https://soundcloud.com/creator/long-mix?s=1";
+    let mut mock = MockMediaExtractor::new();
+    mock.inspect_responses.insert(
+        exact_url.to_string(),
+        Ok(serde_json::json!({
+            "title": "My Mashup Set: Part 1? *Live*",
+            "webpage_url": "https://music.youtube.com/watch?v=REWRITTEN_ID",
+            "duration": 1140.0,
+            "uploader": "Creator Channel",
+            "thumbnail": "https://i.ytimg.com/vi/MashupVid19/maxresdefault.jpg"
+        })),
+    );
+    mock.inspect_responses.insert(
+        sc_url.to_string(),
+        Ok(serde_json::json!({
+            "title": "Late Night SoundCloud Mix",
+            "duration": 360.0,
+            "thumbnail": "https://i1.sndcdn.com/artworks-000123-t500x500.jpg"
+        })),
+    );
+
     let res = pipeline
-        .queue_direct_audio(
+        .queue_direct_audio_with_extractor(
             vec![
                 format!("  {exact_url}  "),
                 "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT".to_string(),
                 "random search query".to_string(),
                 "C:\\Temp\\local.mp3".to_string(),
                 "https://www.youtube.com/playlist?list=PL9999".to_string(),
-                "https://soundcloud.com/creator/long-mix?s=1".to_string(),
+                sc_url.to_string(),
             ],
             settings,
+            &mock,
         )
+        .await
         .unwrap();
 
     assert_eq!(res.queued_count, 2);
     assert_eq!(res.failed_count, 4);
     assert_eq!(res.items.len(), 6);
     assert!(res.items[0].ok);
+    assert_eq!(
+        res.items[0].title.as_deref(),
+        Some("My Mashup Set: Part 1? *Live*")
+    );
+    assert_eq!(
+        res.items[0].thumbnail_url.as_deref(),
+        Some("https://i.ytimg.com/vi/MashupVid19/maxresdefault.jpg")
+    );
     assert!(!res.items[1].ok);
     assert_eq!(
         res.items[1].error.as_deref(),
@@ -242,13 +306,28 @@ async fn queue_direct_audio_persists_strategy_and_reports_multiline_errors() {
     assert!(!res.items[3].ok);
     assert!(!res.items[4].ok);
     assert!(res.items[5].ok);
+    assert_eq!(
+        res.items[5].title.as_deref(),
+        Some("Late Night SoundCloud Mix")
+    );
+    assert_eq!(
+        res.items[5].thumbnail_url.as_deref(),
+        Some("https://i1.sndcdn.com/artworks-000123-t500x500.jpg")
+    );
+    assert!(mock.search_calls.lock().unwrap().is_empty());
+    let inspected = mock.inspect_calls.lock().unwrap().clone();
+    assert_eq!(inspected.len(), 2);
+    assert!(inspected.contains(&(exact_url.to_string(), false)));
+    assert!(inspected.contains(&(sc_url.to_string(), false)));
 
-    // Verify independent persisted jobs & strategy survival across simulated pause/restart/retry.
+    // Verify independent persisted jobs, metadata agreement & strategy survival across simulated pause/restart/retry.
     let yt_job_id = res.items[0].job_id.clone().unwrap();
+    let yt_ses_id = res.items[0].session_id.clone().unwrap();
     let sc_job_id = res.items[5].job_id.clone().unwrap();
-    assert_ne!(res.items[0].session_id, res.items[5].session_id);
+    assert_ne!(yt_ses_id, res.items[5].session_id.clone().unwrap());
 
     let mut yt_job = db.get_job(&yt_job_id).unwrap();
+    let yt_ses = db.get_session(&yt_ses_id).unwrap();
     assert_eq!(yt_job.origin_provider.as_deref(), Some("youtube"));
     assert_eq!(
         yt_job.resolution_strategy,
@@ -259,9 +338,43 @@ async fn queue_direct_audio_persists_strategy_and_reports_multiline_errors() {
         AudioResolutionStrategy::DirectSourceAudio
     );
     assert_eq!(yt_job.track.source_url.as_deref(), Some(exact_url));
+    assert_eq!(yt_job.track.title, "My Mashup Set: Part 1? *Live*");
+    assert_eq!(
+        yt_job.track.artwork_url.as_deref(),
+        Some("https://i.ytimg.com/vi/MashupVid19/maxresdefault.jpg")
+    );
+    assert_eq!(yt_job.track.duration_seconds, Some(1140.0));
+    assert_eq!(yt_job.track.channel_name.as_deref(), Some("Creator Channel"));
+    assert!(yt_job.track.primary_artist.is_empty());
+    assert!(yt_job.track.artists.is_empty());
+    assert!(yt_job.track.album.is_none());
+    assert_eq!(yt_ses.collection.name, "My Mashup Set: Part 1? *Live*");
+    assert_eq!(
+        yt_ses.collection.artwork_url.as_deref(),
+        Some("https://i.ytimg.com/vi/MashupVid19/maxresdefault.jpg")
+    );
+    assert_eq!(
+        yt_job.selected_candidate.as_ref().map(|c| c.title.as_str()),
+        Some("My Mashup Set: Part 1? *Live*")
+    );
+    assert_eq!(
+        yt_job
+            .selected_candidate
+            .as_ref()
+            .and_then(|c| c.thumbnail_url.as_deref()),
+        Some("https://i.ytimg.com/vi/MashupVid19/maxresdefault.jpg")
+    );
     assert_eq!(yt_job.source_kind.as_deref(), Some("direct_source_audio"));
 
-    // Simulate interruption -> DB reconcile -> reload -> retry preparation.
+    // Activity projection must carry the source thumbnail for Downloads/History/Failed UI.
+    let act = from_track_job(&yt_job);
+    assert_eq!(
+        act.thumbnail_url.as_deref(),
+        Some("https://i.ytimg.com/vi/MashupVid19/maxresdefault.jpg")
+    );
+    assert_eq!(act.title, "My Mashup Set: Part 1? *Live*");
+
+    // Simulate interruption -> DB reconcile -> reload -> metadata & strategy preserved.
     yt_job.stages.downloading = StageStatus::Running;
     db.sync_job_transition(&yt_job, None).unwrap();
     let reconciled = db.reconcile_interrupted_jobs().unwrap();
@@ -275,17 +388,25 @@ async fn queue_direct_audio_persists_strategy_and_reports_multiline_errors() {
     );
     assert_eq!(reloaded.origin_provider.as_deref(), Some("youtube"));
     assert_eq!(reloaded.track.source_url.as_deref(), Some(exact_url));
+    assert_eq!(reloaded.track.title, "My Mashup Set: Part 1? *Live*");
+    assert_eq!(
+        reloaded.track.artwork_url.as_deref(),
+        Some("https://i.ytimg.com/vi/MashupVid19/maxresdefault.jpg")
+    );
 
+    // Ensure multiple direct URLs never cross-contaminate metadata.
     let sc_job = db.get_job(&sc_job_id).unwrap();
     assert_eq!(sc_job.origin_provider.as_deref(), Some("soundcloud"));
     assert_eq!(
         sc_job.resolution_strategy,
         Some(AudioResolutionStrategy::DirectSourceAudio)
     );
+    assert_eq!(sc_job.track.title, "Late Night SoundCloud Mix");
     assert_eq!(
-        sc_job.track.source_url.as_deref(),
-        Some("https://soundcloud.com/creator/long-mix?s=1")
+        sc_job.track.artwork_url.as_deref(),
+        Some("https://i1.sndcdn.com/artworks-000123-t500x500.jpg")
     );
+    assert_eq!(sc_job.track.source_url.as_deref(), Some(sc_url));
 }
 
 #[test]
@@ -341,9 +462,61 @@ async fn direct_download_bypasses_saved_match_and_preserves_19min_duration() {
     settings.quality_mode = QualityMode::FixedBitrate;
     // Skip artwork/external enrichment requests if any existed; execute_job must skip them anyway.
     let exact_url = "https://www.youtube.com/watch?v=Mashup19Min&t=30&si=PreserveMe";
+    let thumb_url = "https://i.ytimg.com/vi/Mashup19Min/maxresdefault.jpg";
+    let real_title = "Full 19 Minute Live Mashup (Unedited)";
+
+    // Verify strict catalogue Audio artwork rule STILL rejects ordinary YouTube video thumbnails.
+    assert!(!is_audio_artwork_source_eligible(
+        thumb_url,
+        ArtworkSourceKind::OfficialAlbumArt
+    ));
+    assert!(!is_audio_artwork_source_eligible(
+        thumb_url,
+        ArtworkSourceKind::OfficialArtTrackArt
+    ));
+
+    // Seed an isolated 16:9 JPEG fixture in the test artwork cache so thumbnail embedding runs
+    // end-to-end deterministically without hitting live YouTube or weakening SSRF protections.
+    let wide_jpg = {
+        let img = image::RgbImage::from_fn(640, 360, |x, _| {
+            if x < 90 || x >= 550 {
+                image::Rgb([230, 50, 50])
+            } else {
+                image::Rgb([25, 110, 225])
+            }
+        });
+        let mut buf = Cursor::new(Vec::new());
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 90);
+        enc.encode_image(&img).unwrap();
+        buf.into_inner()
+    };
+    let art_cache = dir.path().join("art_cache");
+    let cache_key = sha256_bytes(format!("direct_src:{thumb_url}").as_bytes());
+    atomic_write_bytes(&art_cache.join(format!("{cache_key}.img")), &wide_jpg).unwrap();
+    atomic_write_bytes(&art_cache.join(format!("{cache_key}.mime")), b"image/jpeg").unwrap();
+
+    let mut queue_mock = MockMediaExtractor::new();
+    queue_mock.inspect_responses.insert(
+        exact_url.to_string(),
+        Ok(serde_json::json!({
+            "title": real_title,
+            "webpage_url": "https://music.youtube.com/watch?v=WRONG_REWRITE",
+            "duration": 1140.0,
+            "uploader": "Live Mashup Channel",
+            "thumbnails": [
+                { "url": "https://i.ytimg.com/vi/Mashup19Min/hqdefault.jpg", "width": 480, "height": 360 },
+                { "url": thumb_url, "width": 1280, "height": 720 }
+            ]
+        })),
+    );
 
     let res = pipeline
-        .queue_direct_audio(vec![exact_url.to_string()], settings.clone())
+        .queue_direct_audio_with_extractor(
+            vec![exact_url.to_string()],
+            settings.clone(),
+            &queue_mock,
+        )
+        .await
         .unwrap();
     let job_id = res.items[0].job_id.clone().unwrap();
     let job = db.get_job(&job_id).unwrap();
@@ -406,16 +579,11 @@ async fn direct_download_bypasses_saved_match_and_preserves_19min_duration() {
     };
     db.save_session_with_queue(&prev_manifest).unwrap();
 
-    let inspect_calls = Arc::new(Mutex::new(Vec::new()));
-    let search_calls = Arc::new(Mutex::new(Vec::new()));
-    let download_audio_urls = Arc::new(Mutex::new(Vec::new()));
-    let mock = MockMediaExtractor {
-        fixture_audio: Some(fixture_path),
-        fail_download: None,
-        inspect_calls: inspect_calls.clone(),
-        search_calls: search_calls.clone(),
-        download_audio_urls: download_audio_urls.clone(),
-    };
+    let mut mock = MockMediaExtractor::new();
+    mock.fixture_audio = Some(fixture_path);
+    let inspect_calls = mock.inspect_calls.clone();
+    let search_calls = mock.search_calls.clone();
+    let download_audio_urls = mock.download_audio_urls.clone();
 
     let (_tx, rx) = watch::channel(ControlSignal::Running);
     let done = pipeline
@@ -424,7 +592,7 @@ async fn direct_download_bypasses_saved_match_and_preserves_19min_duration() {
 
     assert!(
         inspect_calls.lock().unwrap().is_empty(),
-        "inspect_url must never be called"
+        "execute_job must not re-run inspect_url after queue metadata persistence"
     );
     assert!(
         search_calls.lock().unwrap().is_empty(),
@@ -433,7 +601,7 @@ async fn direct_download_bypasses_saved_match_and_preserves_19min_duration() {
     assert_eq!(
         *download_audio_urls.lock().unwrap(),
         vec![exact_url.to_string()],
-        "yt-dlp must receive exact original URL untouched"
+        "yt-dlp must receive exact original URL untouched (never webpage_url)"
     );
     assert!(
         done.is_complete,
@@ -442,6 +610,8 @@ async fn direct_download_bypasses_saved_match_and_preserves_19min_duration() {
     );
     assert_eq!(done.stages.downloading, StageStatus::Done);
     assert_eq!(done.stages.conversion, StageStatus::Done);
+    assert_eq!(done.stages.artwork, StageStatus::Done);
+    assert_eq!(done.stages.tagging, StageStatus::Done);
     assert_eq!(done.stages.verification, StageStatus::Done);
     assert_eq!(
         done.resolution_strategy,
@@ -452,14 +622,37 @@ async fn direct_download_bypasses_saved_match_and_preserves_19min_duration() {
         done.selected_candidate.as_ref().map(|c| c.url.as_str()),
         Some(exact_url)
     );
+    assert_eq!(
+        done.selected_candidate
+            .as_ref()
+            .and_then(|c| c.thumbnail_url.as_deref()),
+        Some(thumb_url)
+    );
 
     let output_path = PathBuf::from(done.output_path.as_deref().unwrap());
     assert!(output_path.starts_with(&out_dir));
     assert_eq!(
-        output_path.extension().and_then(|e| e.to_str()),
-        Some("mp3")
+        output_path.file_name().and_then(|n| n.to_str()),
+        Some("Full 19 Minute Live Mashup (Unedited).mp3"),
+        "Direct Download filename must be title-only with no artist/provider/ID prefix"
     );
     assert_ne!(output_path, prev_file);
+
+    // Verify embedded title tag, no invented artist/album tags, and uncropped 16:9 cover artwork!
+    let tags = verify_file_metadata_with_opts(&output_path, None, true, true);
+    assert_eq!(tags.read_tags.get("title").map(String::as_str), Some(real_title));
+    assert!(tags.read_tags.get("artist").is_none(), "must not invent artist tag");
+    assert!(tags.read_tags.get("album").is_none(), "must not invent album tag");
+    assert!(tags.artwork_verified, "source thumbnail must be embedded as cover art");
+    assert_eq!(tags.artwork_width, Some(640));
+    assert_eq!(tags.artwork_height, Some(360));
+    assert_eq!(tags.artwork_mime, "image/jpeg");
+    assert!(
+        tags.warnings.is_empty() && done.verification_errors.is_empty() && from_track_job(&done).warnings.is_empty(),
+        "Direct Download must not warn about landscape thumbnail aspect ratio (tag warnings: {:?}, job warnings: {:?})",
+        tags.warnings,
+        from_track_job(&done).warnings
+    );
 
     let ff = FFmpegTools::new(Some(ffmpeg_bin), Some(ffprobe_bin));
     let probe = ff.probe_file(&output_path).await;
@@ -478,21 +671,24 @@ async fn direct_download_reports_source_error_and_blocks_tampered_spotify_job() 
     let (pipeline, db, settings) = build_test_pipeline(dir.path(), &out_dir);
 
     let url = "https://www.youtube.com/watch?v=BrokenSrc12&t=5";
+    let queue_mock = MockMediaExtractor::new();
     let res = pipeline
-        .queue_direct_audio(vec![url.to_string()], settings.clone())
+        .queue_direct_audio_with_extractor(vec![url.to_string()], settings.clone(), &queue_mock)
+        .await
         .unwrap();
+    // Metadata failure must be non-fatal and surface a warning while keeping fallback title.
+    assert_eq!(res.queued_count, 1);
+    assert!(res.items[0].metadata_warning.is_some());
     let job = db.get_job(res.items[0].job_id.as_deref().unwrap()).unwrap();
+    assert_eq!(job.track.title, "YouTube Audio (BrokenSrc12)");
+    assert!(job.track.artwork_url.is_none());
+    assert!(!from_track_job(&job).warnings.is_empty());
 
-    let inspect_calls = Arc::new(Mutex::new(Vec::new()));
-    let search_calls = Arc::new(Mutex::new(Vec::new()));
-    let download_audio_urls = Arc::new(Mutex::new(Vec::new()));
-    let failing_mock = MockMediaExtractor {
-        fixture_audio: None,
-        fail_download: Some("HTTP Error 404: Not Found".to_string()),
-        inspect_calls: inspect_calls.clone(),
-        search_calls: search_calls.clone(),
-        download_audio_urls: download_audio_urls.clone(),
-    };
+    let mut failing_mock = MockMediaExtractor::new();
+    failing_mock.fail_download = Some("HTTP Error 404: Not Found".to_string());
+    let inspect_calls = failing_mock.inspect_calls.clone();
+    let search_calls = failing_mock.search_calls.clone();
+    let download_audio_urls = failing_mock.download_audio_urls.clone();
 
     let (_tx, rx) = watch::channel(ControlSignal::Running);
     let failed = pipeline
@@ -522,14 +718,9 @@ async fn direct_download_reports_source_error_and_blocks_tampered_spotify_job() 
     );
     tampered.set_direct_source_audio("spotify");
     tampered.match_decision = MatchDecision::UserApproved;
-    let dl_calls2 = Arc::new(Mutex::new(Vec::new()));
-    let mock2 = MockMediaExtractor {
-        fixture_audio: None,
-        fail_download: None,
-        inspect_calls: Arc::new(Mutex::new(Vec::new())),
-        search_calls: search_calls.clone(),
-        download_audio_urls: dl_calls2.clone(),
-    };
+    let mock2 = MockMediaExtractor::new();
+    let dl_calls2 = mock2.download_audio_urls.clone();
+    let search_calls2 = mock2.search_calls.clone();
     let (_tx2, rx2) = watch::channel(ControlSignal::Running);
     let blocked = pipeline
         .execute_job_with_extractor(tampered, &settings, &mock2, rx2)
@@ -540,5 +731,139 @@ async fn direct_download_reports_source_error_and_blocks_tampered_spotify_job() 
         Some(DIRECT_DOWNLOAD_SPOTIFY_ERROR)
     );
     assert!(dl_calls2.lock().unwrap().is_empty());
-    assert!(search_calls.lock().unwrap().is_empty());
+    assert!(search_calls2.lock().unwrap().is_empty());
+}
+
+#[test]
+fn direct_audio_title_only_filename_leaves_normal_templates_unchanged() {
+    let mut direct_track = TrackMetadata {
+        title: "CON: Live Mix #1 / Official Video?".into(),
+        primary_artist: "Some Artist".into(),
+        artists: vec!["Some Artist".into()],
+        channel_name: Some("Some Channel".into()),
+        media_mode: DownloadMode::Audio,
+        ..Default::default()
+    };
+    direct_track
+        .original_metadata
+        .insert("direct_source_audio".into(), Value::Bool(true));
+    assert_eq!(
+        render_track_filename(&direct_track, "mp3", "{artists} - {title}"),
+        "CON Live Mix #1 Official Video.mp3"
+    );
+
+    let reserved_direct = TrackMetadata {
+        title: "CON".into(),
+        original_metadata: HashMap::from([("direct_source_audio".into(), Value::Bool(true))]),
+        media_mode: DownloadMode::Audio,
+        ..Default::default()
+    };
+    assert_eq!(
+        render_track_filename(&reserved_direct, "flac", "{artists} - {title}"),
+        "_CON.flac"
+    );
+
+    // Normal catalogue audio download keeps its template and noise stripping intact.
+    let normal_track = TrackMetadata {
+        title: "Song Name (Official Video)".into(),
+        primary_artist: "Artist Name".into(),
+        artists: vec!["Artist Name".into()],
+        media_mode: DownloadMode::Audio,
+        ..Default::default()
+    };
+    assert_eq!(
+        render_track_filename(&normal_track, "mp3", "{artists} - {title}"),
+        "Artist Name - Song Name.mp3"
+    );
+}
+
+#[tokio::test]
+async fn direct_download_missing_or_invalid_thumbnail_warns_and_duplicate_titles_rename() {
+    let (ffmpeg_path, ffprobe_path) = find_ffmpeg_pair();
+    let (Some(ffmpeg_bin), Some(_ffprobe_bin)) = (ffmpeg_path, ffprobe_path) else {
+        eprintln!("SKIP: ffmpeg/ffprobe not found on PATH");
+        return;
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let out_dir = dir.path().join("downloads");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let fixture = dir.path().join("short_clip.wav");
+    let gen = Command::new(&ffmpeg_bin)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=mono",
+            "-t",
+            "3",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&fixture)
+        .status()
+        .unwrap();
+    assert!(gen.success());
+
+    let existing_file = out_dir.join("Shared Title.mp3");
+    std::fs::write(&existing_file, b"unrelated-existing-audio").unwrap();
+
+    let (pipeline, db, mut settings) = build_test_pipeline(dir.path(), &out_dir);
+    settings.ffmpeg_dir = ffmpeg_bin
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    settings.conflict_policy = ConflictPolicy::Rename;
+
+    // Loopback thumbnail URL is blocked by SSRF guard -> produces non-fatal artwork warning, download still completes!
+    let url = "https://www.youtube.com/watch?v=DupTitleVid&t=1";
+    let mut queue_mock = MockMediaExtractor::new();
+    queue_mock.inspect_responses.insert(
+        url.to_string(),
+        Ok(serde_json::json!({
+            "title": "Shared Title",
+            "duration": 3.0,
+            "thumbnail": "http://127.0.0.1:9/bad-thumb.jpg"
+        })),
+    );
+    let queued = pipeline
+        .queue_direct_audio_with_extractor(vec![url.to_string()], settings.clone(), &queue_mock)
+        .await
+        .unwrap();
+    let job = db.get_job(queued.items[0].job_id.as_deref().unwrap()).unwrap();
+
+    let mut dl_mock = MockMediaExtractor::new();
+    dl_mock.fixture_audio = Some(fixture);
+    let (_tx, rx) = watch::channel(ControlSignal::Running);
+    let done = pipeline
+        .execute_job_with_extractor(job, &settings, &dl_mock, rx)
+        .await;
+
+    assert!(done.is_complete, "invalid thumbnail must not fail download: {:?}", done.error_message);
+    assert_eq!(done.stages.artwork, StageStatus::Skipped);
+    assert!(done
+        .track
+        .original_metadata
+        .get("direct_artwork_warning")
+        .is_some());
+    assert!(!from_track_job(&done).warnings.is_empty());
+
+    // Original unrelated file must remain untouched; new output renamed deterministically.
+    assert_eq!(
+        std::fs::read(&existing_file).unwrap(),
+        b"unrelated-existing-audio"
+    );
+    let new_path = PathBuf::from(done.output_path.as_deref().unwrap());
+    assert_eq!(
+        new_path.file_name().and_then(|n| n.to_str()),
+        Some("Shared Title (2).mp3")
+    );
+    assert_eq!(
+        read_tags(&new_path).read_tags.get("title").map(String::as_str),
+        Some("Shared Title")
+    );
 }

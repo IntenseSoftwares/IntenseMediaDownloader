@@ -265,6 +265,22 @@ jobs:
           }
 
           try {
+            # Verify effective merged Tauri config exposes exact Store product identity & publisher.
+            $baseCfg = Get-Content -LiteralPath "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+            $storeCfg = Get-Content -LiteralPath "src-tauri/tauri.microsoftstore.conf.json" -Raw | ConvertFrom-Json
+            $effectiveProductName = [string]$baseCfg.productName
+            $effectivePublisher = if ($storeCfg.bundle -and $storeCfg.bundle.publisher) { [string]$storeCfg.bundle.publisher } else { [string]$baseCfg.bundle.publisher }
+            Write-Host "Effective Store config: productName=`"$effectiveProductName`", bundle.publisher=`"$effectivePublisher`""
+            if ($effectiveProductName -cne "Intense Media Downloader") {
+              throw "Effective productName mismatch: expected 'Intense Media Downloader', got '$effectiveProductName'."
+            }
+            if ($effectivePublisher -cne "Intense Softwares") {
+              throw "Effective Store bundle.publisher mismatch: expected 'Intense Softwares', got '$effectivePublisher'."
+            }
+            if (-not $storeCfg.bundle -or [string]$storeCfg.bundle.publisher -cne "Intense Softwares") {
+              throw "src-tauri/tauri.microsoftstore.conf.json must explicitly set bundle.publisher to 'Intense Softwares'."
+            }
+
             # Stage 1: build the Store-configured binary without bundling (microsoft-store disables GitHub self-updater).
             npx tauri build --no-bundle --features microsoft-store --config src-tauri/tauri.microsoftstore.conf.json
             if ($LASTEXITCODE -ne 0) { throw "Store binary build failed with exit code $LASTEXITCODE" }
@@ -314,8 +330,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "Microsoft Store MSI metadata inspection failed with exit code $LASTEXITCODE"
             }
+            $msiMetaJson = pwsh -NoProfile -NonInteractive -File "scripts/release/read-msi-metadata.ps1" -Path $stagedMsi
+            $msiMeta = $msiMetaJson | ConvertFrom-Json
+            $msiProductCode = if ($msiMeta.PSObject.Properties['ProductCode']) { [string]$msiMeta.ProductCode } else { "" }
+            Write-Host "MSI ProductCode=$msiProductCode"
 
-            # Test silent install and uninstall on the disposable runner.
+            # Test silent install and uninstall on the disposable runner using Microsoft's documented /qn switch.
             function Assert-MsiExecExitCode {
               param([int]$ExitCode, [string]$Action, [string]$LogPath)
               if ($ExitCode -eq 0) {
@@ -331,37 +351,105 @@ jobs:
               throw "Silent MSI $Action failed with exit code $ExitCode"
             }
 
-            function Get-InstalledAppEntries {
+            function Get-AllUninstallEntries {
               $roots = @(
-                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
-                "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*",
-                "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
+                @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"; View = "HKLM64" },
+                @{ Path = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"; View = "HKLM32" },
+                @{ Path = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"; View = "HKCU" }
               )
-              $matches = @()
-              foreach ($root in $roots) {
-                $items = Get-ItemProperty -Path $root -ErrorAction SilentlyContinue |
-                  Where-Object { $_.DisplayName -eq "Intense Media Downloader" -and $_.WindowsInstaller -eq 1 }
-                if ($items) { $matches += $items }
+              $all = @()
+              foreach ($r in $roots) {
+                $items = Get-ItemProperty -Path $r.Path -ErrorAction SilentlyContinue
+                foreach ($item in $items) {
+                  $all += [pscustomobject]@{
+                    View = $r.View
+                    PSPath = $item.PSPath
+                    PSChildName = $item.PSChildName
+                    DisplayName = [string]$item.DisplayName
+                    Publisher = [string]$item.Publisher
+                    DisplayVersion = [string]$item.DisplayVersion
+                    WindowsInstaller = $item.WindowsInstaller
+                    UninstallString = [string]$item.UninstallString
+                    InstallLocation = [string]$item.InstallLocation
+                    DisplayIcon = [string]$item.DisplayIcon
+                  }
+                }
               }
-              return $matches
+              return $all
             }
+
+            function Get-InstalledAppEntries {
+              param([object[]]$AllEntries, [string]$ProductCode)
+              return @($AllEntries | Where-Object {
+                ($ProductCode -and $_.PSChildName -ieq $ProductCode) -or
+                ($_.DisplayName -eq "Intense Media Downloader" -and $_.WindowsInstaller -eq 1)
+              })
+            }
+
+            $beforeEntries = @(Get-AllUninstallEntries)
+            $beforeKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($b in $beforeEntries) { [void]$beforeKeys.Add($b.PSPath) }
 
             $installLog = Join-Path $env:RUNNER_TEMP "msi-install.log"
             $uninstallLog = Join-Path $env:RUNNER_TEMP "msi-uninstall.log"
-            $pInstall = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/i", "`"$stagedMsi`"", "/quiet", "/norestart", "/L*V", "`"$installLog`"") -Wait -PassThru
+            $pInstall = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/i", "`"$stagedMsi`"", "/qn", "/norestart", "/L*V", "`"$installLog`"") -Wait -PassThru
             Assert-MsiExecExitCode -ExitCode $pInstall.ExitCode -Action "install" -LogPath $installLog
 
-            $installedEntries = @(Get-InstalledAppEntries)
+            if (-not (Select-String -LiteralPath $installLog -Pattern "Installation success or error status:\s*(0|3010)\b" -Quiet)) {
+              Get-Content -LiteralPath $installLog -Tail 60 -ErrorAction SilentlyContinue | Write-Host
+              throw "MSI install log did not confirm Windows Installer completion status 0 or 3010."
+            }
+
+            $afterEntries = @(Get-AllUninstallEntries)
+            $newEntries = @($afterEntries | Where-Object { -not $beforeKeys.Contains($_.PSPath) })
+            Write-Host "New Add/Remove Programs entries added by install ($($newEntries.Count)):"
+            foreach ($ne in $newEntries) {
+              Write-Host "  - [$($ne.View)] Name=`"$($ne.DisplayName)`" Publisher=`"$($ne.Publisher)`" Version=`"$($ne.DisplayVersion)`" Key=$($ne.PSChildName)"
+            }
+
+            $installedEntries = @(Get-InstalledAppEntries -AllEntries $afterEntries -ProductCode $msiProductCode)
+            if ($installedEntries.Count -ne 1) {
+              Get-Content -LiteralPath $installLog -Tail 60 -ErrorAction SilentlyContinue | Write-Host
+              throw "Expected exactly 1 Windows Installer ARP entry for Intense Media Downloader, found $($installedEntries.Count)."
+            }
+            $entry = $installedEntries[0]
+            if ($entry.WindowsInstaller -ne 1) {
+              throw "ARP entry WindowsInstaller flag must be 1, got '$($entry.WindowsInstaller)'."
+            }
+            if ($entry.DisplayName -cne "Intense Media Downloader") {
+              throw "ARP DisplayName mismatch: expected 'Intense Media Downloader', got '$($entry.DisplayName)'."
+            }
+            if ($entry.Publisher -cne "Intense Softwares") {
+              throw "ARP Publisher mismatch: expected 'Intense Softwares', got '$($entry.Publisher)'."
+            }
+            $normDisplayVer = $entry.DisplayVersion.Trim()
+            if ($normDisplayVer -ne $ver -and $normDisplayVer -ne "$ver.0") {
+              throw "ARP DisplayVersion mismatch: expected '$ver' (or '$ver.0'), got '$normDisplayVer'."
+            }
+            if ([string]::IsNullOrWhiteSpace($entry.UninstallString)) {
+              throw "ARP UninstallString is empty."
+            }
+            Write-Host "Verified ARP entry: DisplayName=`"$($entry.DisplayName)`", Publisher=`"$($entry.Publisher)`", DisplayVersion=`"$($entry.DisplayVersion)`", View=$($entry.View), Key=$($entry.PSChildName)"
+
+            # Bundleware check: allow only Intense Media Downloader and Microsoft WebView2 Runtime prerequisite.
+            $unexpected = @($newEntries | Where-Object {
+              $_.PSPath -ne $entry.PSPath -and
+              $_.DisplayName -notmatch "(?i)Microsoft Edge WebView2" -and
+              $_.Publisher -notmatch "(?i)^Microsoft"
+            })
+            if ($unexpected.Count -gt 0) {
+              $list = ($unexpected | ForEach-Object { "$($_.DisplayName) ($($_.Publisher))" }) -join '; '
+              throw "Unexpected third-party ARP entry/entries detected after MSI install: $list"
+            }
+
             $installedCandidates = [System.Collections.Generic.List[string]]::new()
-            foreach ($entry in $installedEntries) {
-              if ($entry.InstallLocation) {
-                $installedCandidates.Add((Join-Path $entry.InstallLocation "intense-media-downloader.exe"))
-              }
-              if ($entry.DisplayIcon) {
-                $iconPath = ($entry.DisplayIcon -replace ',\s*-?\d+\s*$', '').Trim().Trim('"')
-                if ($iconPath.ToLowerInvariant().EndsWith('.exe')) {
-                  $installedCandidates.Add($iconPath)
-                }
+            if ($entry.InstallLocation) {
+              $installedCandidates.Add((Join-Path $entry.InstallLocation "intense-media-downloader.exe"))
+            }
+            if ($entry.DisplayIcon) {
+              $iconPath = ($entry.DisplayIcon -replace ',\s*-?\d+\s*$', '').Trim().Trim('"')
+              if ($iconPath.ToLowerInvariant().EndsWith('.exe')) {
+                $installedCandidates.Add($iconPath)
               }
             }
             $installedCandidates.Add("$env:ProgramFiles\Intense Media Downloader\intense-media-downloader.exe")
@@ -375,7 +463,6 @@ jobs:
               Select-Object -First 1
             if (-not $foundInstalled) {
               Write-Host "Checked install candidate paths: $(($installedCandidates | Select-Object -Unique) -join '; ')"
-              Write-Host "Matching MSI uninstall registry entries: $($installedEntries.Count)"
               Get-Content -LiteralPath $installLog -Tail 60 -ErrorAction SilentlyContinue | Write-Host
               throw "Silent MSI install reported success ($($pInstall.ExitCode)) but installed executable was not found."
             }
@@ -384,24 +471,20 @@ jobs:
               throw "Installed executable is empty: $foundInstalled"
             }
             Write-Host "Verified silent MSI install at: $foundInstalled ($installedSize bytes)"
-            if ($installedEntries.Count -gt 0) {
-              Write-Host "Verified Windows Installer uninstall registry registration ($($installedEntries.Count) entry/entries)."
-            }
 
-            $uninstallKeyPaths = @($installedEntries | ForEach-Object { $_.PSPath } | Where-Object { $_ })
-            $pUninstall = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/x", "`"$stagedMsi`"", "/quiet", "/norestart", "/L*V", "`"$uninstallLog`"") -Wait -PassThru
+            $uninstallKeyPath = $entry.PSPath
+            $pUninstall = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/x", "`"$stagedMsi`"", "/qn", "/norestart", "/L*V", "`"$uninstallLog`"") -Wait -PassThru
             Assert-MsiExecExitCode -ExitCode $pUninstall.ExitCode -Action "uninstall" -LogPath $uninstallLog
 
             if (Test-Path -LiteralPath $foundInstalled) {
               Get-Content -LiteralPath $uninstallLog -Tail 60 -ErrorAction SilentlyContinue | Write-Host
               throw "Silent MSI uninstall reported success ($($pUninstall.ExitCode)) but executable still exists: $foundInstalled"
             }
-            $remainingKeyPaths = @($uninstallKeyPaths | Where-Object { Test-Path -LiteralPath $_ })
-            if ($remainingKeyPaths.Count -gt 0) {
+            if (Test-Path -LiteralPath $uninstallKeyPath) {
               Get-Content -LiteralPath $uninstallLog -Tail 60 -ErrorAction SilentlyContinue | Write-Host
-              throw "Silent MSI uninstall reported success ($($pUninstall.ExitCode)) but uninstall registry key(s) remain: $($remainingKeyPaths -join ', ')"
+              throw "Silent MSI uninstall reported success ($($pUninstall.ExitCode)) but uninstall registry key remains: $uninstallKeyPath"
             }
-            Write-Host "Verified silent MSI uninstall removed executable and registry registration."
+            Write-Host "Verified silent MSI /qn uninstall removed executable and ARP registration."
 
             "msi_dir=$msiStage" >> $env:GITHUB_OUTPUT
             "msi_signed=$msiSigned" >> $env:GITHUB_OUTPUT

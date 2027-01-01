@@ -501,6 +501,116 @@ fn find_matching_temp(dir: &Path, stem: &str) -> Option<PathBuf> {
         .max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
 }
 
+/// Source-only metadata extracted for explicit Audio-mode Direct Download.
+/// Intentionally excludes URL fields (`webpage_url`, `original_url`, `canonical_url`) so the
+/// exact user-submitted URL can never be overwritten by metadata inspection.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DirectSourceMetadata {
+    pub title: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub duration_seconds: Option<f64>,
+    /// Display-only uploader/channel name when genuinely supplied by the source.
+    pub uploader: Option<String>,
+    /// Explicit artist credit only when supplied directly as `artist` (never inferred from uploader).
+    pub artist: Option<String>,
+}
+
+fn is_valid_thumbnail_http_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    if parsed.host_str().is_none_or(|h| h.trim().is_empty()) {
+        return false;
+    }
+    let low_path = parsed.path().to_ascii_lowercase();
+    !low_path.ends_with(".mhtml") && !low_path.ends_with(".html") && !low_path.ends_with(".htm")
+}
+
+/// Select the best valid thumbnail URL from yt-dlp's `thumbnails[]` and `thumbnail` fields
+/// using real reported pixel dimensions and format preference without substituting catalogue art.
+pub fn select_best_source_thumbnail(info: &Value) -> Option<String> {
+    type ThumbCandidate = ((u8, u64, u8, i64, usize), String);
+    let mut best_sized: Option<ThumbCandidate> = None;
+    let mut first_unsized: Option<String> = None;
+
+    if let Some(arr) = info.get("thumbnails").and_then(|v| v.as_array()) {
+        for (idx, item) in arr.iter().enumerate() {
+            let Some(url) = item.get("url").and_then(|v| v.as_str()).map(str::trim) else {
+                continue;
+            };
+            if !is_valid_thumbnail_http_url(url) {
+                continue;
+            }
+            let width = item.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+            let height = item.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+            if width > 0 && height > 0 {
+                let area = width.saturating_mul(height);
+                let meets_min = u8::from(width >= 64 && height >= 64);
+                let low = url.to_ascii_lowercase();
+                let is_direct_embed_fmt = u8::from(
+                    low.contains(".jpg") || low.contains(".jpeg") || low.contains(".png"),
+                );
+                let pref = item
+                    .get("preference")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let score = (meets_min, area, is_direct_embed_fmt, pref, idx);
+                if best_sized.as_ref().is_none_or(|(s, _)| score > *s) {
+                    best_sized = Some((score, url.to_string()));
+                }
+            } else if first_unsized.is_none() {
+                first_unsized = Some(url.to_string());
+            }
+        }
+    }
+
+    if let Some((_, url)) = best_sized {
+        return Some(url);
+    }
+    if let Some(top) = info.get("thumbnail").and_then(|v| v.as_str()).map(str::trim) {
+        if is_valid_thumbnail_http_url(top) {
+            return Some(top.to_string());
+        }
+    }
+    first_unsized
+}
+
+/// Extract descriptive metadata only (`title`, `thumbnail`, `duration`, optional `uploader`/`artist`)
+/// from a yt-dlp single-item JSON payload without altering the download source URL.
+pub fn extract_direct_source_metadata(info: &Value) -> DirectSourceMetadata {
+    let clean_opt = |v: Option<&Value>| -> Option<String> {
+        v.and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let title = clean_opt(info.get("title"));
+    let thumbnail_url = select_best_source_thumbnail(info);
+    let duration_seconds = info
+        .get("duration")
+        .and_then(|v| v.as_f64())
+        .filter(|d| d.is_finite() && *d > 0.0);
+    let uploader = clean_opt(info.get("uploader")).or_else(|| clean_opt(info.get("channel")));
+    let artist = clean_opt(info.get("artist"));
+    DirectSourceMetadata {
+        title,
+        thumbnail_url,
+        duration_seconds,
+        uploader,
+        artist,
+    }
+}
+
 pub fn info_json_to_candidate(entry: &Value, provider: &str) -> Option<MatchCandidate> {
     let mut url = entry
         .get("webpage_url")
@@ -802,5 +912,46 @@ mod tests {
         assert!(!args.iter().any(|a| a.contains("max-filesize")));
         let sep_idx = args.iter().position(|a| a == "--").unwrap();
         assert_eq!(args.get(sep_idx + 1).map(String::as_str), Some(exact_url));
+    }
+
+    #[test]
+    fn extract_direct_source_metadata_picks_best_thumb_and_ignores_rewritten_urls() {
+        let info = serde_json::json!({
+            "title": "Exact Video Title: Live Session #4 (Full 19 min)",
+            "track": "Different Catalogue Track Name",
+            "webpage_url": "https://music.youtube.com/watch?v=REWRITTEN",
+            "original_url": "https://www.youtube.com/watch?v=OTHER",
+            "canonical_url": "https://www.youtube.com/watch?v=CANON",
+            "duration": 1142.5,
+            "uploader": "Independent Creator",
+            "thumbnail": "https://i.ytimg.com/vi/AbCdEf12345/hqdefault.jpg",
+            "thumbnails": [
+                { "url": "https://i.ytimg.com/vi/AbCdEf12345/default.jpg", "width": 120, "height": 90, "preference": -3 },
+                { "url": "https://i.ytimg.com/vi/AbCdEf12345/maxresdefault.webp", "width": 1280, "height": 720, "preference": 0 },
+                { "url": "https://i.ytimg.com/vi/AbCdEf12345/maxresdefault.jpg", "width": 1280, "height": 720, "preference": 0 },
+                { "url": "https://user:pass@example.com/huge.jpg", "width": 4000, "height": 3000, "preference": 10 }
+            ]
+        });
+        let meta = extract_direct_source_metadata(&info);
+        assert_eq!(
+            meta.title.as_deref(),
+            Some("Exact Video Title: Live Session #4 (Full 19 min)")
+        );
+        assert_eq!(
+            meta.thumbnail_url.as_deref(),
+            Some("https://i.ytimg.com/vi/AbCdEf12345/maxresdefault.jpg")
+        );
+        assert_eq!(meta.duration_seconds, Some(1142.5));
+        assert_eq!(meta.uploader.as_deref(), Some("Independent Creator"));
+        assert!(meta.artist.is_none());
+
+        // Fallback to top-level thumbnail when thumbnails[] only has invalid/unsized items.
+        let fallback_info = serde_json::json!({
+            "title": "Simple Source",
+            "thumbnail": "https://example.com/cover.png",
+            "thumbnails": [{ "url": "ftp://invalid.example.com/pic.jpg" }]
+        });
+        let fb = extract_direct_source_metadata(&fallback_info);
+        assert_eq!(fb.thumbnail_url.as_deref(), Some("https://example.com/cover.png"));
     }
 }

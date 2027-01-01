@@ -32,8 +32,9 @@ export function formatDirectQueueOutcome(result: DirectAudioQueueResult): Direct
     if (!item.ok && item.error) {
       const label = item.raw_input.length > 90 ? `${item.raw_input.slice(0, 87)}…` : item.raw_input;
       errors.push(`${label}: ${item.error}`);
-    } else if (item.ok && item.warning) {
-      warnings.push(item.warning);
+    } else if (item.ok) {
+      if (item.warning) warnings.push(item.warning);
+      if (item.metadata_warning) warnings.push(item.metadata_warning);
     }
   }
 

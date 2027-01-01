@@ -513,6 +513,14 @@ impl TrackMetadata {
         slot
     }
 
+    /// Return true when this track was queued via explicit Audio-mode Direct Download.
+    pub fn is_direct_source_audio(&self) -> bool {
+        self.original_metadata
+            .get("direct_source_audio")
+            .and_then(|v| v.as_bool())
+            == Some(true)
+    }
+
     pub fn canonical_identity(&self) -> String {
         if let Some(isrc) = &self.isrc {
             let trimmed = isrc.trim();
@@ -1584,6 +1592,12 @@ pub struct DirectAudioQueueItemResult {
     pub session_id: Option<String>,
     pub job_id: Option<String>,
     pub provider: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub metadata_warning: Option<String>,
     pub error: Option<String>,
     pub warning: Option<String>,
 }

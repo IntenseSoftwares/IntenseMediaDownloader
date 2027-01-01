@@ -115,3 +115,31 @@ test('formatDirectQueueOutcome preserves per-item errors including Spotify messa
   assert.ok(outcome.errorMsg.includes(spotifyErr));
   assert.ok(outcome.errorMsg.includes('just search text'));
 });
+
+test('formatDirectQueueOutcome surfaces metadata title, thumbnail, and non-fatal metadata warning', () => {
+  const outcome = formatDirectQueueOutcome({
+    queued_count: 1,
+    failed_count: 0,
+    last_session_id: 'ses_meta_1',
+    items: [
+      {
+        raw_input: 'https://www.youtube.com/watch?v=NoMeta12345',
+        ok: true,
+        session_id: 'ses_meta_1',
+        job_id: 'job_meta_1',
+        provider: 'youtube',
+        title: 'YouTube Audio (NoMeta12345)',
+        thumbnail_url: null,
+        metadata_warning: 'Source metadata inspection timed out; using fallback filename and continuing direct download.',
+        error: null,
+        warning: null,
+      },
+    ],
+  });
+
+  assert.equal(outcome.queuedCount, 1);
+  assert.equal(outcome.failedCount, 0);
+  assert.equal(outcome.shouldNavigateDownloads, true);
+  assert.match(outcome.statusMsg, /metadata inspection timed out/i);
+  assert.equal(outcome.errorMsg, '');
+});

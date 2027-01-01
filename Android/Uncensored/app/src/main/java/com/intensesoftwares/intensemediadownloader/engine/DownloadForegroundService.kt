@@ -114,48 +114,119 @@ class DownloadForegroundService : Service() {
     }
 
     private fun executeJob(app: ImdApplication, job: DownloadJob) {
-        app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = 2, updatedAt = System.currentTimeMillis()))
+        var activeJob = job
         val notifMgr = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         val isCancelled = { job.id in cancelledIds }
         try {
-            val published = if (job.directAudio) {
-                if (job.route == RouteKind.SPOTIFY) error(UrlClassifier.DIRECT_SPOTIFY_UNSUPPORTED_MESSAGE)
-                app.ytDlpEngine.download(job, isCancelled) { pct, _ ->
-                    app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
-                    notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "Direct $pct%", pct))
+            var directArtworkWarning: String? = activeJob.artworkWarning
+            val published = if (activeJob.directAudio) {
+                if (activeJob.route == RouteKind.SPOTIFY) error(UrlClassifier.DIRECT_SPOTIFY_UNSUPPORTED_MESSAGE)
+                // Phase 1: metadata-only inspection against the exact user-submitted URL (non-fatal).
+                activeJob = activeJob.copy(status = JobStatus.RESOLVING, progressPercent = 1, updatedAt = System.currentTimeMillis())
+                app.updateJob(activeJob)
+                notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(activeJob.title, "Inspecting source metadata…", -1))
+
+                app.ytDlpEngine.inspectDirectAudioMetadata(activeJob.id, activeJob.url)
+                    .onSuccess { meta ->
+                        val resolvedTitle = meta.title?.takeIf { it.isNotBlank() } ?: activeJob.title
+                        val resolvedThumb = meta.thumbnailUrl ?: activeJob.thumbnailUrl
+                        val metaWarn = when {
+                            meta.title.isNullOrBlank() && resolvedThumb.isNullOrBlank() ->
+                                "Source metadata did not expose a title or thumbnail; using fallback filename."
+                            meta.title.isNullOrBlank() ->
+                                "Source metadata did not expose a title; using fallback filename."
+                            resolvedThumb.isNullOrBlank() ->
+                                "Source thumbnail was unavailable; audio will download without embedded cover art."
+                            else -> null
+                        }
+                        activeJob = activeJob.copy(
+                            title = resolvedTitle,
+                            thumbnailUrl = resolvedThumb,
+                            durationSeconds = meta.durationSeconds ?: activeJob.durationSeconds,
+                            metadataWarning = metaWarn,
+                            status = JobStatus.DOWNLOADING,
+                            progressPercent = 2,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                        app.updateJob(activeJob)
+                    }
+                    .onFailure { err ->
+                        activeJob = activeJob.copy(
+                            metadataWarning = activeJob.metadataWarning
+                                ?: "Could not retrieve source metadata; using fallback filename (${DirectAudioMetadata.redactUrlForLog(err.message.orEmpty()).take(120)}).",
+                            status = JobStatus.DOWNLOADING,
+                            progressPercent = 2,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                        app.updateJob(activeJob)
+                    }
+                if (isCancelled()) throw CancellationException("Download cancelled.")
+
+                // Phase 2: validate & cache source thumbnail locally (non-fatal, preserves aspect ratio).
+                var thumbReady = false
+                val thumbUrl = activeJob.thumbnailUrl
+                if (!thumbUrl.isNullOrBlank()) {
+                    app.ytDlpEngine.cacheDirectAudioThumbnail(activeJob.id, thumbUrl)
+                        .onSuccess { thumbReady = true }
+                        .onFailure { err ->
+                            directArtworkWarning = "Source thumbnail could not be validated: ${err.message ?: "unavailable"}."
+                            activeJob = activeJob.copy(artworkWarning = directArtworkWarning, updatedAt = System.currentTimeMillis())
+                            app.updateJob(activeJob)
+                        }
                 }
+
+                val res = app.ytDlpEngine.downloadWithOptions(
+                    job = activeJob,
+                    embedThumbnail = thumbReady,
+                    isCancelled = isCancelled,
+                ) { pct, _ ->
+                    activeJob = activeJob.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis())
+                    app.updateJob(activeJob)
+                    notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(activeJob.title, "Direct $pct%", pct))
+                }
+                if (!res.artworkWarning.isNullOrBlank()) {
+                    directArtworkWarning = res.artworkWarning
+                }
+                res.published
             } else {
-                when (job.route) {
+                app.updateJob(activeJob.copy(status = JobStatus.DOWNLOADING, progressPercent = 2, updatedAt = System.currentTimeMillis()))
+                when (activeJob.route) {
                     RouteKind.DIRECT -> app.directHlsEngine.downloadDirect(
-                        job.id,
-                        job.url,
-                        job.title.takeIf { !it.startsWith("http") },
+                        activeJob.id,
+                        activeJob.url,
+                        activeJob.title.takeIf { !it.startsWith("http") },
                         isCancelled,
                     ) { pct ->
-                        app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
-                        notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "$pct%", pct))
+                        app.updateJob(activeJob.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
+                        notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(activeJob.title, "$pct%", pct))
                     }
-                    RouteKind.M3U8 -> app.directHlsEngine.downloadHls(job.id, job.url, isCancelled) { pct ->
-                        app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
-                        notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "HLS $pct%", pct))
+                    RouteKind.M3U8 -> app.directHlsEngine.downloadHls(activeJob.id, activeJob.url, isCancelled) { pct ->
+                        app.updateJob(activeJob.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
+                        notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(activeJob.title, "HLS $pct%", pct))
                     }
                     RouteKind.UNSUPPORTED -> error("Unsupported URL scheme.")
-                    else -> app.ytDlpEngine.download(job, isCancelled) { pct, _ ->
-                        app.updateJob(job.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
-                        notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(job.title, "$pct%", pct))
+                    else -> app.ytDlpEngine.download(activeJob, isCancelled) { pct, _ ->
+                        app.updateJob(activeJob.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
+                        notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(activeJob.title, "$pct%", pct))
                     }
                 }
             }
             if (isCancelled()) throw CancellationException("Download cancelled.")
             completedInCycle++
-            val done = job.copy(
-                title = published.displayName.ifBlank { job.title },
+            val finalTitle = if (activeJob.directAudio && activeJob.title.isNotBlank()) {
+                activeJob.title
+            } else {
+                published.displayName.ifBlank { activeJob.title }
+            }
+            val done = activeJob.copy(
+                title = finalTitle,
                 status = JobStatus.COMPLETED,
                 progressPercent = 100,
                 outputPath = published.displayLocation,
                 outputUri = published.contentUri.toString(),
                 mimeType = published.mimeType,
                 relativePath = published.relativePath,
+                artworkWarning = directArtworkWarning,
                 errorMessage = null,
                 updatedAt = System.currentTimeMillis(),
             )
@@ -163,7 +234,7 @@ class DownloadForegroundService : Service() {
             app.notifications.notifyDownloadComplete(done, published)
         } catch (_: CancellationException) {
             app.updateJob(
-                job.copy(
+                activeJob.copy(
                     status = JobStatus.CANCELLED,
                     errorMessage = "Cancelled by user.",
                     updatedAt = System.currentTimeMillis(),
@@ -172,9 +243,9 @@ class DownloadForegroundService : Service() {
         } catch (e: Exception) {
             failedInCycle++
             val msg = e.message ?: "Download failed."
-            Log.w(TAG, "Job failed id=${job.id} route=${job.route.wire} ex=${e.javaClass.simpleName} msg=$msg")
+            Log.w(TAG, "Job failed id=${activeJob.id} route=${activeJob.route.wire} ex=${e.javaClass.simpleName} msg=$msg")
             val needsAuth = msg.contains("login", true) || msg.contains("sign in", true) || msg.contains("private", true)
-            val failed = job.copy(
+            val failed = activeJob.copy(
                 status = if (needsAuth) JobStatus.AWAITING_ATTENTION else JobStatus.FAILED,
                 errorMessage = msg,
                 updatedAt = System.currentTimeMillis(),
@@ -183,7 +254,7 @@ class DownloadForegroundService : Service() {
             app.notifications.notifyEvent(
                 if (needsAuth) "attention" else "failure",
                 if (needsAuth) "Download requires attention" else "Download failed",
-                "${job.title} — $msg",
+                "${activeJob.title} — $msg",
             )
         }
     }

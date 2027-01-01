@@ -18,6 +18,24 @@ pub fn embed_metadata_and_artwork(
     embed_tags: bool,
     embed_artwork: bool,
 ) -> TagVerificationResult {
+    embed_metadata_and_artwork_with_opts(
+        file_path,
+        track,
+        artwork,
+        embed_tags,
+        embed_artwork,
+        false,
+    )
+}
+
+pub fn embed_metadata_and_artwork_with_opts(
+    file_path: &Path,
+    track: &TrackMetadata,
+    artwork: Option<&ArtworkAsset>,
+    embed_tags: bool,
+    embed_artwork: bool,
+    allow_non_square_artwork: bool,
+) -> TagVerificationResult {
     let mut res = TagVerificationResult {
         ok: false,
         artwork_verified: false,
@@ -53,10 +71,11 @@ pub fn embed_metadata_and_artwork(
         return res;
     }
 
-    verify_file_metadata(
+    verify_file_metadata_with_opts(
         file_path,
         if embed_tags { Some(track) } else { None },
         art.is_some(),
+        allow_non_square_artwork,
     )
 }
 
@@ -470,6 +489,15 @@ pub fn verify_file_metadata(
     expected: Option<&TrackMetadata>,
     expect_artwork: bool,
 ) -> TagVerificationResult {
+    verify_file_metadata_with_opts(file_path, expected, expect_artwork, false)
+}
+
+pub fn verify_file_metadata_with_opts(
+    file_path: &Path,
+    expected: Option<&TrackMetadata>,
+    expect_artwork: bool,
+    allow_non_square_artwork: bool,
+) -> TagVerificationResult {
     let mut res = TagVerificationResult {
         ok: false,
         artwork_verified: false,
@@ -591,9 +619,7 @@ pub fn verify_file_metadata(
             res.errors
                 .push("Expected title tag missing after write.".to_string());
         }
-        let artist = exp.effective_primary_artist();
-        if artist != "Unknown Artist" && !artist.is_empty() && !res.read_tags.contains_key("artist")
-        {
+        if !exp.display_artists().trim().is_empty() && !res.read_tags.contains_key("artist") {
             res.errors
                 .push("Expected artist tag missing after write.".to_string());
         }
@@ -608,7 +634,7 @@ pub fn verify_file_metadata(
         res.warnings
             .push("Embedded artwork was not verified on read-back.".to_string());
     }
-    if res.artwork_verified && !res.artwork_is_square {
+    if !allow_non_square_artwork && res.artwork_verified && !res.artwork_is_square {
         res.warnings.push(format!(
             "Embedded artwork is not square ({}x{}).",
             res.artwork_width.unwrap_or(0),

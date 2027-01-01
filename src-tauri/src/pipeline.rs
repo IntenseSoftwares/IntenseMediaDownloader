@@ -41,16 +41,17 @@ use crate::paths::{get_temp_downloads_dir, get_work_dir};
 use crate::scheduler::{ControlOutcome, JobRunner, JobScheduler, SubmitOutcome};
 use crate::settings::AppSettings;
 use crate::spotify::{import_collection_file, SpotifyResolver};
-use crate::tagger::embed_metadata_and_artwork;
+use crate::tagger::embed_metadata_and_artwork_with_opts;
 use crate::text::{build_search_query, clean_topic_author, sanitize_filename_component};
 use crate::url_parser::{
     as_music_playlist_url, as_music_track_url, as_youtube_playlist_url, as_youtube_track_url,
     extract_playlist_id_from_url, extract_video_id_from_url, is_valid_video_id,
-    normalize_channel_url, parse_input, validate_direct_audio_url,
+    normalize_channel_url, parse_input, redact_url_for_log, validate_direct_audio_url,
 };
 use crate::ytdlp::{
-    extract_video_formats, info_json_to_candidate, pick_best_frame_stream, ControlSignal,
-    MediaExtractor, ProgressUpdate, VideoDownloadRequest, YtDlpProcessEngine,
+    extract_direct_source_metadata, extract_video_formats, info_json_to_candidate,
+    pick_best_frame_stream, ControlSignal, MediaExtractor, ProgressUpdate, VideoDownloadRequest,
+    YtDlpProcessEngine,
 };
 use crate::ytm_aeri_resolver::{
     apply_album_song_swaps, apply_resolved_song_to_job, is_native_aeri_song_track,
@@ -83,6 +84,7 @@ pub struct PipelineService {
     emitter: Arc<std::sync::RwLock<Option<EventEmitter>>>,
     session_multi_flags: Arc<std::sync::RwLock<HashMap<String, bool>>>,
     social_runner: Arc<std::sync::RwLock<Option<Arc<dyn JobRunner>>>>,
+    artwork_cache_dir: Arc<std::sync::RwLock<Option<PathBuf>>>,
 }
 
 impl PipelineService {
@@ -104,11 +106,20 @@ impl PipelineService {
             emitter: Arc::new(std::sync::RwLock::new(None)),
             session_multi_flags: Arc::new(std::sync::RwLock::new(HashMap::new())),
             social_runner: Arc::new(std::sync::RwLock::new(None)),
+            artwork_cache_dir: Arc::new(std::sync::RwLock::new(None)),
         };
         svc.scheduler.attach_runner(Arc::new(PipelineJobRunner {
             service: svc.clone(),
         }));
         svc
+    }
+
+    /// Override the artwork cache directory (used by isolated tests to avoid touching user cache).
+    pub fn with_artwork_cache_dir(self, dir: PathBuf) -> Self {
+        if let Ok(mut g) = self.artwork_cache_dir.write() {
+            *g = Some(dir);
+        }
+        self
     }
 
     pub fn attach_social_runner(&self, runner: Arc<dyn JobRunner>) {
@@ -200,10 +211,15 @@ impl PipelineService {
     }
 
     fn build_artwork_mgr(&self, settings: &AppSettings) -> ArtworkManager {
+        let cache_dir = self
+            .artwork_cache_dir
+            .read()
+            .ok()
+            .and_then(|g| g.clone());
         ArtworkManager::new(
             settings.max_artwork_size_px,
             settings.network_timeout_seconds,
-            None,
+            cache_dir,
         )
     }
 
@@ -2410,15 +2426,30 @@ impl PipelineService {
     }
 
     /// Queue one or more user-submitted URLs strictly for **Direct Download** in Audio mode.
-    /// - Zero network calls: never invokes `resolve_preview()`, `yt-dlp` inspection, Aeri,
-    ///   Spotify matching, YouTube Music search, or metadata enrichment.
-    /// - Preserves each URL verbatim (only trimming surrounding whitespace).
-    /// - Creates one independent session & job per valid URL so failures stay isolated.
+    /// - Performs metadata-only inspection (`inspect_url(exact_url, false)`) with bounded
+    ///   concurrency and timeout strictly to retrieve the source's own title, thumbnail,
+    ///   duration, and optional uploader/artist.
+    /// - Never calls Aeri, Spotify matching, search, catalogue resolution, or URL rewriting;
+    ///   the exact user-submitted URL remains the download source verbatim.
+    /// - Metadata failure/timeout never blocks the download: falls back cleanly to the
+    ///   deterministic URL-derived title and records a non-fatal warning.
     /// - Rejects Spotify URLs/URIs, search text, local paths, playlists, and channels clearly.
-    pub fn queue_direct_audio(
+    pub async fn queue_direct_audio(
         &self,
         raw_inputs: Vec<String>,
         settings: AppSettings,
+    ) -> Result<DirectAudioQueueResult, String> {
+        let ytdlp = self.build_ytdlp(&settings);
+        self.queue_direct_audio_with_extractor(raw_inputs, settings, &ytdlp)
+            .await
+    }
+
+    /// Mockable variant of `queue_direct_audio` used by deterministic integration tests.
+    pub async fn queue_direct_audio_with_extractor(
+        &self,
+        raw_inputs: Vec<String>,
+        settings: AppSettings,
+        extractor: &dyn MediaExtractor,
     ) -> Result<DirectAudioQueueResult, String> {
         let non_empty: Vec<String> = raw_inputs
             .into_iter()
@@ -2435,8 +2466,12 @@ impl PipelineService {
         let mut queued_count = 0usize;
         let mut failed_count = 0usize;
         let mut last_session_id = None;
-        let mut items = Vec::with_capacity(non_empty.len());
+        let mut items: Vec<DirectAudioQueueItemResult> = Vec::with_capacity(non_empty.len());
+        let mut pending_manifests: Vec<(usize, crate::url_parser::ValidatedDirectAudioUrl, SessionManifest)> =
+            Vec::new();
 
+        // Phase 1: Validate inputs and persist initial inspecting-metadata records immediately
+        // so the UI sees live state without exposing unfinished jobs to the download scheduler.
         for raw in non_empty {
             let validated = match validate_direct_audio_url(&raw) {
                 Ok(v) => v,
@@ -2448,6 +2483,9 @@ impl PipelineService {
                         session_id: None,
                         job_id: None,
                         provider: None,
+                        title: None,
+                        thumbnail_url: None,
+                        metadata_warning: None,
                         error: Some(err),
                         warning: None,
                     });
@@ -2471,6 +2509,11 @@ impl PipelineService {
                 Value::String("Direct Download".to_string()),
             );
             original_metadata.insert("direct_source_audio".to_string(), Value::Bool(true));
+            original_metadata.insert("direct_metadata_fetched".to_string(), Value::Bool(false));
+            original_metadata.insert(
+                "direct_source_url_redacted".to_string(),
+                Value::String(redact_url_for_log(&validated.exact_url)),
+            );
 
             let track = TrackMetadata {
                 title: validated.fallback_title.clone(),
@@ -2490,9 +2533,9 @@ impl PipelineService {
             job.set_direct_source_audio(&validated.origin_provider);
             job.collection_name = Some("Direct Download".to_string());
             job.target_dir = Some(output_root.to_string_lossy().to_string());
-            job.stages.metadata = StageStatus::Done;
+            job.stages.metadata = StageStatus::Running;
             job.stages.matching = StageStatus::Pending;
-            job.stages.downloading = StageStatus::Ready;
+            job.stages.downloading = StageStatus::Pending;
             job.match_decision = MatchDecision::UserApproved;
             job.user_authorized = true;
             job.authorization_note = "Explicit Direct Download requested by user".to_string();
@@ -2501,7 +2544,7 @@ impl PipelineService {
             job.matching_basis =
                 Some("Direct Download — exact submitted source URL (matchers bypassed)".into());
             job.selection_note = Some("Direct Download (no song matching)".into());
-            job.current_stage = "queued".to_string();
+            job.current_stage = "inspecting metadata".to_string();
 
             let cand = MatchCandidate {
                 url: validated.exact_url.clone(),
@@ -2542,7 +2585,7 @@ impl PipelineService {
                 jobs: vec![job],
                 created_at: now.clone(),
                 updated_at: now,
-                status: "pending".to_string(),
+                status: "preparing".to_string(),
                 output_dir: output_root.to_string_lossy().to_string(),
                 audio_format: settings.audio_format.clone(),
                 bitrate_kbps: effective_bitrate(&settings),
@@ -2559,29 +2602,21 @@ impl PipelineService {
                     if let Some(slot) = self.session_multi_flags.write().ok().as_mut() {
                         slot.insert(ses_id.clone(), false);
                     }
-                    self.logs.info(
-                        "download",
-                        "Queued Direct Download audio job (matchers bypassed)",
-                        format!(
-                            "Audio resolution strategy: DirectSourceAudio | Origin provider: {} | URL: {}",
-                            validated.origin_provider, validated.exact_url
-                        ),
-                        Some(job_id.clone()),
-                    );
                     self.emit("session-updated", &manifest);
-                    self.scheduler
-                        .submit(job_id.clone(), ses_id.clone(), false, false);
-                    queued_count += 1;
-                    last_session_id = Some(ses_id.clone());
+                    let item_idx = items.len();
                     items.push(DirectAudioQueueItemResult {
                         raw_input: raw,
                         ok: true,
-                        session_id: Some(ses_id),
+                        session_id: Some(ses_id.clone()),
                         job_id: Some(job_id),
-                        provider: Some(validated.origin_provider),
+                        provider: Some(validated.origin_provider.clone()),
+                        title: Some(validated.fallback_title.clone()),
+                        thumbnail_url: None,
+                        metadata_warning: None,
                         error: None,
-                        warning: validated.warning,
+                        warning: validated.warning.clone(),
                     });
+                    pending_manifests.push((item_idx, validated, manifest));
                 }
                 Err(err) => {
                     failed_count += 1;
@@ -2591,9 +2626,223 @@ impl PipelineService {
                         session_id: None,
                         job_id: None,
                         provider: Some(validated.origin_provider),
+                        title: None,
+                        thumbnail_url: None,
+                        metadata_warning: None,
                         error: Some(format!("Failed to persist direct download job: {err}")),
                         warning: validated.warning,
                     });
+                }
+            }
+        }
+
+        // Phase 2: Bounded metadata-only inspection (max 3 concurrent) against each exact submitted URL.
+        let inspect_timeout = Duration::from_secs(settings.network_timeout_seconds.clamp(5, 30));
+        let sem = Arc::new(Semaphore::new(3));
+        let inspected_results = futures_util::future::join_all(
+            pending_manifests
+                .into_iter()
+                .map(|(item_idx, validated, manifest)| {
+                    let sem_c = sem.clone();
+                    async move {
+                        let _permit = sem_c.acquire_owned().await;
+                        let inspect_res = tokio::time::timeout(
+                            inspect_timeout,
+                            extractor.inspect_url(&validated.exact_url, false),
+                        )
+                        .await;
+                        (item_idx, validated, manifest, inspect_res)
+                    }
+                }),
+        )
+        .await;
+
+        // Phase 3: Persist final source title/thumbnail/duration atomically BEFORE submitting to scheduler.
+        for (item_idx, validated, mut manifest, inspect_res) in inspected_results {
+            let safe_url = redact_url_for_log(&validated.exact_url);
+            let mut metadata_warning: Option<String> = None;
+            let mut got_real_title = false;
+            let mut got_thumb = false;
+
+            let Some(mut job) = manifest.jobs.pop() else {
+                continue;
+            };
+            match inspect_res {
+                Ok(Ok(info)) => {
+                    let meta = extract_direct_source_metadata(&info);
+                    if let Some(real_title) = meta.title {
+                        job.track.title = real_title.clone();
+                        job.track
+                            .provenance
+                            .insert("title".to_string(), "direct_source_inspect".to_string());
+                        job.track
+                            .original_metadata
+                            .insert("direct_source_title".to_string(), Value::String(real_title));
+                        got_real_title = true;
+                    }
+                    if let Some(thumb) = meta.thumbnail_url {
+                        job.track.artwork_url = Some(thumb.clone());
+                        job.track
+                            .provenance
+                            .insert("thumbnail".to_string(), "direct_source_inspect".to_string());
+                        job.track.original_metadata.insert(
+                            "direct_source_thumbnail_redacted".to_string(),
+                            Value::String(redact_url_for_log(&thumb)),
+                        );
+                        got_thumb = true;
+                    }
+                    if let Some(dur) = meta.duration_seconds {
+                        job.track.duration_seconds = Some(dur);
+                        job.track
+                            .provenance
+                            .insert("duration".to_string(), "direct_source_inspect".to_string());
+                    }
+                    if let Some(uploader) = meta.uploader {
+                        job.track.channel_name = Some(uploader);
+                        job.track
+                            .provenance
+                            .insert("channel".to_string(), "direct_source_inspect".to_string());
+                    }
+                    if let Some(artist) = meta.artist {
+                        job.track.primary_artist = artist.clone();
+                        job.track.artists = vec![artist];
+                        job.track
+                            .provenance
+                            .insert("artist".to_string(), "direct_source_inspect".to_string());
+                    }
+                    job.track
+                        .original_metadata
+                        .insert("direct_metadata_fetched".to_string(), Value::Bool(true));
+
+                    if !got_real_title && !got_thumb {
+                        metadata_warning = Some(
+                            "Source metadata did not expose a title or thumbnail; using fallback filename and continuing direct download."
+                                .to_string(),
+                        );
+                    } else if !got_real_title {
+                        metadata_warning = Some(
+                            "Source metadata did not expose a title; using fallback filename."
+                                .to_string(),
+                        );
+                    } else if !got_thumb {
+                        metadata_warning = Some(
+                            "Source thumbnail was unavailable; audio will download without embedded cover artwork."
+                                .to_string(),
+                        );
+                    }
+                    job.stages.metadata = if got_real_title {
+                        StageStatus::Done
+                    } else {
+                        StageStatus::Skipped
+                    };
+                }
+                Ok(Err(err)) => {
+                    let clean_err = redact_url_for_log(&err);
+                    metadata_warning = Some(format!(
+                        "Could not retrieve source title/thumbnail metadata; using fallback filename and continuing direct download ({clean_err})."
+                    ));
+                    job.stages.metadata = StageStatus::Skipped;
+                }
+                Err(_) => {
+                    metadata_warning = Some(
+                        "Source metadata inspection timed out; using fallback filename and continuing direct download."
+                            .to_string(),
+                    );
+                    job.stages.metadata = StageStatus::Skipped;
+                }
+            }
+
+            if let Some(ref warn) = metadata_warning {
+                job.track.original_metadata.insert(
+                    "direct_metadata_warning".to_string(),
+                    Value::String(warn.clone()),
+                );
+                self.logs.warn(
+                    "download",
+                    "Direct Download metadata inspection incomplete (non-fatal)",
+                    format!("URL: {safe_url} | {warn}"),
+                    Some(job.job_id.clone()),
+                );
+            }
+
+            // Ensure the exact user-submitted URL is NEVER altered by metadata inspection.
+            job.track.source_url = Some(validated.exact_url.clone());
+            job.stages.downloading = StageStatus::Ready;
+            job.current_stage = "queued".to_string();
+
+            let cand = MatchCandidate {
+                url: validated.exact_url.clone(),
+                title: job.track.title.clone(),
+                uploader: job.track.channel_name.clone().unwrap_or_default(),
+                channel: job.track.channel_name.clone().unwrap_or_default(),
+                artist: (!job.track.primary_artist.trim().is_empty())
+                    .then_some(job.track.primary_artist.clone()),
+                duration_seconds: job.track.duration_seconds,
+                provider: validated.origin_provider.clone(),
+                thumbnail_url: job.track.artwork_url.clone(),
+                is_authorized_source: true,
+                authorization_basis: "user_explicit_direct_download".to_string(),
+                confidence: 1.0,
+                matching_basis: job.matching_basis.clone(),
+                selection_note: job.selection_note.clone(),
+                ..Default::default()
+            };
+            job.selected_candidate = Some(cand.clone());
+            job.candidates = vec![cand];
+
+            let ses_id = manifest.session_id.clone();
+            let job_id = job.job_id.clone();
+            let final_title = job.track.title.clone();
+            let final_thumb = job.track.artwork_url.clone();
+
+            manifest.collection.name = final_title.clone();
+            manifest.collection.artwork_url = final_thumb.clone();
+            manifest.collection.source_url = Some(validated.exact_url.clone());
+            manifest.collection.tracks = vec![job.track.clone()];
+            manifest.collection.freshness = if got_real_title || got_thumb {
+                MetadataFreshness::Current
+            } else {
+                MetadataFreshness::Unavailable
+            };
+            if let Some(ref warn) = metadata_warning {
+                manifest.collection.resolver_notes.push(warn.clone());
+            }
+            manifest.status = "pending".to_string();
+            manifest.updated_at = utc_now_iso();
+            manifest.jobs = vec![job];
+
+            match self.db.save_session_with_queue(&manifest) {
+                Ok(()) => {
+                    let _ = dump_manifest_to_file(&manifest);
+                    self.logs.info(
+                        "download",
+                        "Queued Direct Download audio job (matchers bypassed)",
+                        format!(
+                            "Audio resolution strategy: DirectSourceAudio | Origin provider: {} | Title: {} | Thumbnail: {} | URL: {}",
+                            validated.origin_provider,
+                            final_title,
+                            if got_thumb { "found" } else { "unavailable" },
+                            safe_url
+                        ),
+                        Some(job_id.clone()),
+                    );
+                    self.emit("session-updated", &manifest);
+                    self.scheduler
+                        .submit(job_id.clone(), ses_id.clone(), false, false);
+                    queued_count += 1;
+                    last_session_id = Some(ses_id);
+                    if let Some(slot) = items.get_mut(item_idx) {
+                        slot.title = Some(final_title);
+                        slot.thumbnail_url = final_thumb;
+                        slot.metadata_warning = metadata_warning;
+                    }
+                }
+                Err(err) => {
+                    failed_count += 1;
+                    if let Some(slot) = items.get_mut(item_idx) {
+                        slot.ok = false;
+                        slot.error = Some(format!("Failed to persist direct download metadata: {err}"));
+                    }
                 }
             }
         }
@@ -3648,31 +3897,107 @@ impl PipelineService {
                 job.stages.artwork = StageStatus::Skipped;
             }
         } else if is_direct_source {
-            job.stages.artwork = StageStatus::Skipped;
-            job.artwork_status = "skipped (direct download)".into();
+            // Explicit Direct Download exception: accept the exact submitted source's own
+            // thumbnail (including ordinary 16:9 YouTube video thumbnails) and preserve its aspect ratio.
+            if !settings.embed_artwork {
+                job.stages.artwork = StageStatus::Skipped;
+                job.artwork_status = "disabled (preference)".into();
+            } else if let Some(thumb_url) = job
+                .track
+                .artwork_url
+                .clone()
+                .filter(|u| !u.trim().is_empty())
+            {
+                job.current_stage = "artwork".into();
+                job.stages.artwork = StageStatus::Running;
+                self.emit_job(&job);
+                match art_mgr.fetch_direct_source_thumbnail(&thumb_url).await {
+                    Ok(asset) => {
+                        job.artwork_provenance = Some("direct_source_thumbnail".into());
+                        job.artwork_status = format!(
+                            "committed {}x{} ({})",
+                            asset.width, asset.height, asset.mime_type
+                        );
+                        job.stages.artwork = StageStatus::Done;
+                        job.track.original_metadata.remove("direct_artwork_warning");
+                        art_asset = Some(asset);
+                    }
+                    Err(err) => {
+                        let warn_msg = format!(
+                            "Source thumbnail could not be embedded (audio download unaffected): {err}"
+                        );
+                        job.track.original_metadata.insert(
+                            "direct_artwork_warning".to_string(),
+                            Value::String(warn_msg.clone()),
+                        );
+                        job.artwork_status = format!("unavailable ({err})");
+                        job.stages.artwork = StageStatus::Skipped;
+                        self.logs.warn(
+                            "artwork",
+                            format!("Direct Download thumbnail skipped for '{}'", job.track.title),
+                            &warn_msg,
+                            Some(job.job_id.clone()),
+                        );
+                    }
+                }
+            } else {
+                job.stages.artwork = StageStatus::Skipped;
+                job.artwork_status = "unavailable (no source thumbnail)".into();
+            }
         } else {
             job.stages.artwork = StageStatus::Skipped;
             job.artwork_status = "disabled".into();
         }
 
-        // Stage 7: Tagging & read-back verification (including square cover check!)
+        // Stage 7: Tagging & read-back verification
         job.current_stage = "tagging".into();
         job.stages.tagging = StageStatus::Running;
         job.progress_percent = 92.0;
         self.emit_job(&job);
-        let tag_res = embed_metadata_and_artwork(
+        let tag_res = embed_metadata_and_artwork_with_opts(
             &temp_converted,
             &job.track,
             art_asset.as_ref(),
             settings.embed_metadata,
             settings.embed_artwork,
+            is_direct_source,
         );
-        if tag_res.artwork_verified && tag_res.artwork_is_square {
-            job.artwork_status = format!(
-                "{}x{} square verified ({})",
-                tag_res.artwork_width.unwrap_or(0),
-                tag_res.artwork_height.unwrap_or(0),
-                tag_res.artwork_mime
+        if tag_res.artwork_verified && (is_direct_source || tag_res.artwork_is_square) {
+            job.artwork_status = if is_direct_source {
+                format!(
+                    "{}x{} verified ({})",
+                    tag_res.artwork_width.unwrap_or(0),
+                    tag_res.artwork_height.unwrap_or(0),
+                    tag_res.artwork_mime
+                )
+            } else {
+                format!(
+                    "{}x{} square verified ({})",
+                    tag_res.artwork_width.unwrap_or(0),
+                    tag_res.artwork_height.unwrap_or(0),
+                    tag_res.artwork_mime
+                )
+            };
+        } else if is_direct_source && art_asset.is_some() && !tag_res.artwork_verified {
+            let warn_msg = format!(
+                "Audio saved, but embedded cover artwork could not be verified ({}).",
+                tag_res
+                    .warnings
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("format may not support cover art")
+            );
+            job.track.original_metadata.insert(
+                "direct_artwork_warning".to_string(),
+                Value::String(warn_msg.clone()),
+            );
+            job.artwork_status = "embedding warning (audio valid)".into();
+            job.stages.artwork = StageStatus::Skipped;
+            self.logs.warn(
+                "artwork",
+                format!("Direct Download cover verification warning for '{}'", job.track.title),
+                &warn_msg,
+                Some(job.job_id.clone()),
             );
         }
         job.stages.tagging = if tag_res.ok {
@@ -3924,11 +4249,13 @@ impl PipelineService {
             let cand = MatchCandidate {
                 url: validated.exact_url.clone(),
                 title: job.track.title.clone(),
-                uploader: String::new(),
-                channel: String::new(),
+                uploader: job.track.channel_name.clone().unwrap_or_default(),
+                channel: job.track.channel_name.clone().unwrap_or_default(),
+                artist: (!job.track.primary_artist.trim().is_empty())
+                    .then_some(job.track.primary_artist.clone()),
                 duration_seconds: job.track.duration_seconds,
                 provider: job.effective_origin_provider().to_string(),
-                thumbnail_url: None,
+                thumbnail_url: job.track.artwork_url.clone(),
                 is_authorized_source: true,
                 authorization_basis: "user_explicit_direct_download".into(),
                 confidence: 1.0,
@@ -3956,7 +4283,7 @@ impl PipelineService {
                 format!(
                     "Audio resolution strategy: DirectSourceAudio | Origin provider: {} | URL: {}",
                     job.effective_origin_provider(),
-                    validated.exact_url
+                    redact_url_for_log(&validated.exact_url)
                 ),
                 Some(job.job_id.clone()),
             );

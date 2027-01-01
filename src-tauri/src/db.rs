@@ -1063,10 +1063,28 @@ impl Database {
                 transitioned_to_settled = was_active && !is_now_active;
                 manifest.status = next_status.clone();
                 manifest.updated_at = now.clone();
+                if manifest.jobs.len() == 1
+                    && job.effective_audio_strategy()
+                        == crate::models::AudioResolutionStrategy::DirectSourceAudio
+                {
+                    if !job.track.title.trim().is_empty() {
+                        manifest.collection.name = job.track.title.clone();
+                    }
+                    manifest.collection.artwork_url = job.track.artwork_url.clone();
+                    if let Some(first_track) = manifest.collection.tracks.first_mut() {
+                        *first_track = job.track.clone();
+                    }
+                }
                 let updated_json = serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
                 tx.execute(
-                    "UPDATE sessions SET status = ?1, updated_at = ?2, manifest_json = ?3 WHERE session_id = ?4",
-                    params![next_status, now, updated_json, &job.session_id],
+                    "UPDATE sessions SET collection_name = ?1, status = ?2, updated_at = ?3, manifest_json = ?4 WHERE session_id = ?5",
+                    params![
+                        manifest.collection.name,
+                        next_status,
+                        now,
+                        updated_json,
+                        &job.session_id
+                    ],
                 )
                 .map_err(|e| e.to_string())?;
                 updated_manifest = Some(manifest);
@@ -3071,6 +3089,9 @@ fn upsert_job_conn(conn: &Connection, job: &TrackJob) -> Result<(), String> {
         "INSERT INTO track_jobs (job_id, session_id, track_identity, title, artist, overall_status, output_path, error_message, retries_used, is_complete, updated_at, job_json)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
          ON CONFLICT(job_id) DO UPDATE SET
+             track_identity=excluded.track_identity,
+             title=excluded.title,
+             artist=excluded.artist,
              overall_status=excluded.overall_status,
              output_path=excluded.output_path,
              error_message=excluded.error_message,

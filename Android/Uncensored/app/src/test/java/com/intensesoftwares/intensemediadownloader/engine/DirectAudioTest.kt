@@ -77,4 +77,53 @@ class DirectAudioTest {
         )
         YtDlpRequestPlanner.buildPlan(job, File("/tmp/imd"))
     }
+
+    @Test
+    fun parsesSourceMetadataSelectsBestThumbnailAndIgnoresRewrittenUrls() {
+        val json = """
+            {"title":"Exact Video Title: Live Session #4","track":"Wrong Catalogue Track","webpage_url":"https://music.youtube.com/watch?v=REWRITE","original_url":"https://www.youtube.com/watch?v=OTHER","duration":1142.5,"uploader":"Creator Ch","thumbnail":"https://i.ytimg.com/vi/abc/hqdefault.jpg","thumbnails":[{"url":"https://i.ytimg.com/vi/abc/default.jpg","width":120,"height":90},{"url":"https://i.ytimg.com/vi/abc/maxresdefault.webp","width":1280,"height":720},{"url":"https://i.ytimg.com/vi/abc/maxresdefault.jpg","width":1280,"height":720},{"url":"https://user:pass@example.com/huge.jpg","width":4000,"height":3000}]}
+        """.trimIndent()
+        val meta = DirectAudioMetadata.parseYtDlpMetadataJson(json)
+        assertNotNull(meta)
+        assertEquals("Exact Video Title: Live Session #4", meta!!.title)
+        assertEquals("https://i.ytimg.com/vi/abc/maxresdefault.jpg", meta.thumbnailUrl)
+        assertEquals(1142.5, meta.durationSeconds!!, 0.01)
+        assertEquals("Creator Ch", meta.uploader)
+        assertEquals(null, meta.artist)
+    }
+
+    @Test
+    fun sanitizesTitleOnlyFilenameEscapesPercentAndVerifiesDuration() {
+        assertEquals("CON Live Mix #1", DirectAudioMetadata.sanitizeTitleOnlyStem("CON: Live Mix? *#1*", "fallback"))
+        assertEquals("_CON", DirectAudioMetadata.sanitizeTitleOnlyStem("CON", "fallback"))
+        assertEquals("100%% Chill Mix", DirectAudioMetadata.escapeYtDlpTemplate("100% Chill Mix"))
+
+        val job = DownloadJob(
+            id = "aj_direct_art",
+            url = "https://www.youtube.com/watch?v=Mashup19Min&t=12",
+            title = "100% Real Title: Mix",
+            route = RouteKind.YOUTUBE,
+            mode = MediaMode.AUDIO,
+            outputFormat = "mp3",
+            qualityHint = "320",
+            status = JobStatus.QUEUED,
+            directAudio = true,
+            thumbnailUrl = "https://i.ytimg.com/vi/Mashup19Min/maxresdefault.jpg",
+            durationSeconds = 1140.0,
+        )
+        val plan = YtDlpRequestPlanner.buildPlan(job, File("/tmp/imd"), embedThumbnail = true)
+        assertEquals(job.url, plan.targetInput)
+        val outOpt = plan.options.first { it.first == "-o" }.second!!
+        assertTrue(outOpt.contains("100%% Real Title Mix.%(ext)s"))
+        assertTrue(plan.options.any { it.first == "--embed-thumbnail" })
+        assertTrue(plan.options.any { it.first == "--convert-thumbnails" && it.second == "jpg" })
+
+        assertTrue(DirectAudioMetadata.verifyDurationPreserved(1140.0, 1138.0, "mp3").isSuccess)
+        assertTrue(DirectAudioMetadata.verifyDurationPreserved(1140.0, 240.0, "mp3").isFailure)
+
+        assertFalse(DirectAudioMetadata.looksLikeRasterImage("<!doctype html><html><body>Error page padded well past 128 bytes --------------------------------------------------------------------------------</body></html>".toByteArray(), "text/html"))
+        assertFalse(DirectAudioMetadata.isPublicAddress("127.0.0.1"))
+        assertFalse(DirectAudioMetadata.isPublicAddress("localhost"))
+        assertTrue(DirectAudioMetadata.isPublicAddress("i.ytimg.com"))
+    }
 }

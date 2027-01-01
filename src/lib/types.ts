@@ -620,6 +620,9 @@ export interface DirectAudioQueueItemResult {
   session_id: string | null;
   job_id: string | null;
   provider: string | null;
+  title?: string | null;
+  thumbnail_url?: string | null;
+  metadata_warning?: string | null;
   error: string | null;
   warning: string | null;
 }

@@ -74,6 +74,31 @@ try {
       Release-ComObjectSafely -ComObject $view
     }
   }
+
+  # Optionally read ProductCode when present (used by CI ARP verification without breaking minimal test MSIs).
+  $pcView = $null
+  $pcRecord = $null
+  $pcViewOpened = $false
+  try {
+    $pcView = $database.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductCode'")
+    $pcView.Execute()
+    $pcViewOpened = $true
+    $pcRecord = $pcView.Fetch()
+    if ($null -ne $pcRecord) {
+      $pcValue = [string]$pcRecord.StringData(1)
+      if (-not [string]::IsNullOrWhiteSpace($pcValue)) {
+        $metadata['ProductCode'] = $pcValue.Trim()
+      }
+    }
+  } catch {
+    [Console]::Error.WriteLine("Note: optional ProductCode property could not be read: $($_.Exception.Message)")
+  } finally {
+    if ($null -ne $pcView -and $pcViewOpened) {
+      try { $pcView.Close() } catch {}
+    }
+    Release-ComObjectSafely -ComObject $pcRecord
+    Release-ComObjectSafely -ComObject $pcView
+  }
 } catch {
   [Console]::Error.WriteLine("Failed to read MSI metadata from '$fullPath': $($_.Exception.Message)")
   if ($null -ne $_.Exception.InnerException) {

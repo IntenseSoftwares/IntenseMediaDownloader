@@ -25,8 +25,16 @@
   let search = $state('');
   let selectedIds = $state<Set<string>>(new Set());
   let expandedId = $state<string | null>(null);
+  let brokenThumbs = $state<Set<string>>(new Set());
   let busy = $state(false);
   let feedback = $state('');
+
+  function markThumbBroken(id: string) {
+    if (brokenThumbs.has(id)) return;
+    const next = new Set(brokenThumbs);
+    next.add(id);
+    brokenThumbs = next;
+  }
   let confirmAction = $state<{
     title: string;
     message: string;
@@ -300,9 +308,25 @@
                 />
               </td>
               <td class="cell-truncate" style="max-width: 240px;">
-                <div style="font-weight: 500;">{item.title}</div>
-                <div class="muted" style="font-size: 11px;">
-                  {categoryLabel(item.media_category)} · {operationLabel(item.operation)}
+                <div class="row" style="gap: 8px; min-width: 0;">
+                  {#if item.thumbnail_url && !brokenThumbs.has(item.id)}
+                    <img
+                      class="activity-thumb"
+                      src={item.thumbnail_url}
+                      alt=""
+                      loading="lazy"
+                      onerror={() => markThumbBroken(item.id)}
+                    />
+                  {/if}
+                  <div style="min-width: 0;">
+                    <div style="font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{item.title}</div>
+                    <div class="muted" style="font-size: 11px;">
+                      {categoryLabel(item.media_category)} · {operationLabel(item.operation)}
+                      {#if item.source_kind === 'direct_source_audio'}
+                        · Direct
+                      {/if}
+                    </div>
+                  </div>
                 </div>
               </td>
               <td>
@@ -374,6 +398,15 @@
                     <div class="diag-item"><strong>Error Kind:</strong> {item.error_kind || 'general'}</div>
                     <div class="diag-item"><strong>Retryable:</strong> {item.can_retry ? 'Yes' : 'Review required'}</div>
                   </div>
+                  {#if item.warnings && item.warnings.length > 0}
+                    <div class="notice notice-warn" style="margin-top: 8px;">
+                      <div>
+                        {#each item.warnings as w}
+                          <div>{w}</div>
+                        {/each}
+                      </div>
+                    </div>
+                  {/if}
                   {#if item.error_message}
                     <div class="mono muted" style="margin-top: 8px; word-break: break-word;">Error: {item.error_message}</div>
                   {/if}

@@ -44,6 +44,10 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
                 selected_variant_url TEXT,
                 save_location TEXT,
                 direct_audio INTEGER NOT NULL DEFAULT 0,
+                thumbnail_url TEXT,
+                duration_seconds REAL,
+                metadata_warning TEXT,
+                artwork_warning TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             )
@@ -83,6 +87,12 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         if (oldVersion < 3) {
             runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN direct_audio INTEGER NOT NULL DEFAULT 0") }
         }
+        if (oldVersion < 4) {
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN thumbnail_url TEXT") }
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN duration_seconds REAL") }
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN metadata_warning TEXT") }
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN artwork_warning TEXT") }
+        }
     }
 
     fun upsertJob(job: DownloadJob) {
@@ -110,6 +120,10 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             put("selected_variant_url", job.selectedVariantUrl)
             put("save_location", job.saveLocation?.key)
             put("direct_audio", if (job.directAudio) 1 else 0)
+            put("thumbnail_url", job.thumbnailUrl)
+            if (job.durationSeconds != null) put("duration_seconds", job.durationSeconds) else putNull("duration_seconds")
+            put("metadata_warning", job.metadataWarning)
+            put("artwork_warning", job.artworkWarning)
             put("created_at", job.createdAt)
             put("updated_at", job.updatedAt)
         }
@@ -289,12 +303,20 @@ class PlayStoreDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             ?.let { idx -> if (c.isNull(idx)) null else SaveLocationMode.fromKey(c.getString(idx)) },
         directAudio = c.getColumnIndex("direct_audio").takeIf { it >= 0 }
             ?.let { idx -> c.getInt(idx) != 0 } ?: false,
+        thumbnailUrl = c.getColumnIndex("thumbnail_url").takeIf { it >= 0 }
+            ?.let { idx -> if (c.isNull(idx)) null else c.getString(idx) },
+        durationSeconds = c.getColumnIndex("duration_seconds").takeIf { it >= 0 }
+            ?.let { idx -> if (c.isNull(idx)) null else c.getDouble(idx) },
+        metadataWarning = c.getColumnIndex("metadata_warning").takeIf { it >= 0 }
+            ?.let { idx -> if (c.isNull(idx)) null else c.getString(idx) },
+        artworkWarning = c.getColumnIndex("artwork_warning").takeIf { it >= 0 }
+            ?.let { idx -> if (c.isNull(idx)) null else c.getString(idx) },
         createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
         updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at")),
     )
 
     companion object {
         private const val DB_NAME = "imd_playstore.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 }

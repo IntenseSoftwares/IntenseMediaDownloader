@@ -189,6 +189,63 @@ fn short_url_hash(url: &str) -> String {
     out
 }
 
+/// Redact sensitive signed query parameters and embedded credentials from URLs before logging.
+pub fn redact_url_for_log(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    let Ok(mut parsed) = Url::parse(trimmed) else {
+        return trimmed.chars().take(120).collect();
+    };
+    if !parsed.username().is_empty() {
+        let _ = parsed.set_username("redacted");
+    }
+    if parsed.password().is_some() {
+        let _ = parsed.set_password(Some("redacted"));
+    }
+    if parsed.query().is_some() {
+        let pairs: Vec<(String, String)> = parsed
+            .query_pairs()
+            .map(|(k, v)| {
+                let kl = k.to_ascii_lowercase();
+                let sensitive = matches!(
+                    kl.as_str(),
+                    "token"
+                        | "access_token"
+                        | "auth"
+                        | "authorization"
+                        | "key"
+                        | "apikey"
+                        | "api_key"
+                        | "sig"
+                        | "signature"
+                        | "x-amz-signature"
+                        | "x-amz-credential"
+                        | "x-amz-security-token"
+                        | "se"
+                        | "sp"
+                        | "sv"
+                        | "expires"
+                        | "expire"
+                        | "cookie"
+                        | "password"
+                        | "secret"
+                        | "policy"
+                        | "key-pair-id"
+                ) || kl.contains("token")
+                    || kl.contains("sig")
+                    || kl.contains("secret")
+                    || kl.contains("auth");
+                if sensitive {
+                    (k.into_owned(), "[redacted]".to_string())
+                } else {
+                    (k.into_owned(), v.into_owned())
+                }
+            })
+            .collect();
+        parsed.query_pairs_mut().clear().extend_pairs(pairs);
+    }
+    parsed.to_string()
+}
+
 static SPOTIFY_URI_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)^spotify:(track|album|playlist|artist|episode|show):([A-Za-z0-9]{22})$")
         .unwrap()

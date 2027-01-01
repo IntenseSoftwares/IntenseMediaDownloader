@@ -35,6 +35,10 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                 relative_path TEXT,
                 error_message TEXT,
                 direct_audio INTEGER NOT NULL DEFAULT 0,
+                thumbnail_url TEXT,
+                duration_seconds REAL,
+                metadata_warning TEXT,
+                artwork_warning TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             )
@@ -76,6 +80,12 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
         if (oldVersion < 3) {
             runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN direct_audio INTEGER NOT NULL DEFAULT 0") }
         }
+        if (oldVersion < 4) {
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN thumbnail_url TEXT") }
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN duration_seconds REAL") }
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN metadata_warning TEXT") }
+            runCatching { db.execSQL("ALTER TABLE jobs ADD COLUMN artwork_warning TEXT") }
+        }
     }
 
     fun upsertJob(job: DownloadJob) {
@@ -95,6 +105,10 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
             put("relative_path", job.relativePath)
             put("error_message", job.errorMessage)
             put("direct_audio", if (job.directAudio) 1 else 0)
+            put("thumbnail_url", job.thumbnailUrl)
+            if (job.durationSeconds != null) put("duration_seconds", job.durationSeconds) else putNull("duration_seconds")
+            put("metadata_warning", job.metadataWarning)
+            put("artwork_warning", job.artworkWarning)
             put("created_at", job.createdAt)
             put("updated_at", job.updatedAt)
         }
@@ -127,6 +141,10 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                         relativePath = c.getColumnIndex("relative_path").takeIf { it >= 0 }?.let { c.getString(it) },
                         errorMessage = c.getString(c.getColumnIndexOrThrow("error_message")),
                         directAudio = c.getColumnIndex("direct_audio").takeIf { it >= 0 }?.let { c.getInt(it) != 0 } ?: false,
+                        thumbnailUrl = c.getColumnIndex("thumbnail_url").takeIf { it >= 0 }?.let { if (c.isNull(it)) null else c.getString(it) },
+                        durationSeconds = c.getColumnIndex("duration_seconds").takeIf { it >= 0 }?.let { if (c.isNull(it)) null else c.getDouble(it) },
+                        metadataWarning = c.getColumnIndex("metadata_warning").takeIf { it >= 0 }?.let { if (c.isNull(it)) null else c.getString(it) },
+                        artworkWarning = c.getColumnIndex("artwork_warning").takeIf { it >= 0 }?.let { if (c.isNull(it)) null else c.getString(it) },
                         createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
                         updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at")),
                     ),
@@ -285,6 +303,6 @@ class ImdDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
 
     companion object {
         private const val DB_NAME = "imd_uncensored.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 }

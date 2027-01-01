@@ -86,7 +86,7 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
         page: 'music_video',
         title: 'Preview, Direct Download & Add to Queue',
         description:
-          'Click Preview to inspect metadata, channel sections, artwork, and available yt-dlp video formats. In Audio mode, click Direct Download to extract the complete audio directly from the exact submitted URL(s) — bypassing song matching, saved matches, metadata resolvers, and preview (Spotify links require Add to Queue instead). Click Add to Queue for the normal resolved workflow.',
+          'Click Preview to inspect metadata, channel sections, artwork, and available yt-dlp video formats. In Audio mode, click Direct Download to fetch the source title/thumbnail only and extract the complete audio directly from the exact submitted URL(s) — saving with a title-only filename and embedded source thumbnail while bypassing song matching, saved matches, and preview (Spotify links require Add to Queue instead). Click Add to Queue for the normal resolved workflow.',
         target: 'mv-action-buttons',
       },
       {

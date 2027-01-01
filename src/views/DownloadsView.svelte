@@ -84,7 +84,15 @@
   let dateFilter = $state('all');
   let selectedIds = $state<Set<string>>(new Set());
   let selectedItem = $state<ActivityJob | null>(null);
+  let brokenThumbs = $state<Set<string>>(new Set());
   let feedback = $state('');
+
+  function markThumbBroken(id: string) {
+    if (brokenThumbs.has(id)) return;
+    const next = new Set(brokenThumbs);
+    next.add(id);
+    brokenThumbs = next;
+  }
   let confirmAction = $state<{
     title: string;
     message: string;
@@ -686,8 +694,14 @@
                   </td>
                   <td class="cell-truncate" style="max-width: 280px;" title={item.title}>
                     <div class="row" style="gap: 8px;">
-                      {#if item.thumbnail_url}
-                        <img class="activity-thumb" src={item.thumbnail_url} alt="" loading="lazy" />
+                      {#if item.thumbnail_url && !brokenThumbs.has(item.id)}
+                        <img
+                          class="activity-thumb"
+                          src={item.thumbnail_url}
+                          alt=""
+                          loading="lazy"
+                          onerror={() => markThumbBroken(item.id)}
+                        />
                       {:else}
                         <span class="activity-icon" aria-hidden="true">
                           <Icon name={categoryIcon(item.media_category)} size={15} />
@@ -820,6 +834,25 @@
         <button type="button" class="btn btn-ghost btn-sm" aria-label="Close details" onclick={() => (selectedItem = null)}><Icon name="x" /></button>
       </div>
       <div class="modal-body">
+        {#if selectedItem.thumbnail_url && !brokenThumbs.has(selectedItem.id)}
+          <div class="row" style="gap: 12px; align-items: center;">
+            <img
+              class="detail-thumb"
+              src={selectedItem.thumbnail_url}
+              alt={selectedItem.title}
+              onerror={() => selectedItem && markThumbBroken(selectedItem.id)}
+            />
+            <div style="min-width: 0;">
+              <div style="font-weight: 600;">{selectedItem.title}</div>
+              <div class="muted" style="font-size: 12px;">
+                {selectedItem.subtitle || sourceLabel(selectedItem.source)}
+                {#if selectedItem.source_kind === 'direct_source_audio'}
+                  · Direct Download
+                {/if}
+              </div>
+            </div>
+          </div>
+        {/if}
         <div class="grid-2">
           <div><span class="field-label">Status</span><div>{statusLabel(selectedItem.status)} ({selectedItem.stage})</div></div>
           <div><span class="field-label">Subsystem / Provider</span><div>{sourceLabel(selectedItem.source)} · {selectedItem.provider_label}</div></div>

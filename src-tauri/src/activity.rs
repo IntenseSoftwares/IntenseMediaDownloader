@@ -295,7 +295,24 @@ pub fn from_track_job(job: &TrackJob) -> ActivityJob {
         selection_note: job.selection_note.clone(),
         mode_note: job.quality.as_ref().map(|q| q.honest_note.clone()),
         tool_used: None,
-        warnings: job.verification_errors.clone(),
+        warnings: {
+            let mut warnings = job.verification_errors.clone();
+            for key in ["direct_metadata_warning", "direct_artwork_warning"] {
+                if let Some(msg) = job
+                    .track
+                    .original_metadata
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !warnings.iter().any(|existing| existing == msg) {
+                        warnings.push(msg.to_string());
+                    }
+                }
+            }
+            warnings
+        },
         session_id: Some(job.session_id.clone()),
         batch_id: None,
     }

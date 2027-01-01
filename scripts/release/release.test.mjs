@@ -685,6 +685,28 @@ test('validates MSI magic header and Windows Installer metadata strictly', () =>
     assert.equal(wrongPublisher.ok, false);
     assert.match(wrongPublisher.errors.join(' '), /Manufacturer/);
 
+    for (const badPub of ['', '   ', 'intense softwares', 'INTENSE SOFTWARES', 'com.intensesoftwares.mediadownloader']) {
+      const pubRes = validateMsiMetadata(
+        { ...baseMeta, Manufacturer: badPub },
+        { expectedVersion: '6.0.0' },
+      );
+      assert.equal(pubRes.ok, false, `Expected Manufacturer "${badPub}" to be rejected`);
+      assert.match(pubRes.errors.join(' '), /Manufacturer/);
+    }
+
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const baseCfg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'src-tauri/tauri.conf.json'), 'utf8'));
+    const storeCfg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'src-tauri/tauri.microsoftstore.conf.json'), 'utf8'));
+    const releaseYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/release.yml'), 'utf8');
+    assert.equal(baseCfg.productName, 'Intense Media Downloader');
+    assert.equal(baseCfg.bundle.publisher, 'Intense Softwares');
+    assert.equal(storeCfg.bundle.publisher, 'Intense Softwares');
+    assert.match(releaseYml, /"\/qn"/);
+    assert.doesNotMatch(releaseYml, /"\/quiet"/);
+    assert.match(releaseYml, /Publisher -cne "Intense Softwares"/);
+    assert.match(releaseYml, /DisplayName -cne "Intense Media Downloader"/);
+    assert.match(releaseYml, /UninstallString/);
+
     for (const badVer of ['5.1.0', '6.0.0.1', '6.0', '6.0.0.0.0', '']) {
       const res = validateMsiMetadata({ ...baseMeta, ProductVersion: badVer }, { expectedVersion: '6.0.0' });
       assert.equal(res.ok, false, `Expected ProductVersion "${badVer}" to be rejected`);

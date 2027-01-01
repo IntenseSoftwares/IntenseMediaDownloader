@@ -68,8 +68,16 @@
   let resolving = $state(false);
   let queueing = $state(false);
   let directQueueing = $state(false);
+  let brokenRecentThumbs = $state<Set<string>>(new Set());
   let errorMsg = $state('');
   let statusMsg = $state('');
+
+  function markRecentThumbBroken(jobId: string) {
+    if (brokenRecentThumbs.has(jobId)) return;
+    const next = new Set(brokenRecentThumbs);
+    next.add(jobId);
+    brokenRecentThumbs = next;
+  }
 
   // Live classification as user types/pastes
   let classifyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -505,7 +513,7 @@
           title="Download audio directly from the exact submitted URL(s), bypassing song matching, saved matches, and preview"
           aria-label="Direct Download audio from exact URL"
         >
-          <Icon name="link" size={14} /> {directQueueing ? 'Queueing…' : 'Direct Download'}
+          <Icon name="link" size={14} /> {directQueueing ? 'Inspecting metadata…' : 'Direct Download'}
         </button>
       {/if}
       <button class="btn btn-primary" data-tour="mv-queue-btn" onclick={handleQuickQueue} disabled={resolving || queueing || directQueueing || !inputText.trim()}>
@@ -697,16 +705,27 @@
               {@const st = jobOverallStatus(j)}
               <tr>
                 <td class="cell-truncate" title={j.track.title}>
-                  <span>{j.track.title}</span>
-                  {#if j.source_kind === 'direct_source_audio'}
-                    <span class="badge badge-accent" style="margin-left: 6px; font-size: 10px; padding: 1px 4px;">Direct</span>
-                  {:else if j.source_kind === 'ytm_atv' || j.source_kind === 'spotify_matched_atv'}
-                    <span class="badge badge-ok" style="margin-left: 6px; font-size: 10px; padding: 1px 4px;">ATV</span>
-                  {:else if j.source_kind === 'ytm_catalogue_song' || j.source_kind === 'spotify_matched_catalogue_song'}
-                    <span class="badge badge-info" style="margin-left: 6px; font-size: 10px; padding: 1px 4px;">Song</span>
-                  {:else if j.is_fallback_source}
-                    <span class="badge badge-warn" style="margin-left: 6px; font-size: 10px; padding: 1px 4px;">Fallback</span>
-                  {/if}
+                  <div class="row" style="gap: 8px; min-width: 0;">
+                    {#if j.track.artwork_url && !brokenRecentThumbs.has(j.job_id)}
+                      <img
+                        class="activity-thumb"
+                        src={j.track.artwork_url}
+                        alt=""
+                        loading="lazy"
+                        onerror={() => markRecentThumbBroken(j.job_id)}
+                      />
+                    {/if}
+                    <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{j.track.title}</span>
+                    {#if j.source_kind === 'direct_source_audio'}
+                      <span class="badge badge-accent" style="font-size: 10px; padding: 1px 4px;">Direct</span>
+                    {:else if j.source_kind === 'ytm_atv' || j.source_kind === 'spotify_matched_atv'}
+                      <span class="badge badge-ok" style="font-size: 10px; padding: 1px 4px;">ATV</span>
+                    {:else if j.source_kind === 'ytm_catalogue_song' || j.source_kind === 'spotify_matched_catalogue_song'}
+                      <span class="badge badge-info" style="font-size: 10px; padding: 1px 4px;">Song</span>
+                    {:else if j.is_fallback_source}
+                      <span class="badge badge-warn" style="font-size: 10px; padding: 1px 4px;">Fallback</span>
+                    {/if}
+                  </div>
                 </td>
                 <td class="muted">{providerLabel(j.provider)}</td>
                 <td><span class="badge">{j.media_mode.toUpperCase()}</span></td>
