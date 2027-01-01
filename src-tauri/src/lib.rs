@@ -26,14 +26,18 @@ pub mod paths;
 pub mod pipeline;
 pub mod scheduler;
 pub mod settings;
+pub mod single_instance;
 pub mod social;
 pub mod spotify;
 pub mod tagger;
+pub mod telemetry;
 pub mod text;
+pub mod tray;
 pub mod universal_resolver;
 pub mod universal_service;
 pub mod updater;
 pub mod url_parser;
+pub mod windows_taskbar;
 pub mod ytdlp;
 pub mod ytm_aeri_resolver;
 pub mod ytm_scraper;
@@ -96,6 +100,11 @@ pub struct AppState {
     pub device_connect: crate::device_connect::DeviceConnectService,
     pub queue_tracker: QueueCompletionTracker,
     pub updater: AppUpdaterState,
+    pub transfer_meter: crate::telemetry::AppTransferMeter,
+    pub windows_taskbar: crate::windows_taskbar::WindowsTaskbar,
+    pub progress_batcher: crate::telemetry::ProgressBatcher,
+    pub last_metrics: Mutex<crate::telemetry::SystemMetricsSnapshot>,
+    pub dep_install_cancel: Arc<std::sync::atomic::AtomicBool>,
     pub migration_report: Mutex<Option<MigrationReport>>,
     pub last_dep_report: Mutex<Option<DependencyReport>>,
     pub optional_engines_cache: Mutex<Option<(String, Vec<OptionalEngineStatus>)>>,
@@ -114,6 +123,172 @@ pub struct AppInfo {
     pub db_stats: serde_json::Value,
     pub migration_report: Option<MigrationReport>,
     pub incomplete_queue_count: usize,
+}
+
+#[tauri::command]
+fn activity_list_page(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Vec<TrackJob> {
+    state
+        .db
+        .list_recent_jobs_page(limit.unwrap_or(100), offset.unwrap_or(0))
+}
+
+#[tauri::command]
+fn get_system_metrics(state: State<'_, AppState>) -> crate::telemetry::SystemMetricsSnapshot {
+    state
+        .last_metrics
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn get_discovery_snapshots(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::telemetry::CollectionDiscoverySnapshot>, String> {
+    Ok(state.pipeline.discovery_snapshots().await)
+}
+
+#[tauri::command]
+fn app_exit_explicit(app: AppHandle) {
+    crate::tray::mark_explicit_exit();
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.close();
+    } else {
+        app.exit(0);
+    }
+}
+
+#[tauri::command]
+async fn social_resolve_generic_page(
+    state: State<'_, AppState>,
+    url: String,
+    paginate: Option<bool>,
+) -> Result<crate::social::adapter::EnumerationPageResult, String> {
+    let cfg = state.settings.get();
+    state
+        .social
+        .resolve_generic_page(&url, paginate.unwrap_or(false), &cfg)
+        .await
+}
+
+#[tauri::command]
+async fn social_clear_x_session(state: State<'_, AppState>) -> Result<usize, String> {
+    let cfg = state.settings.get();
+    let mut cleared = 0usize;
+    if let Some(ref pid) = cfg.active_x_cookie_profile_id {
+        state.cookies.remove_profile(pid);
+        cleared += 1;
+        let mut next = cfg.clone();
+        next.active_x_cookie_profile_id = None;
+        let _ = state.settings.save(next);
+    }
+    Ok(cleared)
+}
+
+#[tauri::command]
+fn social_open_x_login_window(app: AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("x-login") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let parsed = url::Url::parse("https://x.com/i/flow/login").map_err(|e| e.to_string())?;
+    tauri::WebviewWindowBuilder::new(&app, "x-login", tauri::WebviewUrl::External(parsed))
+        .title("Sign in to X — Intense Media Downloader")
+        .inner_size(520.0, 720.0)
+        .center()
+        .build()
+        .map_err(|e| format!("Could not open isolated X sign-in window: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_dependency_install(state: State<'_, AppState>) {
+    state
+        .dep_install_cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn install_recommended_dependencies(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dep_ids: Vec<String>,
+) -> Result<DependencyReport, String> {
+    use std::sync::atomic::Ordering;
+    state.dep_install_cancel.store(false, Ordering::SeqCst);
+    let settings = state.settings.get();
+    let total = dep_ids.len().max(1);
+    let mut errors: Vec<String> = Vec::new();
+
+    for (idx, dep_id) in dep_ids.iter().enumerate() {
+        if state.dep_install_cancel.load(Ordering::SeqCst) {
+            let _ = app.emit(
+                "dep-install-progress",
+                serde_json::json!({
+                    "dep_id": dep_id,
+                    "phase": "cancelled",
+                    "index": idx,
+                    "total": total,
+                    "message": "Cancelled by user."
+                }),
+            );
+            break;
+        }
+        let _ = app.emit(
+            "dep-install-progress",
+            serde_json::json!({
+                "dep_id": dep_id,
+                "phase": "downloading",
+                "index": idx,
+                "total": total,
+                "message": format!("Installing/updating {dep_id}…")
+            }),
+        );
+        match state.deps.install_or_update(dep_id, &settings).await {
+            Ok(st) => {
+                let _ = app.emit(
+                    "dep-install-progress",
+                    serde_json::json!({
+                        "dep_id": dep_id,
+                        "phase": "ready",
+                        "index": idx + 1,
+                        "total": total,
+                        "version": st.version,
+                        "message": format!("{} ready", st.name)
+                    }),
+                );
+            }
+            Err(err) => {
+                errors.push(format!("{dep_id}: {err}"));
+                let _ = app.emit(
+                    "dep-install-progress",
+                    serde_json::json!({
+                        "dep_id": dep_id,
+                        "phase": "failed",
+                        "index": idx + 1,
+                        "total": total,
+                        "message": err
+                    }),
+                );
+            }
+        }
+    }
+
+    let rep = state.deps.check_all(&settings, false).await;
+    if let Ok(mut slot) = state.last_dep_report.lock() {
+        *slot = Some(rep.clone());
+    }
+    let _ = app.emit("deps-updated", &rep);
+    if !errors.is_empty() && errors.len() == dep_ids.len() {
+        return Err(errors.join(" | "));
+    }
+    Ok(rep)
 }
 
 #[tauri::command]
@@ -1281,6 +1456,21 @@ fn dispatch_notify_event(
     mut ev: NotifyEvent,
 ) {
     let cfg = settings.get();
+    // Respect quiet hours for non-urgent completion/update notifications.
+    if cfg.notify_quiet_hours_enabled && !matches!(ev.kind.as_str(), "failure" | "attention") {
+        let now_local = chrono::Local::now();
+        let mins = (chrono::Timelike::hour(&now_local) * 60
+            + chrono::Timelike::minute(&now_local)) as u16;
+        if crate::telemetry::is_within_quiet_hours(
+            &cfg.notify_quiet_start,
+            &cfg.notify_quiet_end,
+            mins,
+        ) {
+            return;
+        }
+    }
+    ev.title = crate::telemetry::redact_notification_text(&ev.title);
+    ev.body = crate::telemetry::redact_notification_text(&ev.body);
     ev.sound_played_natively = play_sound_non_blocking(&cfg, &ev.kind, Some(logs));
     let _ = app.emit("notify-event", &ev);
 }
@@ -3021,6 +3211,14 @@ async fn install_app_update(
         .await;
     emit_status(&installing);
 
+    // Prepare clean shutdown & mark next launch to open in foreground (never hidden in tray).
+    let _ = state.db.set_meta("open_foreground_on_next_launch", "true");
+    crate::tray::mark_updater_shutdown();
+    state.device_connect.stop();
+    state.direct_dl.pause_all().await;
+    state.universal.pause_all().await;
+    state.pipeline.shutdown().await;
+
     let final_st = match update.install(bytes) {
         Ok(()) => {
             state
@@ -3049,6 +3247,15 @@ async fn install_app_update(
 pub fn run() {
     init_tracing();
 
+    // Single-instance guard with foreground restore handoff (unhides tray instance if already running).
+    let single_instance_guard = match crate::single_instance::acquire_primary_instance() {
+        Some(g) => g,
+        None => {
+            return;
+        }
+    };
+    let force_show_at_start = crate::single_instance::has_show_window_arg();
+
     let db = Database::open(None).expect("Failed to initialize SQLite database");
     let settings = SettingsManager::new(None);
     let logs = ActivityBus::new();
@@ -3074,7 +3281,11 @@ pub fn run() {
 
     let deps = DependencyManager::new(db.clone());
     let cookies = CookieManager::new(db.clone(), None);
+    let transfer_meter = crate::telemetry::AppTransferMeter::default();
+    let windows_taskbar = crate::windows_taskbar::WindowsTaskbar::new();
+    let progress_batcher = crate::telemetry::ProgressBatcher::default();
     let pipeline = PipelineService::new(db.clone(), deps.clone(), cookies.clone(), logs.clone());
+    pipeline.attach_transfer_meter(transfer_meter.clone());
     pipeline.sync_settings(&initial_cfg);
     if let Err(e) = pipeline.reconcile_on_startup() {
         logs.warn(
@@ -3142,6 +3353,11 @@ pub fn run() {
         device_connect: device_connect.clone(),
         queue_tracker: queue_tracker.clone(),
         updater,
+        transfer_meter: transfer_meter.clone(),
+        windows_taskbar: windows_taskbar.clone(),
+        progress_batcher: progress_batcher.clone(),
+        last_metrics: Mutex::new(crate::telemetry::SystemMetricsSnapshot::default()),
+        dep_install_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         migration_report: Mutex::new(Some(mig_report)),
         last_dep_report: Mutex::new(None),
         optional_engines_cache: Mutex::new(None),
@@ -3155,6 +3371,27 @@ pub fn run() {
         .manage(state)
         .setup(move |app| {
             let handle: AppHandle = app.handle().clone();
+            // Wire system tray (stable ID prevents duplicate icons on restart).
+            if let Err(err) = crate::tray::setup_tray(&handle) {
+                tracing::warn!(target: "imd", "Tray icon setup failed: {err}");
+            }
+            // Start single-instance pipe listener to restore/focus existing window from tray.
+            let h_si = handle.clone();
+            crate::single_instance::start_show_listener(
+                &single_instance_guard,
+                Arc::new(move || crate::tray::restore_main_window(&h_si)),
+            );
+            // If relaunched by updater or with --show-window, force foreground immediately.
+            let db_fg = db.clone();
+            let flag_fg = db_fg
+                .get_meta("open_foreground_on_next_launch")
+                .is_some_and(|v| v == "true");
+            if flag_fg {
+                let _ = db_fg.set_meta("open_foreground_on_next_launch", "false");
+            }
+            if flag_fg || force_show_at_start {
+                crate::tray::restore_main_window(&handle);
+            }
             // Wire updater configured flag from actual tauri.conf.json pubkey
             let pubkey_ok = !cfg!(feature = "microsoft-store")
                 && app
@@ -3179,6 +3416,7 @@ pub fn run() {
             let set_pipe = settings.clone();
             let log_pipe = logs.clone();
             let qt_pipe = queue_tracker.clone();
+            let pb_pipe = progress_batcher.clone();
             pipeline.set_emitter(Arc::new(move |event, payload| {
                 if event == "notify-event" {
                     if let Ok(ev) = serde_json::from_value::<NotifyEvent>(payload.clone()) {
@@ -3186,8 +3424,14 @@ pub fn run() {
                         return;
                     }
                 }
-                let _ = h_pipe.emit(event, &payload);
+                if event == "job-progress" {
+                    if let Ok(lite) = serde_json::from_value::<crate::telemetry::JobProgressLite>(payload) {
+                        pb_pipe.push(lite);
+                    }
+                    return;
+                }
                 if event == "job-updated" {
+                    let _ = h_pipe.emit(event, &payload);
                     if let Ok(tj) = serde_json::from_value::<TrackJob>(payload) {
                         let st = tj.overall_status();
                         let done = usize::from(st == "completed");
@@ -3205,7 +3449,9 @@ pub fn run() {
                         let _ =
                             h_pipe.emit("activity-updated", crate::activity::from_track_job(&tj));
                     }
+                    return;
                 }
+                let _ = h_pipe.emit(event, &payload);
             }));
 
             let h_dir = handle.clone();
@@ -3646,6 +3892,87 @@ pub fn run() {
                 }
             });
 
+            let h_batch = handle.clone();
+            let pb_flush = progress_batcher.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
+                loop {
+                    tick.tick().await;
+                    let batch = pb_flush.drain_all();
+                    if !batch.is_empty() {
+                        let _ = h_batch.emit("job-progress-batch", &batch);
+                    }
+                    if h_batch.state::<AppState>().pipeline.scheduler.is_shutting_down() {
+                        break;
+                    }
+                }
+            });
+
+            // Lightweight process-tree metrics + Windows taskbar progress updater loop.
+            let h_met = handle.clone();
+            let tm_met = transfer_meter.clone();
+            let tb_met = windows_taskbar.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut sampler = crate::telemetry::SystemMetricsSampler::new(tm_met);
+                let mut tick = tokio::time::interval(std::time::Duration::from_millis(1500));
+                loop {
+                    tick.tick().await;
+                    let st = h_met.state::<AppState>();
+                    if st.pipeline.scheduler.is_shutting_down() {
+                        break;
+                    }
+                    let cfg = st.settings.get();
+                    let snap = sampler.sample();
+                    if let Ok(mut g) = st.last_metrics.lock() {
+                        *g = snap.clone();
+                    }
+                    if cfg.show_footer_metrics {
+                        let _ = h_met.emit("system-metrics", &snap);
+                    }
+                    let summary =
+                        crate::activity::compute_unified_summary(&st.db, &st.pipeline, &st.social);
+                    let active_jobs = summary.track_running
+                        + summary.direct_running
+                        + summary.universal_running
+                        + summary.social_running
+                        + summary.conversion_running
+                        + summary.scheduler_running;
+                    let pending_jobs = summary.track_pending
+                        + summary.track_ready
+                        + summary.direct_pending
+                        + summary.universal_pending
+                        + summary.social_pending
+                        + summary.scheduler_queued;
+                    let upd = st.updater.get_status().await;
+                    let app_update_progress = if upd.state == AppUpdateState::Downloading {
+                        Some((upd.downloaded_bytes, upd.total_bytes.unwrap_or(0)))
+                    } else {
+                        None
+                    };
+                    let has_open_discovery = st.pipeline.has_open_discovery().await;
+                    let tb_state = crate::telemetry::aggregate_taskbar_state(
+                        &crate::telemetry::TaskbarQueueInput {
+                            active_jobs,
+                            pending_jobs,
+                            paused_jobs: summary.track_paused,
+                            attention_jobs: summary.track_awaiting_approval,
+                            failed_jobs: summary.failed_total,
+                            completed_jobs: summary.track_completed,
+                            has_open_discovery,
+                            known_bytes_downloaded: 0,
+                            known_bytes_total: 0,
+                            app_update_progress,
+                        },
+                    );
+                    if let Some(win) = h_met.get_webview_window("main") {
+                        #[cfg(target_os = "windows")]
+                        if let Ok(hwnd) = win.hwnd() {
+                            tb_met.update(hwnd.0 as isize, tb_state);
+                        }
+                    }
+                }
+            });
+
             let h_deps = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let st = h_deps.state::<AppState>();
@@ -3688,8 +4015,58 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let st = window.state::<AppState>();
+                let cfg = st.settings.get();
+                let explicit = crate::tray::is_explicit_exit();
+                let updater_down = crate::tray::is_updater_shutdown();
+                let summary =
+                    crate::activity::compute_unified_summary(&st.db, &st.pipeline, &st.social);
+                let has_active_work = summary.track_running
+                    + summary.track_ready
+                    + summary.track_pending
+                    + summary.direct_running
+                    + summary.direct_pending
+                    + summary.universal_running
+                    + summary.universal_pending
+                    + summary.social_running
+                    + summary.social_pending
+                    + summary.conversion_running
+                    + summary.scheduler_running
+                    + summary.scheduler_queued
+                    > 0;
+
+                if !explicit
+                    && !updater_down
+                    && (cfg.minimize_to_tray_on_close_always
+                        || (cfg.minimize_to_tray_on_close_active && has_active_work))
+                {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    if st.db.get_meta("tray_hint_shown_v1").as_deref() != Some("true") {
+                        let _ = st.db.set_meta("tray_hint_shown_v1", "true");
+                        let _ = window.app_handle().emit(
+                            "notify-event",
+                            NotifyEvent {
+                                event_key: "tray_hint_v1".to_string(),
+                                kind: "attention".to_string(),
+                                title: "Running in system tray".to_string(),
+                                body: "Downloads continue in the background. Click the tray icon or relaunch the app to reopen.".to_string(),
+                                session_id: None,
+                                provider: Some("system".to_string()),
+                                sound_played_natively: true,
+                            },
+                        );
+                    }
+                    return;
+                }
+
+                // Clear taskbar indicator before shutting down.
+                #[cfg(target_os = "windows")]
+                if let Ok(hwnd) = window.hwnd() {
+                    st.windows_taskbar.clear(hwnd.0 as isize);
+                }
+
                 st.device_connect.stop();
                 let p = st.pipeline.clone();
                 let d = st.direct_dl.clone();
@@ -3702,6 +4079,15 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            activity_list_page,
+            get_system_metrics,
+            get_discovery_snapshots,
+            app_exit_explicit,
+            social_resolve_generic_page,
+            social_clear_x_session,
+            social_open_x_login_window,
+            cancel_dependency_install,
+            install_recommended_dependencies,
             get_app_info,
             get_settings,
             save_settings,

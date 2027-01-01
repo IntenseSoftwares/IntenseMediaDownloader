@@ -228,6 +228,8 @@ pub fn platform_origin(platform: SocialPlatform) -> &'static str {
         SocialPlatform::Instagram => "https://www.instagram.com",
         SocialPlatform::Threads => "https://www.threads.com",
         SocialPlatform::Facebook => "https://www.facebook.com",
+        SocialPlatform::X => "https://x.com",
+        SocialPlatform::GenericWeb => "",
     }
 }
 
@@ -236,6 +238,8 @@ pub fn platform_referer(platform: SocialPlatform) -> &'static str {
         SocialPlatform::Instagram => "https://www.instagram.com/",
         SocialPlatform::Threads => "https://www.threads.com/",
         SocialPlatform::Facebook => "https://www.facebook.com/",
+        SocialPlatform::X => "https://x.com/",
+        SocialPlatform::GenericWeb => "",
     }
 }
 
@@ -435,6 +439,32 @@ impl SocialProviderContext {
         force_refresh: bool,
         allow_authenticated_retry: bool,
     ) -> SocialPostPreview {
+        if detected.platform == SocialPlatform::X {
+            let adapter = crate::social::x_provider::XMediaAdapter::new(
+                self.db.clone(),
+                self.deps.clone(),
+                self.cookies.clone(),
+                self.logs.clone(),
+                self.limiter.clone(),
+            );
+            return crate::social::adapter::MediaPageAdapter::resolve(
+                &adapter,
+                detected,
+                settings,
+                allow_authenticated_retry && !settings.x_public_only,
+            )
+            .await;
+        }
+        if detected.platform == SocialPlatform::GenericWeb {
+            let adapter = crate::social::generic_adapter::GenericMediaPageAdapter::new(
+                self.db.clone(),
+                self.limiter.clone(),
+            );
+            return crate::social::adapter::MediaPageAdapter::resolve(
+                &adapter, detected, settings, false,
+            )
+            .await;
+        }
         let mut preview = self
             .resolve_attempt(detected, settings, force_refresh, false)
             .await;
@@ -877,7 +907,7 @@ impl SocialProviderContext {
                             SocialContentType::Reel | SocialContentType::Video
                         ))
             }
-            SocialPlatform::Threads => false,
+            SocialPlatform::Threads | SocialPlatform::X | SocialPlatform::GenericWeb => false,
         };
 
         let should_try_ytdlp = allow_ytdlp

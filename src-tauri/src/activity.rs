@@ -43,6 +43,8 @@ fn provider_display_name(provider: &str) -> String {
         "instagram" => "Instagram".to_string(),
         "threads" => "Threads".to_string(),
         "facebook" => "Facebook".to_string(),
+        "x" => "X".to_string(),
+        "generic_web" => "Public Media Page".to_string(),
         "hls" | "m3u8" => "HLS / M3U8".to_string(),
         "direct" => "Direct HTTP".to_string(),
         "local" => "Local File".to_string(),

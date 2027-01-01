@@ -385,7 +385,22 @@ export const api = {
     invoke<DependencyReport>('check_dependencies', { forceRemote }),
   installDependency: (depId: string) =>
     invoke<DependencyStatus>('install_dependency', { depId }),
+  installRecommendedDependencies: (depIds: string[]) =>
+    invoke<DependencyReport>('install_recommended_dependencies', { depIds }),
+  cancelDependencyInstall: () => invoke<void>('cancel_dependency_install'),
   clearCaches: () => invoke<number>('clear_caches'),
+
+  // v7.0.0 System metrics, discovery, tray, X & generic media-page adapters
+  getSystemMetrics: () => invoke<import('./types').SystemMetricsSnapshot>('get_system_metrics'),
+  getDiscoverySnapshots: () =>
+    invoke<import('./types').CollectionDiscoverySnapshot[]>('get_discovery_snapshots'),
+  activityListPage: (limit = 100, offset = 0) =>
+    invoke<TrackJob[]>('activity_list_page', { limit, offset }),
+  appExitExplicit: () => invoke<void>('app_exit_explicit'),
+  socialResolveGenericPage: (url: string, paginate = false) =>
+    invoke<import('./types').EnumerationPageResult>('social_resolve_generic_page', { url, paginate }),
+  socialOpenXLoginWindow: () => invoke<void>('social_open_x_login_window'),
+  socialClearXSession: () => invoke<number>('social_clear_x_session'),
 
   // App Updater (separate from dependency updates!)
   getAppUpdateStatus: () => invoke<AppUpdateStatus>('get_app_update_status'),
@@ -448,4 +463,28 @@ export function onDcStatusUpdated(cb: (status: DeviceConnectStatus) => void): Pr
 
 export function onDcIncomingTransfer(cb: (rec: TransferRecord) => void): Promise<UnlistenFn> {
   return listen<TransferRecord>('dc-incoming-transfer', (ev) => cb(ev.payload));
+}
+
+export function onJobProgressBatch(
+  cb: (batch: import('./types').JobProgressLite[]) => void,
+): Promise<UnlistenFn> {
+  return listen<import('./types').JobProgressLite[]>('job-progress-batch', (ev) => cb(ev.payload));
+}
+
+export function onSystemMetrics(
+  cb: (snap: import('./types').SystemMetricsSnapshot) => void,
+): Promise<UnlistenFn> {
+  return listen<import('./types').SystemMetricsSnapshot>('system-metrics', (ev) => cb(ev.payload));
+}
+
+export function onDepInstallProgress(
+  cb: (ev: { dep_id: string; phase: string; index: number; total: number; version?: string; message: string }) => void,
+): Promise<UnlistenFn> {
+  return listen('dep-install-progress', (ev) =>
+    cb(ev.payload as { dep_id: string; phase: string; index: number; total: number; version?: string; message: string }),
+  );
+}
+
+export function onNavigateTo(cb: (page: string) => void): Promise<UnlistenFn> {
+  return listen<string>('navigate-to', (ev) => cb(ev.payload));
 }

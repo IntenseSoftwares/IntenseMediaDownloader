@@ -188,8 +188,10 @@
   }
 
   let detectedCounts = $derived.by(() => {
-    const c = { instagram: 0, threads: 0, facebook: 0 };
-    for (const d of detectedUrls) c[d.platform]++;
+    const c = { instagram: 0, threads: 0, facebook: 0, x: 0, generic_web: 0 };
+    for (const d of detectedUrls) {
+      if (d.platform in c) c[d.platform]++;
+    }
     return c;
   });
 
@@ -356,7 +358,8 @@
     feedback = '';
     try {
       const label = platform ? `${platformLabel(platform)} - Chrome` : 'Instagram - Chrome';
-      const scopes: SocialScope[] = platform ? [platform] : ['instagram', 'facebook', 'threads'];
+      const scopes: SocialScope[] =
+        platform && platform !== 'generic_web' ? [platform] : ['instagram', 'facebook', 'threads', 'x'];
       const prof = await api.importSocialCookieFile(selected, label, scopes);
       await persistSocialCookieProfile(prof);
       showTutorialModal = false;
@@ -367,7 +370,7 @@
   }
 
   function openBrowserImport(platform?: SocialPlatform) {
-    browserImportScopes = platform ? [platform] : ['instagram'];
+    browserImportScopes = platform && platform !== 'generic_web' ? [platform] : ['instagram'];
     showTutorialModal = false;
     showBrowserImportModal = true;
   }
@@ -589,13 +592,54 @@
   }
 
   function platformLabel(p: SocialPlatform): string {
-    return p === 'instagram' ? 'Instagram' : p === 'threads' ? 'Threads' : 'Facebook';
+    if (p === 'instagram') return 'Instagram';
+    if (p === 'threads') return 'Threads';
+    if (p === 'facebook') return 'Facebook';
+    if (p === 'x') return 'X';
+    return 'Public Media Page';
   }
 
   function loginUrl(p: SocialPlatform): string {
     if (p === 'instagram') return 'https://www.instagram.com/accounts/login/';
     if (p === 'threads') return 'https://www.threads.com/login/';
+    if (p === 'x') return 'https://x.com/i/flow/login';
+    if (p === 'generic_web') return '';
     return 'https://www.facebook.com/login/';
+  }
+
+  async function resolveGenericPublicPage(paginate: boolean) {
+    const firstUrl = inputText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => /^https?:\/\//i.test(l));
+    if (!firstUrl) {
+      errorMsg = 'Paste a public http:// or https:// media page URL first.';
+      return;
+    }
+    resolving = true;
+    errorMsg = '';
+    feedback = paginate ? 'Discovering pages…' : '';
+    try {
+      const res = await api.socialResolveGenericPage(firstUrl, paginate);
+      previews = res.items;
+      const nextStates: Record<string, AssetSelectionState> = { ...assetStates };
+      for (const p of res.items) {
+        for (const a of p.assets) {
+          const k = assetKey(p, a);
+          if (!nextStates[k]) nextStates[k] = defaultAssetState(a);
+          await ensureCapabilities(a.original_format);
+        }
+      }
+      assetStates = nextStates;
+      const total = res.items.reduce((acc, p) => acc + p.assets.length, 0);
+      feedback = res.partial_error
+        ? `Partial discovery: ${total} item(s) found — ${res.partial_error}`
+        : `Discovered ${total} media item(s) across ${res.items.length} page(s).`;
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      resolving = false;
+    }
   }
 
   function methodBadge(method: string): string {
@@ -723,7 +767,7 @@
   <div>
     <h1 class="page-title">Social Media</h1>
     <p class="page-subtitle">
-      Anonymous-first extraction for public Instagram, Threads, and Facebook posts. Login is requested only when the platform requires it.
+      Anonymous-first extraction for public Instagram, Threads, Facebook, and X posts, plus additional compatible public media pages. Login is requested only when the platform requires it.
     </p>
   </div>
   <div class="row" style="gap: 8px;" data-tour="social-header-actions">
@@ -775,22 +819,34 @@
         {#if detectedCounts.facebook > 0}
           <span class="badge badge-ok">Facebook: {detectedCounts.facebook}</span>
         {/if}
+        {#if detectedCounts.x > 0}
+          <span class="badge badge-accent">X: {detectedCounts.x}</span>
+        {/if}
       </div>
     </div>
 
     <textarea
       class="textarea"
-      placeholder="Paste Instagram (/p/, /reel/, /tv/), Threads (@user/post/...), or Facebook (/reel/, /watch/?v=..., /photo/?fbid=..., fb.watch/...) links — or ordinary text containing them."
+      placeholder="Paste Instagram (/p/, /reel/), Threads (@user/post/...), Facebook (/reel/, /watch/?v=...), X (x.com/user/status/...), or compatible public media page links — one per line."
       bind:value={inputText}
       aria-label="Social media URLs input"
     ></textarea>
 
     <div class="row" style="justify-content: space-between; margin-top: 10px; flex-wrap: wrap; gap: 8px;">
-      <div class="row" style="gap: 8px;">
+      <div class="row" style="gap: 8px; flex-wrap: wrap;">
         <button class="btn" onclick={pasteClipboard}><Icon name="paste" size={14} /> Paste</button>
         <button class="btn btn-ghost" onclick={() => { inputText = ''; previews = []; errorMsg = ''; feedback = ''; }}>Clear</button>
+        <button class="btn btn-ghost btn-sm" onclick={() => api.socialOpenXLoginWindow().catch((e) => (errorMsg = String(e)))} title="Open isolated X sign-in window (never asks for raw tokens)">
+          <Icon name="lock" size={13} /> Sign in to X
+        </button>
       </div>
-      <div class="row" style="gap: 8px;">
+      <div class="row" style="gap: 8px; flex-wrap: wrap;">
+        <button class="btn" disabled={resolving || !inputText.trim()} onclick={() => resolveGenericPublicPage(false)} title="Inspect additional compatible public media pages using HTML/OpenGraph/srcset">
+          <Icon name="globe" size={14} /> Media Page
+        </button>
+        <button class="btn" disabled={resolving || !inputText.trim()} onclick={() => resolveGenericPublicPage(true)} title="Enumerate paginated public media galleries with bounded limits">
+          Paginated Gallery
+        </button>
         <button class="btn" disabled={resolving || !inputText.trim()} onclick={() => resolveAll(true)}>
           <Icon name="refresh" size={14} /> Refresh
         </button>

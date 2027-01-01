@@ -98,10 +98,76 @@ pub struct ToolPaths {
     pub ffprobe: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YtDlpInstallKind {
+    ManagedBinary,
+    StandaloneBinary,
+    PipOrPython,
+    WinGet,
+    Unknown,
+}
+
+impl YtDlpInstallKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ManagedBinary => "managed_binary",
+            Self::StandaloneBinary => "standalone_binary",
+            Self::PipOrPython => "pip_python",
+            Self::WinGet => "winget",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+pub fn detect_ytdlp_install_kind(path: &Path, managed_dir: &Path) -> YtDlpInstallKind {
+    let norm = path.to_string_lossy().to_ascii_lowercase().replace('\\', "/");
+    let mnorm = managed_dir
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('\\', "/");
+    if !mnorm.is_empty() && norm.starts_with(&mnorm) {
+        return YtDlpInstallKind::ManagedBinary;
+    }
+    if norm.contains("/site-packages/")
+        || norm.contains("/dist-packages/")
+        || norm.contains("/python")
+        || norm.contains("/scripts/yt-dlp")
+        || norm.contains("/.venv/")
+    {
+        return YtDlpInstallKind::PipOrPython;
+    }
+    if norm.contains("/winget/") || norm.contains("/microsoft/winget/") {
+        return YtDlpInstallKind::WinGet;
+    }
+    if path.is_file() {
+        return YtDlpInstallKind::StandaloneBinary;
+    }
+    YtDlpInstallKind::Unknown
+}
+
+/// Official yt-dlp age check: flags calendar-versioned releases (YYYY.MM.DD[.N]) older than 90 days.
+pub fn is_ytdlp_older_than_90_days(version: &str, today: chrono::NaiveDate) -> bool {
+    let trimmed = version.trim();
+    let mut parts = trimmed.split('.');
+    let (Some(y_s), Some(m_s), Some(d_s)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let (Ok(y), Ok(m), Ok(d)) = (y_s.parse::<i32>(), m_s.parse::<u32>(), d_s.parse::<u32>()) else {
+        return false;
+    };
+    let Some(rel_date) = chrono::NaiveDate::from_ymd_opt(y, m, d) else {
+        return false;
+    };
+    (today - rel_date).num_days() > 90
+}
+
 #[derive(Clone)]
 pub struct DependencyManager {
     db: Database,
     client: reqwest::Client,
+    tool_locks: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    >,
 }
 
 impl DependencyManager {
@@ -111,7 +177,24 @@ impl DependencyManager {
             .timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_default();
-        Self { db, client }
+        Self {
+            db,
+            client,
+            tool_locks: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
+        }
+    }
+
+    fn lock_for(&self, dep_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        let key = if dep_id == "ffprobe" { "ffmpeg" } else { dep_id };
+        if let Ok(mut map) = self.tool_locks.lock() {
+            return map
+                .entry(key.to_string())
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+                .clone();
+        }
+        std::sync::Arc::new(tokio::sync::Mutex::new(()))
     }
 
     pub fn resolve_all_paths(&self, settings: &AppSettings) -> ToolPaths {
@@ -550,6 +633,8 @@ impl DependencyManager {
         dep_id: &str,
         settings: &AppSettings,
     ) -> Result<DependencyStatus, String> {
+        let lock = self.lock_for(dep_id);
+        let _guard = lock.lock().await;
         let custom_override = match dep_id {
             "yt-dlp" => non_empty(&settings.ytdlp_path),
             "deno" => non_empty(&settings.deno_path),
@@ -557,8 +642,16 @@ impl DependencyManager {
             _ => None,
         };
         if let Some(custom_path) = custom_override {
+            let p = PathBuf::from(custom_path);
+            if dep_id == "yt-dlp"
+                && detect_ytdlp_install_kind(&p, &get_tools_dir()) == YtDlpInstallKind::PipOrPython
+            {
+                return Err(format!(
+                    "yt-dlp at {custom_path} appears to be managed by Python/pip. Update it with `pip install -U yt-dlp`, or clear the custom path to install IMD's managed standalone yt-dlp binary."
+                ));
+            }
             return Err(format!(
-                "Custom path is configured for {dep_id} ({custom_path}). Clear it in Settings → Advanced & Logs to install or update the managed copy."
+                "Custom path is configured for {dep_id} ({custom_path}). Clear it in Settings → Updates & Dependencies to install or update the managed copy."
             ));
         }
 
@@ -1520,10 +1613,26 @@ async fn inspect_single_local(id: &str, name: &str, custom: Option<&str>) -> Dep
     match verify_binary_exec(&path).await {
         Ok(raw_ver) => {
             let parsed_ver = extract_version_from_output(&raw_ver);
-            let outdated = id == "deno"
+            let today = chrono::Utc::now().date_naive();
+            let deno_outdated = id == "deno"
                 && parsed_ver
                     .as_deref()
                     .is_some_and(|v| compare_versions(v, MIN_DENO_VERSION) == std::cmp::Ordering::Less);
+            let ytdlp_aged = id == "yt-dlp"
+                && parsed_ver
+                    .as_deref()
+                    .is_some_and(|v| is_ytdlp_older_than_90_days(v, today));
+            let outdated = deno_outdated || ytdlp_aged;
+            let install_note = if id == "yt-dlp" {
+                let kind = detect_ytdlp_install_kind(&path, &get_tools_dir());
+                if kind == YtDlpInstallKind::PipOrPython {
+                    " [pip/Python install]"
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            };
             DependencyStatus {
                 id: id.into(),
                 name: name.into(),
@@ -1536,12 +1645,14 @@ async fn inspect_single_local(id: &str, name: &str, custom: Option<&str>) -> Dep
                 // Never claim an installable update before remote release metadata & asset are verified.
                 update_available: false,
                 outdated,
-                status_text: if outdated {
+                status_text: if deno_outdated {
                     format!("Outdated (requires >= {MIN_DENO_VERSION})")
+                } else if ytdlp_aged {
+                    "Outdated (>90 days old)".to_string()
                 } else {
                     "Ready".to_string()
                 },
-                detail: raw_ver,
+                detail: format!("{raw_ver}{install_note}"),
                 checked_at: Some(utc_now_iso()),
                 release_url: None,
                 asset_url: None,
@@ -1670,17 +1781,39 @@ fn apply_release_info(dep: &mut DependencyStatus, info: &CachedReleaseInfo, min_
 
     if let (Some(cur), Some(lat)) = (valid_cur, valid_latest) {
         if compare_versions(cur, lat) == std::cmp::Ordering::Less {
+            let ytdlp_aged = dep.id == "yt-dlp"
+                && is_ytdlp_older_than_90_days(cur, chrono::Utc::now().date_naive());
             if has_asset {
                 dep.update_available = true;
-                dep.status_text = format!("Update available ({lat})");
+                dep.outdated = ytdlp_aged;
+                dep.status_text = if ytdlp_aged {
+                    format!("Outdated (>90 days) · Update available ({lat})")
+                } else {
+                    format!("Update available ({lat})")
+                };
             } else {
-                dep.status_text = "Ready".to_string();
+                dep.outdated = ytdlp_aged;
+                dep.status_text = if ytdlp_aged {
+                    "Outdated (>90 days old)".to_string()
+                } else {
+                    "Ready".to_string()
+                };
                 dep.detail = format!(
                     "{} — release {lat} found without a compatible Windows x64 asset.",
                     dep.detail
                 );
             }
             return;
+        }
+    }
+
+    if dep.id == "yt-dlp" {
+        if let Some(cur) = valid_cur {
+            if is_ytdlp_older_than_90_days(cur, chrono::Utc::now().date_naive()) {
+                dep.outdated = true;
+                dep.status_text = "Outdated (>90 days old)".to_string();
+                return;
+            }
         }
     }
 
@@ -3066,5 +3199,48 @@ mod tests {
                 .unwrap()
                 .contains("2.9.4")
         );
+    }
+
+    #[test]
+    fn detects_ytdlp_install_kinds_accurately() {
+        let managed = Path::new(r"C:\Users\demo\AppData\Local\IntenseMediaDownloader\tools");
+        assert_eq!(
+            detect_ytdlp_install_kind(
+                Path::new(r"C:\Users\demo\AppData\Local\IntenseMediaDownloader\tools\yt-dlp.exe"),
+                managed,
+            ),
+            YtDlpInstallKind::ManagedBinary
+        );
+        assert_eq!(
+            detect_ytdlp_install_kind(
+                Path::new(r"C:\Users\demo\AppData\Local\Programs\Python\Python312\Scripts\yt-dlp.exe"),
+                managed,
+            ),
+            YtDlpInstallKind::PipOrPython
+        );
+        assert_eq!(
+            detect_ytdlp_install_kind(
+                Path::new(r"/home/demo/.venv/lib/python3.12/site-packages/yt_dlp"),
+                Path::new("/home/demo/.local/share/imd/tools"),
+            ),
+            YtDlpInstallKind::PipOrPython
+        );
+        assert_eq!(
+            detect_ytdlp_install_kind(
+                Path::new(r"C:\Users\demo\AppData\Local\Microsoft\WinGet\Packages\yt-dlp.yt-dlp\yt-dlp.exe"),
+                managed,
+            ),
+            YtDlpInstallKind::WinGet
+        );
+    }
+
+    #[test]
+    fn flags_ytdlp_older_than_90_days() {
+        let today = chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        assert!(!is_ytdlp_older_than_90_days("2026.12.20", today));
+        assert!(!is_ytdlp_older_than_90_days("2026.10.04", today)); // exactly 90 days
+        assert!(is_ytdlp_older_than_90_days("2026.10.03", today)); // 91 days
+        assert!(is_ytdlp_older_than_90_days("2026.01.15.231200", today)); // nightly > 90 days
+        assert!(!is_ytdlp_older_than_90_days("not-a-date", today));
     }
 }

@@ -110,6 +110,14 @@ pub fn parse_social_url(raw_url: &str) -> Option<SocialDetectedUrl> {
     if host_bare == "facebook.com" || host_bare == "fb.watch" || host_bare == "fb.com" {
         return parse_facebook(&mut parsed, host_bare, cleaned);
     }
+    if host_bare == "x.com"
+        || host_bare == "twitter.com"
+        || host_bare == "mobile.x.com"
+        || host_bare == "mobile.twitter.com"
+        || host_bare == "t.co"
+    {
+        return crate::social::x_provider::parse_x_url(cleaned);
+    }
     None
 }
 

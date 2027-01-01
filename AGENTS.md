@@ -1,6 +1,6 @@
 # Intense Media Downloader - Agent Entry Router
 
-Multi-platform media downloader and local converter by Intense Softwares (`v6.0.1`).
+Multi-platform media downloader and local converter by Intense Softwares (`v7.0.0`).
 
 ## Where Everything Lives
 

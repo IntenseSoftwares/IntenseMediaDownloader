@@ -2554,7 +2554,7 @@ dependencies = [
 
 [[package]]
 name = "intense-media-downloader"
-version = "6.0.1"
+version = "7.0.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -5514,6 +5514,7 @@ dependencies = [
  "gtk",
  "heck",
  "http",
+ "image",
  "jni 0.21.1",
  "libc",
  "log",

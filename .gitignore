@@ -43,6 +43,10 @@ tauri_signing*
 cookies*.txt
 *.cookies.txt
 cookies*.json
+*.cookies.json
+x_cookies.json
+Website Scrapers.zip
+browser-profile*/
 *.db
 *.db-wal
 *.db-shm

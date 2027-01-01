@@ -266,6 +266,7 @@ pub fn parse_public_social_html_typed(
         SocialPlatform::Instagram => {
             extract_instagram_inline_scripts(&doc, post_id, &mut page, &mut seen_urls);
         }
+        SocialPlatform::X | SocialPlatform::GenericWeb => {}
     }
 
     // 5. Fallback to OG / Twitter media ONLY when structured extraction produced no assets.

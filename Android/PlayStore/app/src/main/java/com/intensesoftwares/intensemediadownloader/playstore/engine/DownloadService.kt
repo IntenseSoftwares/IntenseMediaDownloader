@@ -40,6 +40,18 @@ class DownloadService : Service() {
     private val failedInCycle = AtomicInteger(0)
     @Volatile private var concurrencySemaphore = Semaphore(2)
     @Volatile private var lastProgressNotifMs = 0L
+    @Volatile private var lastProgressNotifPct = Int.MIN_VALUE
+
+    private fun maybeUpdateProgressNotification(app: PlayStoreApp, title: String, body: String, pct: Int) {
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastProgressNotifMs
+        val delta = if (pct >= 0 && lastProgressNotifPct >= 0) kotlin.math.abs(pct - lastProgressNotifPct) else 0
+        if (elapsed >= 2000L || (pct >= 0 && delta >= 2 && elapsed >= 500L)) {
+            lastProgressNotifMs = now
+            lastProgressNotifPct = pct
+            updateForegroundNotification(app, title, body, pct)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -198,22 +210,18 @@ class DownloadService : Service() {
                 )
                 if (updated != null) {
                     app.updateJob(updated)
-                    val now = System.currentTimeMillis()
-                    if (now - lastProgressNotifMs >= 450L) {
-                        lastProgressNotifMs = now
-                        val active = activeCount.get()
-                        val detail = buildString {
-                            if (p.percent >= 0) append("${p.percent}%") else append("Downloading")
-                            if (p.bytesDownloaded > 0L) {
-                                append(" · ")
-                                append(DownloadHistory.formatSize(p.bytesDownloaded))
-                                if (p.totalBytes > 0L) append(" / ${DownloadHistory.formatSize(p.totalBytes)}")
-                            }
-                            if (p.speedBps > 0L) append(" · ${DownloadHistory.formatSpeed(p.speedBps)}")
-                            if (active > 1) append(" ($active active)")
+                    val active = activeCount.get()
+                    val detail = buildString {
+                        if (p.percent >= 0) append("${p.percent}%") else append("Downloading")
+                        if (p.bytesDownloaded > 0L) {
+                            append(" · ")
+                            append(DownloadHistory.formatSize(p.bytesDownloaded))
+                            if (p.totalBytes > 0L) append(" / ${DownloadHistory.formatSize(p.totalBytes)}")
                         }
-                        updateForegroundNotification(app, updated.title, detail, p.percent)
+                        if (p.speedBps > 0L) append(" · ${DownloadHistory.formatSpeed(p.speedBps)}")
+                        if (active > 1) append(" ($active active)")
                     }
+                    maybeUpdateProgressNotification(app, updated.title, detail, p.percent)
                 }
             }
 
@@ -287,12 +295,8 @@ class DownloadService : Service() {
                                 updatedAt = System.currentTimeMillis(),
                             ),
                         )
-                        val now = System.currentTimeMillis()
-                        if (now - lastProgressNotifMs >= 450L) {
-                            lastProgressNotifMs = now
-                            val label = if (converting) "Converting…" else "Direct $pct%"
-                            updateForegroundNotification(app, directJob.title, label, pct)
-                        }
+                        val label = if (converting) "Converting…" else "Direct $pct%"
+                        maybeUpdateProgressNotification(app, directJob.title, label, pct)
                     },
                 )
                 if (!res.artworkWarning.isNullOrBlank()) {
@@ -330,11 +334,7 @@ class DownloadService : Service() {
                                             updatedAt = System.currentTimeMillis(),
                                         ),
                                     )
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastProgressNotifMs >= 450L) {
-                                        lastProgressNotifMs = now
-                                        updateForegroundNotification(app, preparing.title, "HLS $pct%", pct)
-                                    }
+                                    maybeUpdateProgressNotification(app, preparing.title, "HLS $pct%", pct)
                                 },
                             )
                         }
@@ -365,12 +365,8 @@ class DownloadService : Service() {
                                     updatedAt = System.currentTimeMillis(),
                                 ),
                             )
-                            val now = System.currentTimeMillis()
-                            if (now - lastProgressNotifMs >= 450L) {
-                                lastProgressNotifMs = now
-                                val label = if (converting) "Converting…" else "$pct%"
-                                updateForegroundNotification(app, preparing.title, label, pct)
-                            }
+                            val label = if (converting) "Converting…" else "$pct%"
+                            maybeUpdateProgressNotification(app, preparing.title, label, pct)
                         },
                     )
                 }
@@ -403,7 +399,10 @@ class DownloadService : Service() {
                 updatedAt = System.currentTimeMillis(),
             )
             app.updateJob(done)
-            app.notifications.notifyDownloadComplete(done, published)
+            // Suppress per-item completion spam during multi-item batches; the queue summary fires when drained.
+            if (activeCount.get() <= 1 && completedInCycle.get() <= 1 && failedInCycle.get() == 0) {
+                app.notifications.notifyDownloadComplete(done, published)
+            }
         } catch (_: CancellationException) {
             val latest = app.getJob(jobId) ?: preparing
             if (isPaused()) {

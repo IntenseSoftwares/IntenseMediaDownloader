@@ -47,7 +47,7 @@ Replace `REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY` in `src-tauri/tauri.conf.json` w
       "https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/latest.json"
     ],
     "windows": {
-      "installMode": "passive"
+      "installMode": "quiet"
     }
   }
 }
@@ -86,9 +86,9 @@ Once the secrets are saved and `src-tauri/tauri.conf.json` contains your real pu
 
 The latest published **stable** GitHub Release (non-draft, non-prerelease) is used as the baseline:
 
-- **Initial release:** uses the repository version (currently `6.0.0` / Android `versionCode 60000`).
-- **Normal `main` updates:** increments the patch version automatically (e.g., `6.0.0` → `6.0.1`).
-- **Major / minor bumps:** if a developer intentionally raises the major or minor version (for example, `6.1.0` or `7.0.0`) or explicitly sets a higher patch version, the workflow respects it.
+- **Initial release:** uses the repository version (currently `7.0.0` / Android `versionCode 70000`).
+- **Normal `main` updates:** increments the patch version automatically (e.g., `7.0.0` → `7.0.1`).
+- **Major / minor bumps:** if a developer intentionally raises the major or minor version (for example, `7.1.0` or `8.0.0`) or explicitly sets a higher patch version, the workflow respects it.
 - **Collision prevention:** checks all existing GitHub Releases (including drafts and prereleases) and all Git tags so no tag or version is ever reused.
 - **Synchronized metadata:** automatically updates and commits back to `main` (with `[skip ci]` and `Source-Commit: <sha>`):
   - `package.json`
@@ -110,8 +110,8 @@ Every published release (`draft: false`, `prerelease: false`) is staged privatel
 - `Intense-Media-Downloader-<version>-Windows-x64-setup.exe` and versionless alias `Intense-Media-Downloader-Windows-x64-setup.exe` — Windows x64 per-user NSIS installer (also used as the Tauri v2 updater installation bundle)
 - `Intense-Media-Downloader-<version>-Windows-x64-setup.exe.sig` — Ed25519 signature for the installer
 - `Intense-Media-Downloader-<version>-Windows-x64-Portable.zip` and versionless alias `Intense-Media-Downloader-Windows-x64-Portable.zip` — portable Windows x64 bundle (`intense-media-downloader.exe`, any companion runtime DLLs if emitted, `README.md`, `INSTALLATION.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`)
-- `Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi` *(or without `-UNSIGNED` when Authenticode signing secrets `WINDOWS_SIGN_CERT_BASE64` / `WINDOWS_SIGN_CERT_PASSWORD` are configured)* — offline-WebView2 Windows x64 MSI for manual Microsoft Partner Center submission (see [MICROSOFT_STORE_BUILD.md](MICROSOFT_STORE_BUILD.md); not the recommended normal GitHub download)
-- `latest.json` — Tauri updater manifest pointing to the public `releases/download/v<version>/...` URL with version, notes, UTC timestamp, and cryptographic signature for `windows-x86_64` and `windows-x86_64-nsis` (never points to the Store MSI)
+- `Intense-Media-Downloader-<version>-Windows-x64-MSIX-Capture-setup.exe` — separate Windows x64 Store-mode NSIS capture installer compiled with `--features microsoft-store` (GitHub self-updates disabled) as an input to Microsoft's MSIX Packaging Tool (see [MICROSOFT_STORE_BUILD.md](MICROSOFT_STORE_BUILD.md); **not** the normal GitHub installer and **not** a final signed MSIX; MSI packages are no longer generated starting with v7.0.0)
+- `latest.json` — Tauri updater manifest pointing to the public `releases/download/v<version>/...` URL with version, notes, UTC timestamp, and cryptographic signature for `windows-x86_64` and `windows-x86_64-nsis` (never points to the Store capture EXE)
 - `Intense-Media-Downloader-<version>-Release-Notes.md` — release notes matching the GitHub Release page
 - `SHA256SUMS.txt` — SHA-256 checksums for Windows distributed files
 - **Android Uncensored + (`Intense Media Downloader +`):** attached by the `android_uncensored` job after the Windows release publishes:
@@ -138,7 +138,6 @@ Application updates remain completely separate from `yt-dlp`, `FFmpeg`, and `Den
 
 The release logic lives in pure Node.js scripts under `scripts/release/` and runs with zero extra npm dependencies:
 
-- `scripts/release/release-lib.mjs` — semver calculation, rerun/recovery planning, version synchronization, signing preflight, MSI header/metadata validation, release notes, `latest.json`, and checksum helpers.
-- `scripts/release/read-msi-metadata.ps1` — shared Windows Installer COM helper (late-bound read-only `OpenDatabase`) returning `ProductName`, `ProductVersion`, `Manufacturer`, and `UpgradeCode` as JSON for both `inspect-msi` and `prepare-assets`.
-- `scripts/release/cli.mjs` — CLI entrypoint called by `.github/workflows/release.yml` (including `inspect-msi`, `prepare-assets`, and `publish`).
-- `scripts/release/release.test.mjs` — automated unit tests (including a local mock GitHub API test for atomic staged publishing and Windows MSI metadata validation tests).
+- `scripts/release/release-lib.mjs` — semver calculation, rerun/recovery planning, version synchronization, signing preflight, Store MSIX-Capture PE header validation, release notes, `latest.json`, and checksum helpers.
+- `scripts/release/cli.mjs` — CLI entrypoint called by `.github/workflows/release.yml` (`preflight`, `plan`, `sync-version`, `verify-version`, `commit-and-tag`, `prepare-assets`, `publish`).
+- `scripts/release/release.test.mjs` — automated unit tests (including a local mock GitHub API test for atomic staged publishing and v7.0.0 MSIX-Capture asset verification).

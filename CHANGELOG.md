@@ -2,6 +2,44 @@
 
 All notable changes to **Intense Media Downloader** are documented here.
 
+## [7.0.0] — Performance Architecture, One-Click Tools, Windows UX, X & Generic Media Pages, MSIX Capture
+
+### Added
+- **First-launch tool setup & one-click in-place dependency updates (`DependencySetupPanel.svelte`, `DependencyBanner.svelte`, `deps.rs`):**
+  - Displays **Set up your download tools** after the welcome tutorial completes, with per-tool status, required vs. recommended labels, progress, retry, cancellation, and Skip.
+  - Adds persistent inline **Install / Update** banners on active pages (including outdated `yt-dlp` >90 days warnings) so users never have to open Settings to update tools.
+  - Detects `yt-dlp` installation kind (managed binary, standalone binary, pip/Python, WinGet), enforces per-tool async update locks, and keeps existing working tools intact until verification succeeds.
+- **Anti-spam download notifications across Windows and both Android editions:**
+  - Coalesces progress into a single ongoing notification per active session/queue (throttled by interval and percentage delta), suppresses per-item completion floods on large batches (emitting a single summary instead), adds quiet hours and secret redaction on Windows, and applies matching throttled batch suppression in both `Android/Uncensored/` and `Android/PlayStore/`.
+- **Native Windows taskbar progress (`windows_taskbar.rs`):**
+  - Uses `ITaskbarList3` COM (`SetProgressState` / `SetProgressValue`) on a dedicated thread with deterministic aggregation across active (green), paused/attention (yellow), error (red), indeterminate, and cleared (`TBPF_NOPROGRESS`) states.
+- **Windows close-to-tray, single-instance handoff & quiet foreground auto-updates (`tray.rs`, `single_instance.rs`, `AppUpdateBanner.svelte`):**
+  - Clicking close during active jobs minimizes to the system tray (configurable default ON, plus optional always-minimize-to-tray), with a single stable tray ID and Open / View Downloads / Pause All / Resume All / Exit menu.
+  - Relaunching while hidden in the tray signals the existing instance via Windows named mutex + named pipe to restore and focus the original window without starting a second scheduler.
+  - GitHub edition switches Tauri updater `installMode` to `quiet` (per-user NSIS), shows an in-app bottom update banner, preserves SQLite state, and relaunches in the foreground via `--show-window` / `open_foreground_on_next_launch`. Microsoft Store builds never run the GitHub updater.
+- **Windows footer system metrics (`telemetry.rs`, `App.svelte`):**
+  - Displays lightweight app-only transfer speed, main + WebView2 process-tree RAM, and CPU% immediately left of the Device Connect icon, configurable in Settings.
+- **Settings Search, High Contrast, A11y & rounded dropdown consistency (`settingsIndex.ts`, `CustomSelect.svelte`, `app.css`):**
+  - Adds cross-section Settings Search with synonyms/aliases, keyboard navigation, Escape to clear, and highlight jump-to-setting.
+  - Adds High Contrast toggle, Windows `forced-colors` alignment, reduced motion, and UI scaling controls, plus rounded dropdown/menu styling across Light, Dark, System, Liquid Glass, and High Contrast themes.
+- **Social Media — X support & generic public media-page adapters (`social/adapter.rs`, `social/x_provider.rs`, `social/generic_adapter.rs`):**
+  - Independently implements `MediaPageAdapter` providers for public **X** posts/profiles (public-first syndication + yt-dlp fallback, original-quality image URL upgrade, optional DPAPI-encrypted isolated session login — zero raw token inputs, zero GPL code copied, zero bypasses) and **additional compatible public media pages** (static HTML/OpenGraph/JSON-LD/srcset/lazy-load/pagination extraction with SSRF guard, bounded limits, and SQLite cursor persistence).
+- **Updated tutorials & Settings:** Expands contextual tutorials and settings for tool setup, notifications/quiet hours, tray behavior, Settings Search, taskbar progress, footer metrics, X & generic media pages, discovery counts, and accessibility.
+
+### Changed
+- **Large-queue performance & 3 GB RAM fix (`db.rs`, `pipeline.rs`, `VirtualList.svelte`, `App.svelte`):**
+  - Eliminated O(n²) `sessions.manifest_json` rewrites for sessions exceeding 30 jobs (schema v9 adds covering indexes and `social_discovery_cursors`), coalesced 250 ms `job-progress-batch` updates, made `upsertActivity` O(1) without sorting per event, throttled `add_log` pruning, and added virtualized rendering in `DownloadsView.svelte` when filtered lists exceed 80 rows.
+  - Verified benchmark: 3,000-job insert in 656 ms, manifest footprint 856 bytes (down from multi-MB per-transition rewrites), 200 job transitions in 377 ms.
+- **Truthful speed/ETA & discovery lifecycle (`telemetry.rs`):**
+  - Monotonic EWMA speed/ETA displays `Calculating…`, `<1 KB/s`, `Stalled (0 B/s)`, `Preparing…`, `Estimating`, or `Unavailable` honestly without invented dashes or false totals; collection queues cannot complete while producer enumeration is still active.
+- **Microsoft Store packaging switched from MSI to MSIX Packaging Tool capture EXE (`.github/workflows/release.yml`, `src-tauri/tauri.microsoftstore.conf.json`, `scripts/release/`, `docs/MICROSOFT_STORE_BUILD.md`):**
+  - Removed WiX/MSI generation, `scripts/release/read-msi-metadata.ps1`, and `inspect-msi` (no MSI assets generated or published in v7.0.0+).
+  - Builds `Intense-Media-Downloader-7.0.0-Windows-x64-MSIX-Capture-setup.exe` in an isolated target directory with `--features microsoft-store` (no Authenticode certificate required; intended strictly as input to MSIX Packaging Tool, with Microsoft Store handling production MSIX signing).
+- **Version bumped to `7.0.0` across all editions** (`versionCode 70000` for both Android editions).
+
+### Security
+- Added `.gitignore` protections for `*.cookies.json`, `x_cookies.json`, `Website Scrapers.zip`, and `browser-profile*/`; verified no cookies or third-party site credentials are present in source control.
+
 ## [6.0.1] — Direct Download Source Artwork, Store Screenshots & MSI Validation Fixes
 
 ### Added

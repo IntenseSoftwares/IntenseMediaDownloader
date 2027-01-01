@@ -1,15 +1,17 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "targets": ["msi"],
+    "targets": ["nsis"],
     "publisher": "Intense Softwares",
     "createUpdaterArtifacts": false,
     "windows": {
       "webviewInstallMode": {
         "type": "offlineInstaller"
       },
-      "wix": {
-        "upgradeCode": "b6a67bb2-93b8-5421-a3f4-99169fedfbba"
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico"
       }
     }
   }

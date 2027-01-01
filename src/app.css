@@ -1571,3 +1571,241 @@ table.data-table tbody tr.selected {
     padding-top: 7px;
   }
 }
+
+/* ── v7.0.0: High Contrast, Reduced Motion & Consistent Rounded Menus ─────── */
+:root[data-high-contrast='true'] {
+  --bg-canvas: #000000;
+  --bg-sidebar: #000000;
+  --bg-surface: #0a0a0a;
+  --bg-subtle: #141414;
+  --bg-hover: #242424;
+  --bg-input: #000000;
+  --border: #ffffff;
+  --border-strong: #ffffff;
+  --text-primary: #ffffff;
+  --text-secondary: #f2f2f2;
+  --text-muted: #e0e0e0;
+  --accent: #ffff00;
+  --accent-solid: #ffff00;
+  --accent-solid-hover: #ffe600;
+  --accent-hover: #ffff66;
+  --accent-soft: #333300;
+  --accent-border: #ffff00;
+  --accent-text: #000000;
+  --ok: #66ff99;
+  --warn: #ffff66;
+  --err: #ff8080;
+  --info: #80d4ff;
+  --focus-outline: 3px solid #ffff00;
+}
+
+:root[data-high-contrast='true'] .panel,
+:root[data-high-contrast='true'] .btn,
+:root[data-high-contrast='true'] .input,
+:root[data-high-contrast='true'] .select,
+:root[data-high-contrast='true'] .textarea,
+:root[data-high-contrast='true'] .custom-select-menu,
+:root[data-high-contrast='true'] .modal,
+:root[data-high-contrast='true'] .toast,
+:root[data-high-contrast='true'] .dep-banner,
+:root[data-high-contrast='true'] .app-update-bar {
+  border-color: #ffffff !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+:root[data-reduced-motion='true'] *,
+:root[data-reduced-motion='true'] *::before,
+:root[data-reduced-motion='true'] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* Consistent rounded dropdowns, popovers, and menus across all themes */
+.select,
+select {
+  border-radius: var(--radius-md);
+}
+select option,
+select optgroup {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+.custom-select {
+  position: relative;
+  display: inline-block;
+}
+.custom-select-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  border-radius: var(--radius-md);
+}
+.custom-select-caret {
+  display: inline-flex;
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+.custom-select-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  right: 0;
+  z-index: 950;
+  list-style: none;
+  margin: 0;
+  padding: 5px;
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+}
+.custom-select-menu.open-up {
+  top: auto;
+  bottom: calc(100% + 5px);
+}
+:root[data-theme='liquid-glass'] .custom-select-menu {
+  background: rgba(20, 28, 46, 0.90);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+}
+.custom-select-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.custom-select-option.focused,
+.custom-select-option:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.custom-select-option.selected {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Dependency setup panel & contextual banner */
+.dep-setup-card {
+  margin: 12px 20px 0;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-lg);
+}
+.dep-setup-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 8px;
+}
+.dep-setup-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+.dep-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.dep-banner-compact {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 7px 12px;
+}
+
+/* Persistent bottom app-update bar (distinct from external tools) */
+.app-update-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--accent-soft);
+  border-top: 1px solid var(--accent-border);
+}
+
+/* Footer resource metrics strip (left of Device Connect) */
+.footer-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.footer-metrics-sep {
+  opacity: 0.4;
+}
+@media (max-width: 1120px) {
+  .footer-metrics .hide-narrow {
+    display: none;
+  }
+}
+
+/* Settings Search */
+.settings-search-wrap {
+  position: relative;
+  margin: 0 0 10px;
+}
+.settings-search-results {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 800;
+  max-height: 290px;
+  overflow-y: auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  padding: 4px;
+}
+.settings-search-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 7px 10px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.settings-search-item:hover,
+.settings-search-item.active {
+  background: var(--bg-hover);
+}
+.setting-row-highlight {
+  outline: 2px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+}

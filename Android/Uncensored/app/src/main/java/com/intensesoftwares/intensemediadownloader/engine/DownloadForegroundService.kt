@@ -33,6 +33,26 @@ class DownloadForegroundService : Service() {
     @Volatile private var activeInCycle = 0
     @Volatile private var completedInCycle = 0
     @Volatile private var failedInCycle = 0
+    @Volatile private var lastProgressNotifyAtMs = 0L
+    @Volatile private var lastProgressPct = -1
+
+    private fun maybeUpdateProgress(
+        app: ImdApplication,
+        notifMgr: android.app.NotificationManager,
+        title: String,
+        label: String,
+        pct: Int,
+        force: Boolean = false,
+    ) {
+        val now = System.currentTimeMillis()
+        val timeOk = now - lastProgressNotifyAtMs >= 2000L
+        val pctOk = pct < 0 || lastProgressPct < 0 || kotlin.math.abs(pct - lastProgressPct) >= 2 || pct == 100
+        if (force || (timeOk && pctOk)) {
+            lastProgressNotifyAtMs = now
+            lastProgressPct = pct
+            notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(title, label, pct))
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as ImdApplication
@@ -182,7 +202,7 @@ class DownloadForegroundService : Service() {
                 ) { pct, _ ->
                     activeJob = activeJob.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis())
                     app.updateJob(activeJob)
-                    notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(activeJob.title, "Direct $pct%", pct))
+                    maybeUpdateProgress(app, notifMgr, activeJob.title, "Direct $pct%", pct)
                 }
                 if (!res.artworkWarning.isNullOrBlank()) {
                     directArtworkWarning = res.artworkWarning
@@ -198,16 +218,16 @@ class DownloadForegroundService : Service() {
                         isCancelled,
                     ) { pct ->
                         app.updateJob(activeJob.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
-                        notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(activeJob.title, "$pct%", pct))
+                        maybeUpdateProgress(app, notifMgr, activeJob.title, "$pct%", pct)
                     }
                     RouteKind.M3U8 -> app.directHlsEngine.downloadHls(activeJob.id, activeJob.url, isCancelled) { pct ->
                         app.updateJob(activeJob.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
-                        notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(activeJob.title, "HLS $pct%", pct))
+                        maybeUpdateProgress(app, notifMgr, activeJob.title, "HLS $pct%", pct)
                     }
                     RouteKind.UNSUPPORTED -> error("Unsupported URL scheme.")
                     else -> app.ytDlpEngine.download(activeJob, isCancelled) { pct, _ ->
                         app.updateJob(activeJob.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
-                        notifMgr.notify(NOTIF_ID, app.notifications.buildProgressNotification(activeJob.title, "$pct%", pct))
+                        maybeUpdateProgress(app, notifMgr, activeJob.title, "$pct%", pct)
                     }
                 }
             }
@@ -231,7 +251,10 @@ class DownloadForegroundService : Service() {
                 updatedAt = System.currentTimeMillis(),
             )
             app.updateJob(done)
-            app.notifications.notifyDownloadComplete(done, published)
+            // Suppress per-item completion spam during multi-item batches; summary fires when cycle drains.
+            if (activeInCycle <= 1 && completedInCycle <= 1 && failedInCycle == 0) {
+                app.notifications.notifyDownloadComplete(done, published)
+            }
         } catch (_: CancellationException) {
             app.updateJob(
                 activeJob.copy(

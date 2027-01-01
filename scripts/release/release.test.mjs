@@ -10,8 +10,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 import {
-  MICROSOFT_STORE_UPGRADE_CODE,
-  OLE_COMPOUND_MAGIC,
+  PE_MZ_MAGIC,
   UNCONFIGURED_PUBKEY_MARKER,
   UPDATER_LATEST_JSON_URL,
   assetNamesForVersion,
@@ -22,19 +21,16 @@ import {
   computeNextVersion,
   computeReleasePlan,
   extractSourceCommitFromBody,
-  findStoreMsiAsset,
   formatSha256Sums,
   hasCompleteReleaseAssets,
   isAutomatedBumpCommitMessage,
-  isValidMsiFile,
+  isValidExeFile,
   parseSemver,
   readRepoVersions,
   requiredAssetNames,
   sourceCommitMarker,
-  storeMsiAssetName,
   syncVersionInRepo,
   validateLatestJson,
-  validateMsiMetadata,
   validateSigningConfig,
   verifyVersionInRepo,
 } from './release-lib.mjs';
@@ -598,101 +594,74 @@ test('publish CLI stages draft, uploads all required assets, verifies latest.jso
   }
 });
 
-test('versioned Microsoft Store MSI naming differentiates signed vs unsigned and preserves historical releases', () => {
-  const names = assetNamesForVersion('6.0.0');
-  assert.equal(names.storeMsi, 'Intense-Media-Downloader-6.0.0-Windows-x64-Microsoft-Store.msi');
-  assert.equal(names.storeMsiUnsigned, 'Intense-Media-Downloader-6.0.0-Windows-x64-Microsoft-Store-UNSIGNED.msi');
-  assert.equal(storeMsiAssetName('6.0.0', { signed: true }), names.storeMsi);
-  assert.equal(storeMsiAssetName('6.0.0', { signed: false }), names.storeMsiUnsigned);
+test('version 7.0.0 chooses exact target over 6.0.1 and computes Android versionCode 70000', () => {
+  const next = computeNextVersion({
+    repoVersion: '7.0.0',
+    releases: [{ tag_name: 'v6.0.1', draft: false, prerelease: false }],
+    gitTags: [{ name: 'v6.0.1' }],
+  });
+  assert.equal(next.version, '7.0.0');
+  assert.equal(next.tag, 'v7.0.0');
 
-  // Historical release (< 6.0.0) without MSI remains valid.
-  const oldAssets = makeCompleteAssets('5.1.0');
-  assert.equal(hasCompleteReleaseAssets({ assets: oldAssets }, '5.1.0').ok, true);
+  const dir = makeTempRepo();
+  try {
+    fs.mkdirSync(path.join(dir, 'Android/Uncensored/app'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'Android/PlayStore/app'), { recursive: true });
+    const gradleSample = 'defaultConfig {\n  versionCode = 60001\n  versionName = "6.0.1"\n}\n';
+    fs.writeFileSync(path.join(dir, 'Android/Uncensored/app/build.gradle.kts'), gradleSample);
+    fs.writeFileSync(path.join(dir, 'Android/PlayStore/app/build.gradle.kts'), gradleSample);
+    syncVersionInRepo(dir, '7.0.0');
+    assert.match(fs.readFileSync(path.join(dir, 'Android/Uncensored/app/build.gradle.kts'), 'utf8'), /versionCode = 70000/);
+    assert.match(fs.readFileSync(path.join(dir, 'Android/PlayStore/app/build.gradle.kts'), 'utf8'), /versionCode = 70000/);
+    assert.equal(verifyVersionInRepo(dir, '7.0.0').ok, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
-  // New release (>= 6.0.0) requires Store MSI (signed or unsigned).
-  const newNoMsi = requiredAssetNames('6.0.0', { includeStoreMsi: false }).map((name, idx) => ({
+test('version 7.0.0 replaces Store MSI with MSIX-Capture NSIS setup EXE and keeps historical releases valid', () => {
+  const names = assetNamesForVersion('7.0.0');
+  assert.equal(
+    names.storeMsixCapture,
+    'Intense-Media-Downloader-7.0.0-Windows-x64-MSIX-Capture-setup.exe',
+  );
+  assert.equal('storeMsi' in names, false);
+  assert.equal('storeMsiUnsigned' in names, false);
+
+  // Historical release (< 7.0.0) without MSIX-Capture EXE remains valid.
+  const oldAssets = makeCompleteAssets('6.0.1');
+  assert.equal(hasCompleteReleaseAssets({ assets: oldAssets }, '6.0.1').ok, true);
+
+  // v7.0.0 requires MSIX-Capture setup EXE and no MSI.
+  const newNoCapture = requiredAssetNames('7.0.0', { includeStoreMsixCapture: false }).map((name, idx) => ({
     id: idx + 1,
     name,
     size: 2048 + idx,
   }));
-  const checkMissing = hasCompleteReleaseAssets({ assets: newNoMsi }, '6.0.0');
+  const checkMissing = hasCompleteReleaseAssets({ assets: newNoCapture }, '7.0.0');
   assert.equal(checkMissing.ok, false);
-  assert.match(checkMissing.missing[0], /Microsoft-Store/);
+  assert.deepEqual(checkMissing.missing, [names.storeMsixCapture]);
 
-  const newWithUnsigned = [...newNoMsi, { id: 99, name: names.storeMsiUnsigned, size: 123456 }];
-  assert.equal(hasCompleteReleaseAssets({ assets: newWithUnsigned }, '6.0.0').ok, true);
-  assert.equal(hasCompleteReleaseAssets({ assets: newWithUnsigned }, '6.0.0', { storeMsiSigned: true }).ok, false);
-  assert.equal(findStoreMsiAsset(newWithUnsigned, '6.0.0')?.signed, false);
-
-  const newWithSigned = [...newNoMsi, { id: 100, name: names.storeMsi, size: 123456 }];
-  assert.equal(hasCompleteReleaseAssets({ assets: newWithSigned }, '6.0.0', { storeMsiSigned: true }).ok, true);
-  assert.equal(findStoreMsiAsset(newWithSigned, '6.0.0')?.signed, true);
+  const newWithCapture = [...newNoCapture, { id: 99, name: names.storeMsixCapture, size: 123456 }];
+  assert.equal(hasCompleteReleaseAssets({ assets: newWithCapture }, '7.0.0').ok, true);
 });
 
-test('validates MSI magic header and Windows Installer metadata strictly', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'imd-msi-test-'));
+test('validates Store MSIX-Capture PE executable header strictly', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'imd-exe-test-'));
   try {
-    const missing = path.join(tmpDir, 'missing.msi');
-    assert.equal(isValidMsiFile(missing).ok, false);
+    assert.equal(isValidExeFile(path.join(tmpDir, 'missing.exe')).ok, false);
 
-    const empty = path.join(tmpDir, 'empty.msi');
+    const empty = path.join(tmpDir, 'empty.exe');
     fs.writeFileSync(empty, Buffer.alloc(0));
-    assert.equal(isValidMsiFile(empty).ok, false);
+    assert.equal(isValidExeFile(empty).ok, false);
 
-    const truncated = path.join(tmpDir, 'truncated.msi');
-    fs.writeFileSync(truncated, OLE_COMPOUND_MAGIC.subarray(0, 4));
-    assert.equal(isValidMsiFile(truncated).ok, false);
+    const corrupt = path.join(tmpDir, 'corrupt.exe');
+    fs.writeFileSync(corrupt, Buffer.alloc(128, 0x41));
+    assert.equal(isValidExeFile(corrupt).ok, false);
 
-    const corrupt = path.join(tmpDir, 'corrupt.msi');
-    fs.writeFileSync(corrupt, Buffer.from('not an msi file'));
-    assert.equal(isValidMsiFile(corrupt).ok, false);
-
-    const valid = path.join(tmpDir, 'valid.msi');
-    fs.writeFileSync(valid, Buffer.concat([OLE_COMPOUND_MAGIC, Buffer.alloc(64)]));
-    assert.equal(isValidMsiFile(valid).ok, true);
-
-    const baseMeta = {
-      ProductName: 'Intense Media Downloader',
-      Manufacturer: 'Intense Softwares',
-      ProductVersion: '6.0.0',
-      UpgradeCode: MICROSOFT_STORE_UPGRADE_CODE,
-    };
-
-    assert.equal(validateMsiMetadata(baseMeta, { expectedVersion: '6.0.0' }).ok, true);
-    assert.equal(
-      validateMsiMetadata({ ...baseMeta, ProductVersion: '6.0.0.0' }, { expectedVersion: '6.0.0' }).ok,
-      true,
-    );
-    assert.equal(
-      validateMsiMetadata(
-        { ...baseMeta, UpgradeCode: MICROSOFT_STORE_UPGRADE_CODE.toLowerCase() },
-        { expectedVersion: '6.0.0' },
-      ).ok,
-      true,
-    );
-
-    const wrongName = validateMsiMetadata(
-      { ...baseMeta, ProductName: 'Other Downloader' },
-      { expectedVersion: '6.0.0' },
-    );
-    assert.equal(wrongName.ok, false);
-    assert.match(wrongName.errors.join(' '), /ProductName/);
-
-    const wrongPublisher = validateMsiMetadata(
-      { ...baseMeta, Manufacturer: 'Other Publisher' },
-      { expectedVersion: '6.0.0' },
-    );
-    assert.equal(wrongPublisher.ok, false);
-    assert.match(wrongPublisher.errors.join(' '), /Manufacturer/);
-
-    for (const badPub of ['', '   ', 'intense softwares', 'INTENSE SOFTWARES', 'com.intensesoftwares.mediadownloader']) {
-      const pubRes = validateMsiMetadata(
-        { ...baseMeta, Manufacturer: badPub },
-        { expectedVersion: '6.0.0' },
-      );
-      assert.equal(pubRes.ok, false, `Expected Manufacturer "${badPub}" to be rejected`);
-      assert.match(pubRes.errors.join(' '), /Manufacturer/);
-    }
+    const valid = path.join(tmpDir, 'valid.exe');
+    fs.writeFileSync(valid, Buffer.concat([PE_MZ_MAGIC, Buffer.alloc(128)]));
+    assert.equal(isValidExeFile(valid).ok, true);
 
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
     const baseCfg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'src-tauri/tauri.conf.json'), 'utf8'));
@@ -701,75 +670,47 @@ test('validates MSI magic header and Windows Installer metadata strictly', () =>
     assert.equal(baseCfg.productName, 'Intense Media Downloader');
     assert.equal(baseCfg.bundle.publisher, 'Intense Softwares');
     assert.equal(storeCfg.bundle.publisher, 'Intense Softwares');
-    assert.match(releaseYml, /"\/qn"/);
-    assert.doesNotMatch(releaseYml, /"\/quiet"/);
-    assert.match(releaseYml, /Publisher -cne "Intense Softwares"/);
-    assert.match(releaseYml, /DisplayName -cne "Intense Media Downloader"/);
-    assert.match(releaseYml, /UninstallString/);
-
-    for (const badVer of ['5.1.0', '6.0.0.1', '6.0', '6.0.0.0.0', '']) {
-      const res = validateMsiMetadata({ ...baseMeta, ProductVersion: badVer }, { expectedVersion: '6.0.0' });
-      assert.equal(res.ok, false, `Expected ProductVersion "${badVer}" to be rejected`);
-      assert.match(res.errors.join(' '), /ProductVersion/);
-    }
-
-    const wrongUpgrade = validateMsiMetadata(
-      { ...baseMeta, UpgradeCode: '{00000000-0000-0000-0000-000000000000}' },
-      { expectedVersion: '6.0.0' },
-    );
-    assert.equal(wrongUpgrade.ok, false);
-    assert.match(wrongUpgrade.errors.join(' '), /UpgradeCode/);
-
-    const missingAll = validateMsiMetadata(null, { expectedVersion: '6.0.0' });
-    assert.equal(missingAll.ok, false);
-    assert.equal(missingAll.errors.length, 4);
+    assert.deepEqual(storeCfg.bundle.targets, ['nsis']);
+    assert.equal(storeCfg.bundle.createUpdaterArtifacts, false);
+    assert.doesNotMatch(releaseYml, /--bundles.*msi/i);
+    assert.doesNotMatch(releaseYml, /WINDOWS_SIGN_CERT_BASE64/);
+    assert.match(releaseYml, /MSIX-Capture-setup\.exe/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('release notes include Microsoft Store submission MSI section and never claim Store publication', () => {
+test('release notes describe MSIX Packaging Tool capture EXE and never claim MSI or Store publication', () => {
   const sha = '9'.repeat(40);
-  const unsignedNotes = buildReleaseNotes({
-    version: '6.0.0',
+  const notes = buildReleaseNotes({
+    version: '7.0.0',
     sourceSha: sha,
-    storeMsiSigned: false,
   });
-  assert.match(unsignedNotes, /### Microsoft Store submission MSI/);
-  assert.match(unsignedNotes, /Intense-Media-Downloader-6\.0\.0-Windows-x64-Microsoft-Store-UNSIGNED\.msi/);
-  assert.match(unsignedNotes, /Unsigned/);
-  assert.match(unsignedNotes, /Not yet published on Microsoft Store/);
-  assert.match(unsignedNotes, /groups\.google\.com\/g\/intensemediadownloader/);
-
-  const signedNotes = buildReleaseNotes({
-    version: '6.0.0',
-    sourceSha: sha,
-    storeMsiSigned: true,
-  });
-  assert.match(signedNotes, /Intense-Media-Downloader-6\.0\.0-Windows-x64-Microsoft-Store\.msi/);
-  assert.match(signedNotes, /Authenticode signed/);
-  assert.match(signedNotes, /Not yet published on Microsoft Store/);
+  assert.match(notes, /### Microsoft Store MSIX Packaging Tool capture installer/);
+  assert.match(notes, /Intense-Media-Downloader-7\.0\.0-Windows-x64-MSIX-Capture-setup\.exe/);
+  assert.match(notes, /not\*\* a final Store-signed MSIX package/);
+  assert.match(notes, /MSI assets are no longer generated or published/);
+  assert.doesNotMatch(notes, /Microsoft-Store-UNSIGNED\.msi/);
+  assert.match(notes, /groups\.google\.com\/g\/intensemediadownloader/);
 });
 
-test('prepare-assets and publish handle 6.0.0 Store MSI atomically and keep latest.json pointing to NSIS', async () => {
+test('prepare-assets and publish handle 7.0.0 MSIX-Capture EXE atomically and keep latest.json pointing to GitHub NSIS', async () => {
   const cliPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs');
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'imd-msi-pub-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'imd-capture-pub-'));
   const nsisDir = path.join(tmpDir, 'nsis');
-  const msiDir = path.join(tmpDir, 'msi');
   const outDir = path.join(tmpDir, 'out');
   fs.mkdirSync(nsisDir, { recursive: true });
-  fs.mkdirSync(msiDir, { recursive: true });
 
-  const version = '6.0.0';
+  const version = '7.0.0';
   const sourceSha = '3'.repeat(40);
   const names = assetNamesForVersion(version);
-  const sig = 'dW50cnVzdGVkIGNvbW1lbnQ6IG1vY2sgc2lnIDYK';
+  const sig = 'dW50cnVzdGVkIGNvbW1lbnQ6IG1vY2sgc2lnIDcK';
   fs.writeFileSync(path.join(nsisDir, `Intense Media Downloader_${version}_x64-setup.exe`), 'NSIS_EXE');
   fs.writeFileSync(path.join(nsisDir, `Intense Media Downloader_${version}_x64-setup.exe.sig`), sig);
   const portableZip = path.join(tmpDir, names.portableZip);
   fs.writeFileSync(portableZip, 'PORTABLE_ZIP');
-  const msiBytes = Buffer.concat([OLE_COMPOUND_MAGIC, Buffer.from('FAKE_MSI_PAYLOAD_FOR_UNIT_TEST')]);
-  fs.writeFileSync(path.join(msiDir, `Intense Media Downloader_${version}_x64_en-US.msi`), msiBytes);
+  const captureExe = path.join(tmpDir, 'store-setup.exe');
+  fs.writeFileSync(captureExe, Buffer.concat([PE_MZ_MAGIC, Buffer.alloc(128, 0x20)]));
 
   try {
     await execFileAsync(
@@ -785,29 +726,26 @@ test('prepare-assets and publish handle 6.0.0 Store MSI atomically and keep late
         nsisDir,
         '--portable-zip',
         portableZip,
-        '--msi-dir',
-        msiDir,
-        '--msi-signed',
-        'false',
-        '--skip-msi-metadata-check',
-        'true',
+        '--store-capture-exe',
+        captureExe,
         '--out-dir',
         outDir,
       ],
       { env: { ...process.env, GITHUB_TOKEN: '' } },
     );
 
-    assert.ok(fs.existsSync(path.join(outDir, names.storeMsiUnsigned)));
+    assert.ok(fs.existsSync(path.join(outDir, names.storeMsixCapture)));
     const sums = fs.readFileSync(path.join(outDir, names.checksums), 'utf8');
-    assert.match(sums, new RegExp(names.storeMsiUnsigned.replaceAll('.', '\\.')));
+    assert.match(sums, new RegExp(names.storeMsixCapture.replaceAll('.', '\\.')));
 
     const latest = JSON.parse(fs.readFileSync(path.join(outDir, names.updaterManifest), 'utf8'));
-    assert.match(latest.platforms['windows-x86_64'].url, /-Windows-x64-setup\.exe$/);
-    assert.doesNotMatch(latest.platforms['windows-x86_64'].url, /\.msi$/);
+    assert.equal(
+      latest.platforms['windows-x86_64'].url,
+      `https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/download/v7.0.0/${names.installer}`,
+    );
+    assert.doesNotMatch(latest.platforms['windows-x86_64'].url, /MSIX-Capture/);
 
-    // Missing MSI must fail prepare-assets for 6.0.0
-    const emptyMsiDir = path.join(tmpDir, 'msi-empty');
-    fs.mkdirSync(emptyMsiDir);
+    // Missing capture EXE must fail prepare-assets for 7.0.0
     await assert.rejects(() =>
       execFileAsync(process.execPath, [
         cliPath,
@@ -820,17 +758,14 @@ test('prepare-assets and publish handle 6.0.0 Store MSI atomically and keep late
         nsisDir,
         '--portable-zip',
         portableZip,
-        '--msi-dir',
-        emptyMsiDir,
         '--out-dir',
         path.join(tmpDir, 'out-fail'),
       ]),
     );
 
-    // Corrupt MSI must fail prepare-assets
-    const badMsiDir = path.join(tmpDir, 'msi-bad');
-    fs.mkdirSync(badMsiDir);
-    fs.writeFileSync(path.join(badMsiDir, `Intense Media Downloader_${version}_x64_en-US.msi`), 'CORRUPT');
+    // Corrupt capture EXE must fail prepare-assets
+    const badExe = path.join(tmpDir, 'bad.exe');
+    fs.writeFileSync(badExe, Buffer.alloc(128, 0x42));
     await assert.rejects(() =>
       execFileAsync(process.execPath, [
         cliPath,
@@ -843,16 +778,14 @@ test('prepare-assets and publish handle 6.0.0 Store MSI atomically and keep late
         nsisDir,
         '--portable-zip',
         portableZip,
-        '--msi-dir',
-        badMsiDir,
-        '--skip-msi-metadata-check',
-        'true',
+        '--store-capture-exe',
+        badExe,
         '--out-dir',
         path.join(tmpDir, 'out-bad'),
       ]),
     );
 
-    // Publish uploads MSI while draft=true and verifies it before switching draft=false.
+    // Publish uploads MSIX-Capture EXE while draft=true and verifies before switching draft=false.
     const events = [];
     const storedAssets = new Map();
     let nextId = 200;
@@ -872,7 +805,7 @@ test('prepare-assets and publish handle 6.0.0 Store MSI atomically and keep late
         releaseState = {
           id: 888,
           ...p,
-          html_url: 'https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/tag/v6.0.0',
+          html_url: 'https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/tag/v7.0.0',
           upload_url: `http://127.0.0.1:${server.address().port}/upload/888{?name,label}`,
         };
         events.push({ type: 'create', draft: p.draft });
@@ -917,10 +850,10 @@ test('prepare-assets and publish handle 6.0.0 Store MSI atomically and keep late
           },
         },
       );
-      const msiUpload = events.find((e) => e.type === 'upload' && e.name === names.storeMsiUnsigned);
-      assert.ok(msiUpload, 'Expected Store MSI to be uploaded in the same release');
-      assert.equal(msiUpload.draftAtUpload, true);
-      assert.equal(msiUpload.contentType, 'application/x-msi');
+      const captureUpload = events.find((e) => e.type === 'upload' && e.name === names.storeMsixCapture);
+      assert.ok(captureUpload, 'Expected Store MSIX-Capture EXE to be uploaded in the same release');
+      assert.equal(captureUpload.draftAtUpload, true);
+      assert.equal(captureUpload.contentType, 'application/vnd.microsoft.portable-executable');
       assert.equal(events[events.length - 1].draft, false);
     } finally {
       server.closeAllConnections?.();
@@ -930,253 +863,3 @@ test('prepare-assets and publish handle 6.0.0 Store MSI atomically and keep late
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
-
-test('inspect-msi validates CLI arguments, rejects bad MSI headers, and removes COM reflection calls', async () => {
-  const releaseDir = path.dirname(fileURLToPath(import.meta.url));
-  const cliPath = path.join(releaseDir, 'cli.mjs');
-  const helperPath = path.join(releaseDir, 'read-msi-metadata.ps1');
-  const workflowPath = path.resolve(releaseDir, '../../.github/workflows/release.yml');
-
-  assert.ok(fs.existsSync(helperPath), 'Shared read-msi-metadata.ps1 helper must exist');
-  for (const filePath of [cliPath, helperPath, workflowPath]) {
-    const content = fs.readFileSync(filePath, 'utf8');
-    assert.doesNotMatch(
-      content,
-      /InvokeMember\s*\(/,
-      `Found fragile reflection InvokeMember call in ${filePath}`,
-    );
-  }
-
-  await assert.rejects(
-    () => execFileAsync(process.execPath, [cliPath, 'unknown-cmd']),
-    /inspect-msi/,
-  );
-  await assert.rejects(
-    () => execFileAsync(process.execPath, [cliPath, 'inspect-msi', '--version', '6.0.0']),
-    /--path is required/,
-  );
-  await assert.rejects(
-    () => execFileAsync(process.execPath, [cliPath, 'inspect-msi', '--path', 'dummy.msi']),
-    /--version is required/,
-  );
-  await assert.rejects(
-    () => execFileAsync(process.execPath, [cliPath, 'inspect-msi', '--path', 'dummy.msi', '--version', 'bad']),
-    /Invalid semantic version/,
-  );
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'imd-inspect-cli-'));
-  try {
-    const truncated = path.join(tmpDir, 'truncated.msi');
-    fs.writeFileSync(truncated, OLE_COMPOUND_MAGIC.subarray(0, 4));
-    await assert.rejects(
-      () =>
-        execFileAsync(process.execPath, [
-          cliPath,
-          'inspect-msi',
-          '--path',
-          truncated,
-          '--version',
-          '6.0.0',
-          '--skip-msi-metadata-check',
-          'true',
-        ]),
-      /too small/,
-    );
-
-    const valid = path.join(tmpDir, "Intense's Test 6.0.0.msi");
-    fs.writeFileSync(valid, Buffer.concat([OLE_COMPOUND_MAGIC, Buffer.alloc(64)]));
-    const { stdout } = await execFileAsync(process.execPath, [
-      cliPath,
-      'inspect-msi',
-      '--path',
-      valid,
-      '--version',
-      '6.0.0',
-      '--skip-msi-metadata-check',
-      'true',
-    ]);
-    assert.match(stdout, /Verified MSI file:/);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test(
-  'Windows COM helper reads real MSI Property table via inspect-msi and prepare-assets',
-  { skip: process.platform !== 'win32' },
-  async () => {
-    const releaseDir = path.dirname(fileURLToPath(import.meta.url));
-    const cliPath = path.join(releaseDir, 'cli.mjs');
-    const helperPath = path.join(releaseDir, 'read-msi-metadata.ps1');
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "imd-win-com's "));
-    const creatorScript = path.join(tmpDir, 'create-msi.ps1');
-    fs.writeFileSync(
-      creatorScript,
-      [
-        'param([string]$Path, [string]$JsonProps)',
-        "$ErrorActionPreference = 'Stop'",
-        '$props = $JsonProps | ConvertFrom-Json',
-        '$inst = New-Object -ComObject WindowsInstaller.Installer',
-        '$db = $null',
-        '$view = $null',
-        'try {',
-        '  $db = $inst.OpenDatabase($Path, [int]3)',
-        '  $view = $db.OpenView("CREATE TABLE `Property` (`Property` CHAR(72) NOT NULL, `Value` LONGCHAR NOT NULL LOCALIZABLE PRIMARY KEY `Property`)")',
-        '  $view.Execute()',
-        '  $view.Close()',
-        '  [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)',
-        '  $view = $null',
-        '  foreach ($p in $props.PSObject.Properties) {',
-        '    $v = $db.OpenView("INSERT INTO `Property` (`Property`, `Value`) VALUES (\'$($p.Name)\', \'$($p.Value)\')")',
-        '    $v.Execute()',
-        '    $v.Close()',
-        '    [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($v)',
-        '  }',
-        '  $db.Commit()',
-        '} finally {',
-        '  if ($null -ne $view) { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($view) }',
-        '  if ($null -ne $db) { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($db) }',
-        '  if ($null -ne $inst) { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($inst) }',
-        '}',
-      ].join('\n'),
-      'utf8',
-    );
-
-    const createMsi = async (fileName, props) => {
-      const msiPath = path.join(tmpDir, fileName);
-      await execFileAsync('pwsh', [
-        '-NoProfile',
-        '-NonInteractive',
-        '-File',
-        creatorScript,
-        '-Path',
-        msiPath,
-        '-JsonProps',
-        JSON.stringify(props),
-      ]);
-      return msiPath;
-    };
-
-    try {
-      const validMsi = await createMsi("Intense's Media Downloader_6.0.0_x64.msi", {
-        ProductName: 'Intense Media Downloader',
-        Manufacturer: 'Intense Softwares',
-        ProductVersion: '6.0.0',
-        UpgradeCode: MICROSOFT_STORE_UPGRADE_CODE,
-      });
-
-      const okRes = await execFileAsync(process.execPath, [
-        cliPath,
-        'inspect-msi',
-        '--path',
-        validMsi,
-        '--version',
-        '6.0.0',
-      ]);
-      assert.match(okRes.stdout, /Verified MSI file:/);
-      assert.match(okRes.stdout, /Verified MSI metadata:/);
-      assert.match(okRes.stdout, /ProductName="Intense Media Downloader"/);
-      assert.match(okRes.stdout, /ProductVersion="6\.0\.0"/);
-
-      await assert.rejects(
-        () =>
-          execFileAsync(process.execPath, [
-            cliPath,
-            'inspect-msi',
-            '--path',
-            validMsi,
-            '--version',
-            '6.0.1',
-          ]),
-        /ProductVersion mismatch/,
-      );
-
-      const fourPartMsi = await createMsi('FourPart_6.0.0.0.msi', {
-        ProductName: 'Intense Media Downloader',
-        Manufacturer: 'Intense Softwares',
-        ProductVersion: '6.0.0.0',
-        UpgradeCode: MICROSOFT_STORE_UPGRADE_CODE,
-      });
-      const fourPartRes = await execFileAsync(process.execPath, [
-        cliPath,
-        'inspect-msi',
-        '--path',
-        fourPartMsi,
-        '--version',
-        '6.0.0',
-      ]);
-      assert.match(fourPartRes.stdout, /ProductVersion="6\.0\.0\.0"/);
-
-      const missingPropMsi = await createMsi('MissingUpgradeCode_6.0.0.msi', {
-        ProductName: 'Intense Media Downloader',
-        Manufacturer: 'Intense Softwares',
-        ProductVersion: '6.0.0',
-      });
-      await assert.rejects(
-        () =>
-          execFileAsync(process.execPath, [
-            cliPath,
-            'inspect-msi',
-            '--path',
-            missingPropMsi,
-            '--version',
-            '6.0.0',
-          ]),
-        /missing required property 'UpgradeCode'/,
-      );
-
-      // Direct helper check on missing path writes diagnostics to stderr and nothing to stdout.
-      await assert.rejects(
-        () =>
-          execFileAsync('pwsh', [
-            '-NoProfile',
-            '-NonInteractive',
-            '-File',
-            helperPath,
-            '-Path',
-            path.join(tmpDir, 'does-not-exist.msi'),
-          ]),
-        (err) => err.stdout.trim() === '' && /not found/i.test(err.stderr),
-      );
-
-      // prepare-assets end-to-end on Windows WITHOUT --skip-msi-metadata-check.
-      const nsisDir = path.join(tmpDir, 'nsis');
-      const msiDir = path.join(tmpDir, 'msi');
-      const outDir = path.join(tmpDir, 'out');
-      fs.mkdirSync(nsisDir, { recursive: true });
-      fs.mkdirSync(msiDir, { recursive: true });
-      fs.writeFileSync(path.join(nsisDir, 'Intense Media Downloader_6.0.0_x64-setup.exe'), 'NSIS_EXE');
-      fs.writeFileSync(path.join(nsisDir, 'Intense Media Downloader_6.0.0_x64-setup.exe.sig'), 'mock-sig');
-      const portableZip = path.join(tmpDir, 'portable.zip');
-      fs.writeFileSync(portableZip, 'PORTABLE_ZIP');
-      fs.copyFileSync(validMsi, path.join(msiDir, 'Intense Media Downloader_6.0.0_x64_en-US.msi'));
-
-      const prepRes = await execFileAsync(
-        process.execPath,
-        [
-          cliPath,
-          'prepare-assets',
-          '--version',
-          '6.0.0',
-          '--source-sha',
-          '4'.repeat(40),
-          '--installer-dir',
-          nsisDir,
-          '--portable-zip',
-          portableZip,
-          '--msi-dir',
-          msiDir,
-          '--msi-signed',
-          'false',
-          '--out-dir',
-          outDir,
-        ],
-        { env: { ...process.env, GITHUB_TOKEN: '' } },
-      );
-      assert.match(prepRes.stdout, /Verified MSI metadata:/);
-      assert.ok(fs.existsSync(path.join(outDir, assetNamesForVersion('6.0.0').storeMsiUnsigned)));
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  },
-);

@@ -157,7 +157,7 @@ pub struct AppSettings {
     pub libreoffice_path: String,
     pub libvips_path: String,
 
-    // Social Media Downloader (Instagram, Threads, Facebook)
+    // Social Media Downloader (Instagram, Threads, Facebook, X, compatible public media pages)
     pub social_public_resolution_enabled: bool,
     pub social_oembed_enabled: bool,
     pub social_preview_cache_enabled: bool,
@@ -175,6 +175,48 @@ pub struct AppSettings {
     pub social_auth_enabled: bool,
     pub active_social_cookie_profile_id: Option<String>,
     pub social_output_dir: String,
+
+    // v7.0.0: Background & Tray behavior
+    pub minimize_to_tray_on_close_active: bool,
+    pub minimize_to_tray_on_close_always: bool,
+    pub resume_after_restart: bool,
+
+    // v7.0.0: Notifications & Quiet Hours
+    pub notify_progress_enabled: bool,
+    pub notify_progress_interval_secs: u64,
+    pub notify_queue_started: bool,
+    pub notify_quiet_hours_enabled: bool,
+    pub notify_quiet_start: String,
+    pub notify_quiet_end: String,
+
+    // v7.0.0: Footer System Metrics & Performance
+    pub show_footer_metrics: bool,
+    pub show_footer_speed: bool,
+    pub show_footer_ram: bool,
+    pub show_footer_cpu: bool,
+    pub metrics_sample_interval_ms: u64,
+    pub thumbnail_cache_mb: u64,
+    pub ui_refresh_interval_ms: u64,
+
+    // v7.0.0: Accessibility
+    pub high_contrast: bool,
+    pub reduced_motion: bool,
+    pub ui_scale_percent: u32,
+
+    // v7.0.0: Dependencies UX
+    pub dep_auto_prompt_missing: bool,
+
+    // v7.0.0: X & Generic public media-page adapters
+    pub x_public_only: bool,
+    pub x_max_profile_items: usize,
+    pub x_default_media_filter: String, // "all" | "images" | "videos"
+    pub x_folder_template: String,
+    pub active_x_cookie_profile_id: Option<String>,
+    pub generic_page_max_items: usize,
+    pub generic_page_max_pages: usize,
+    pub generic_page_concurrency: usize,
+    pub generic_page_host_cooldown_ms: u64,
+    pub generic_page_folder_template: String,
 }
 
 impl Default for AppSettings {
@@ -319,6 +361,42 @@ impl Default for AppSettings {
             social_auth_enabled: false,
             active_social_cookie_profile_id: None,
             social_output_dir: String::new(),
+
+            minimize_to_tray_on_close_active: true,
+            minimize_to_tray_on_close_always: false,
+            resume_after_restart: true,
+
+            notify_progress_enabled: true,
+            notify_progress_interval_secs: 3,
+            notify_queue_started: false,
+            notify_quiet_hours_enabled: false,
+            notify_quiet_start: "22:00".to_string(),
+            notify_quiet_end: "07:00".to_string(),
+
+            show_footer_metrics: true,
+            show_footer_speed: true,
+            show_footer_ram: true,
+            show_footer_cpu: true,
+            metrics_sample_interval_ms: 2000,
+            thumbnail_cache_mb: 64,
+            ui_refresh_interval_ms: 250,
+
+            high_contrast: false,
+            reduced_motion: false,
+            ui_scale_percent: 100,
+
+            dep_auto_prompt_missing: true,
+
+            x_public_only: false,
+            x_max_profile_items: 200,
+            x_default_media_filter: "all".to_string(),
+            x_folder_template: "x/{author}/{date}_{post_id}".to_string(),
+            active_x_cookie_profile_id: None,
+            generic_page_max_items: 200,
+            generic_page_max_pages: 20,
+            generic_page_concurrency: 2,
+            generic_page_host_cooldown_ms: 1200,
+            generic_page_folder_template: "media/{author}/{date}_{post_id}".to_string(),
         }
     }
 }
@@ -441,6 +519,25 @@ impl AppSettings {
         self.recent_output_dirs = dedup;
         if self.match_review_threshold >= self.match_auto_threshold {
             self.match_review_threshold = (self.match_auto_threshold - 0.15).max(0.30);
+        }
+        self.notify_progress_interval_secs = self.notify_progress_interval_secs.clamp(1, 30);
+        self.metrics_sample_interval_ms = self.metrics_sample_interval_ms.clamp(1000, 10_000);
+        self.thumbnail_cache_mb = self.thumbnail_cache_mb.clamp(16, 512);
+        self.ui_refresh_interval_ms = self.ui_refresh_interval_ms.clamp(100, 2000);
+        self.ui_scale_percent = self.ui_scale_percent.clamp(90, 150);
+        self.x_max_profile_items = self.x_max_profile_items.clamp(10, 5000);
+        if !["all", "images", "videos"].contains(&self.x_default_media_filter.as_str()) {
+            self.x_default_media_filter = "all".to_string();
+        }
+        if self.x_folder_template.trim().is_empty() {
+            self.x_folder_template = "x/{author}/{date}_{post_id}".to_string();
+        }
+        self.generic_page_max_items = self.generic_page_max_items.clamp(10, 5000);
+        self.generic_page_max_pages = self.generic_page_max_pages.clamp(1, 200);
+        self.generic_page_concurrency = self.generic_page_concurrency.clamp(1, 6);
+        self.generic_page_host_cooldown_ms = self.generic_page_host_cooldown_ms.clamp(250, 15_000);
+        if self.generic_page_folder_template.trim().is_empty() {
+            self.generic_page_folder_template = "media/{author}/{date}_{post_id}".to_string();
         }
     }
 

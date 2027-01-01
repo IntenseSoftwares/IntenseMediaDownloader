@@ -8,12 +8,15 @@
 //! - Expiring signed CDN URLs are never persisted permanently in SQLite or sidecar metadata.
 //! - Uses the application's single centralized `JobScheduler` and existing `converter` engine.
 
+pub mod adapter;
 pub mod combine;
+pub mod generic_adapter;
 pub mod html_parser;
 pub mod oembed;
 pub mod providers;
 pub mod service;
 pub mod url;
+pub mod x_provider;
 
 use crate::converter::registry::ConversionOptions;
 use crate::models::{utc_now_iso, ConflictPolicy};
@@ -25,6 +28,8 @@ pub enum SocialPlatform {
     Instagram,
     Threads,
     Facebook,
+    X,
+    GenericWeb,
 }
 
 impl SocialPlatform {
@@ -33,6 +38,8 @@ impl SocialPlatform {
             Self::Instagram => "instagram",
             Self::Threads => "threads",
             Self::Facebook => "facebook",
+            Self::X => "x",
+            Self::GenericWeb => "generic_web",
         }
     }
 
@@ -41,6 +48,8 @@ impl SocialPlatform {
             Self::Instagram => "Instagram",
             Self::Threads => "Threads",
             Self::Facebook => "Facebook",
+            Self::X => "X",
+            Self::GenericWeb => "Public Media Page",
         }
     }
 }

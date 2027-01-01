@@ -2037,4 +2037,24 @@ pub struct TutorialState {
     pub full_tutorial_completed: bool,
     pub completed_tutorials: Vec<String>,
     pub last_tutorial_version: Option<String>,
+    pub dep_setup_completed: bool,
+    pub dep_setup_skipped: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SessionStatusSummary {
+    pub session_id: String,
+    pub collection_name: String,
+    pub status: String,
+    pub total_jobs: usize,
+    pub completed_jobs: usize,
+    pub skipped_jobs: usize,
+    pub failed_jobs: usize,
+    pub review_jobs: usize,
+    pub active_jobs: usize,
+    pub paused_jobs: usize,
+    pub cancelled_jobs: usize,
+    pub output_dir: String,
+    pub source_provider: String,
+    pub updated_at: String,
 }

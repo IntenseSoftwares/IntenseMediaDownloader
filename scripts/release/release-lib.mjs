@@ -36,11 +36,10 @@ const CORE_VERSION_FILES = [
 
 export const STABLE_INSTALLER_ALIAS = 'Intense-Media-Downloader-Windows-x64-setup.exe';
 export const STABLE_PORTABLE_ALIAS = 'Intense-Media-Downloader-Windows-x64-Portable.zip';
-export const MICROSOFT_STORE_MSI_MIN_VERSION = '6.0.0';
+export const MICROSOFT_STORE_MSIX_CAPTURE_MIN_VERSION = '7.0.0';
 export const MICROSOFT_STORE_PRODUCT_NAME = 'Intense Media Downloader';
 export const MICROSOFT_STORE_PUBLISHER = 'Intense Softwares';
-export const MICROSOFT_STORE_UPGRADE_CODE = '{B6A67BB2-93B8-5421-A3F4-99169FEDFBBA}';
-export const OLE_COMPOUND_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+export const PE_MZ_MAGIC = Buffer.from([0x4d, 0x5a]);
 
 export function assetNamesForVersion(version) {
   const clean = normalizeVersion(version);
@@ -50,36 +49,19 @@ export function assetNamesForVersion(version) {
     signature: `Intense-Media-Downloader-${clean}-Windows-x64-setup.exe.sig`,
     portableZip: `Intense-Media-Downloader-${clean}-Windows-x64-Portable.zip`,
     portableZipLatest: STABLE_PORTABLE_ALIAS,
-    storeMsi: `Intense-Media-Downloader-${clean}-Windows-x64-Microsoft-Store.msi`,
-    storeMsiUnsigned: `Intense-Media-Downloader-${clean}-Windows-x64-Microsoft-Store-UNSIGNED.msi`,
+    storeMsixCapture: `Intense-Media-Downloader-${clean}-Windows-x64-MSIX-Capture-setup.exe`,
     updaterManifest: 'latest.json',
     releaseNotes: `Intense-Media-Downloader-${clean}-Release-Notes.md`,
     checksums: 'SHA256SUMS.txt',
   };
 }
 
-export function shouldRequireStoreMsi(version, includeStoreMsi) {
-  if (typeof includeStoreMsi === 'boolean') return includeStoreMsi;
-  return compareSemver(normalizeVersion(version), MICROSOFT_STORE_MSI_MIN_VERSION) >= 0;
+export function shouldRequireStoreMsixCapture(version, includeStoreMsixCapture) {
+  if (typeof includeStoreMsixCapture === 'boolean') return includeStoreMsixCapture;
+  return compareSemver(normalizeVersion(version), MICROSOFT_STORE_MSIX_CAPTURE_MIN_VERSION) >= 0;
 }
 
-export function storeMsiAssetName(version, { signed = false } = {}) {
-  const names = assetNamesForVersion(version);
-  return signed ? names.storeMsi : names.storeMsiUnsigned;
-}
-
-export function findStoreMsiAsset(assets, version) {
-  const names = assetNamesForVersion(version);
-  const list = Array.isArray(assets) ? assets : [];
-  const signed = list.find((a) => a && a.name === names.storeMsi);
-  const unsigned = list.find((a) => a && a.name === names.storeMsiUnsigned);
-  if (signed && unsigned) return { asset: signed, signed: true, duplicate: true };
-  if (signed) return { asset: signed, signed: true, duplicate: false };
-  if (unsigned) return { asset: unsigned, signed: false, duplicate: false };
-  return null;
-}
-
-export function requiredAssetNames(version, { includeStoreMsi, storeMsiSigned } = {}) {
+export function requiredAssetNames(version, { includeStoreMsixCapture } = {}) {
   const names = assetNamesForVersion(version);
   const list = [
     names.installer,
@@ -89,61 +71,31 @@ export function requiredAssetNames(version, { includeStoreMsi, storeMsiSigned } 
     names.releaseNotes,
     names.checksums,
   ];
-  if (shouldRequireStoreMsi(version, includeStoreMsi)) {
-    list.push(storeMsiAssetName(version, { signed: Boolean(storeMsiSigned) }));
+  if (shouldRequireStoreMsixCapture(version, includeStoreMsixCapture)) {
+    list.push(names.storeMsixCapture);
   }
   return list;
 }
 
-export function isValidMsiFile(filePath) {
+export function isValidExeFile(filePath) {
   if (!fs.existsSync(filePath)) {
-    return { ok: false, reason: `MSI file does not exist: ${filePath}` };
+    return { ok: false, reason: `Executable file does not exist: ${filePath}` };
   }
   const stat = fs.statSync(filePath);
-  if (!stat.isFile() || stat.size < OLE_COMPOUND_MAGIC.length) {
-    return { ok: false, reason: `MSI file is empty or too small: ${filePath} (${stat.size} bytes)` };
+  if (!stat.isFile() || stat.size < 64) {
+    return { ok: false, reason: `Executable file is empty or too small: ${filePath} (${stat.size} bytes)` };
   }
   const fd = fs.openSync(filePath, 'r');
   try {
-    const header = Buffer.alloc(OLE_COMPOUND_MAGIC.length);
+    const header = Buffer.alloc(PE_MZ_MAGIC.length);
     const bytesRead = fs.readSync(fd, header, 0, header.length, 0);
-    if (bytesRead < OLE_COMPOUND_MAGIC.length || !header.equals(OLE_COMPOUND_MAGIC)) {
-      return { ok: false, reason: `File is not a valid Windows Installer (OLE/MSI) package: ${filePath}` };
+    if (bytesRead < PE_MZ_MAGIC.length || !header.equals(PE_MZ_MAGIC)) {
+      return { ok: false, reason: `File is not a valid Windows PE executable (missing MZ header): ${filePath}` };
     }
   } finally {
     fs.closeSync(fd);
   }
   return { ok: true, size: stat.size };
-}
-
-export function validateMsiMetadata(metadata, {
-  expectedVersion,
-  expectedProductName = MICROSOFT_STORE_PRODUCT_NAME,
-  expectedPublisher = MICROSOFT_STORE_PUBLISHER,
-  expectedUpgradeCode = MICROSOFT_STORE_UPGRADE_CODE,
-}) {
-  const errors = [];
-  const clean = normalizeVersion(expectedVersion);
-  const actualVer = String(metadata?.ProductVersion ?? '').trim();
-  const normActualVer = actualVer.replace(/\.0$/, '') === clean && /^\d+\.\d+\.\d+\.0$/.test(actualVer)
-    ? clean
-    : actualVer;
-  if (normActualVer !== clean) {
-    errors.push(`MSI ProductVersion mismatch: expected "${clean}", got "${actualVer || '<missing>'}".`);
-  }
-  const actualName = String(metadata?.ProductName ?? '').trim();
-  if (actualName !== expectedProductName) {
-    errors.push(`MSI ProductName mismatch: expected "${expectedProductName}", got "${actualName || '<missing>'}".`);
-  }
-  const actualPublisher = String(metadata?.Manufacturer ?? '').trim();
-  if (actualPublisher !== expectedPublisher) {
-    errors.push(`MSI Manufacturer mismatch: expected "${expectedPublisher}", got "${actualPublisher || '<missing>'}".`);
-  }
-  const actualUpgrade = String(metadata?.UpgradeCode ?? '').trim().toUpperCase();
-  if (actualUpgrade !== expectedUpgradeCode.toUpperCase()) {
-    errors.push(`MSI UpgradeCode mismatch: expected "${expectedUpgradeCode}", got "${actualUpgrade || '<missing>'}".`);
-  }
-  return { ok: errors.length === 0, errors };
 }
 
 export function parseSemver(raw) {
@@ -564,39 +516,18 @@ export function verifyVersionInRepo(rootDir, expectedVersion) {
   return { ok: mismatches.length === 0, mismatches, versions };
 }
 
-export function hasCompleteReleaseAssets(release, version, { includeStoreMsi, storeMsiSigned } = {}) {
-  const requireMsi = shouldRequireStoreMsi(version, includeStoreMsi);
-  const baseRequired = requiredAssetNames(version, { includeStoreMsi: false });
+export function hasCompleteReleaseAssets(release, version, { includeStoreMsixCapture } = {}) {
+  const required = requiredAssetNames(version, { includeStoreMsixCapture });
   const assets = Array.isArray(release?.assets) ? release.assets : [];
   const missing = [];
   const empty = [];
 
-  for (const name of baseRequired) {
+  for (const name of required) {
     const found = assets.find((a) => a.name === name);
     if (!found) {
       missing.push(name);
     } else if (!Number.isFinite(found.size) || found.size <= 0) {
       empty.push(name);
-    }
-  }
-
-  if (requireMsi) {
-    const names = assetNamesForVersion(version);
-    if (typeof storeMsiSigned === 'boolean') {
-      const expectedMsi = storeMsiAssetName(version, { signed: storeMsiSigned });
-      const found = assets.find((a) => a.name === expectedMsi);
-      if (!found) {
-        missing.push(expectedMsi);
-      } else if (!Number.isFinite(found.size) || found.size <= 0) {
-        empty.push(expectedMsi);
-      }
-    } else {
-      const msiMatch = findStoreMsiAsset(assets, version);
-      if (!msiMatch) {
-        missing.push(`${names.storeMsi} (or ${names.storeMsiUnsigned})`);
-      } else if (!Number.isFinite(msiMatch.asset.size) || msiMatch.asset.size <= 0) {
-        empty.push(msiMatch.asset.name);
-      }
     }
   }
 
@@ -926,8 +857,7 @@ export function buildReleaseNotes({
   previousTag = null,
   commits = [],
   githubGeneratedBody = '',
-  includeStoreMsi,
-  storeMsiSigned = false,
+  includeStoreMsixCapture,
   owner = DEFAULT_OWNER,
   repo = DEFAULT_REPO,
 }) {
@@ -981,29 +911,25 @@ export function buildReleaseNotes({
     );
   }
 
-  const showStoreMsi = shouldRequireStoreMsi(clean, includeStoreMsi);
-  const msiName = storeMsiAssetName(clean, { signed: storeMsiSigned });
-  const msiStatusLine = storeMsiSigned
-    ? `**Authenticode signed** and ready for the next manual Microsoft Partner Center submission step. (Not yet published on Microsoft Store.)`
-    : `**Unsigned (` + '`UNSIGNED`' + `)** — requires local Authenticode code signing with a trusted certificate before Microsoft Partner Center submission. (Not yet published on Microsoft Store.)`;
+  const showStoreCapture = shouldRequireStoreMsixCapture(clean, includeStoreMsixCapture);
 
   const downloadLines = [
     '## Downloads (Windows 10 / 11 x64)',
     '',
-    `- **Installer (Recommended):** \`${names.installer}\` — per-user NSIS installer with automatic signed updates enabled.`,
+    `- **Installer (Recommended):** \`${names.installer}\` — per-user NSIS installer with automatic signed GitHub updates enabled.`,
     `- **Portable ZIP:** \`${names.portableZip}\` — extract to any writable folder and run \`intense-media-downloader.exe\`.`,
-    `- **Updater Manifest & Signature:** \`${names.updaterManifest}\` and \`${names.signature}\` — used automatically by installed NSIS copies of ${APP_NAME}.`,
+    `- **Updater Manifest & Signature:** \`${names.updaterManifest}\` and \`${names.signature}\` — used automatically by installed GitHub NSIS copies of ${APP_NAME}.`,
     `- **Release Notes & Checksums:** \`${names.releaseNotes}\` and \`${names.checksums}\`.`,
   ];
 
-  if (showStoreMsi) {
+  if (showStoreCapture) {
     downloadLines.push(
       '',
-      '### Microsoft Store submission MSI',
+      '### Microsoft Store MSIX Packaging Tool capture installer',
       '',
-      `- **Asset:** \`${msiName}\` (publicly downloadable from this public repository release; **not** the recommended normal GitHub download — normal Windows users should use the NSIS installer or Portable ZIP above).`,
-      `- **Status:** ${msiStatusLine}`,
-      '- **WebView2 & updates:** Bundles the offline WebView2 installer as required by Tauri\'s Microsoft Store EXE/MSI guidance. In-app GitHub self-updates are disabled in this build because Microsoft Store manages updates for Store-distributed copies.',
+      `- **Asset:** \`${names.storeMsixCapture}\` (**not** the normal GitHub installer and **not** a final Store-signed MSIX package).`,
+      '- **Purpose:** Compiled with the `microsoft-store` feature so in-app GitHub self-updates are completely disabled. Use it as the installer input to Microsoft\'s MSIX Packaging Tool on a clean Windows VM; Microsoft Store handles production MSIX signing after certification.',
+      '- **MSI removed:** Starting with v7.0.0, unsigned/signed MSI assets are no longer generated or published. See `docs/MICROSOFT_STORE_BUILD.md` for capture, WACK testing, and Partner Center notes.',
     );
   }
 

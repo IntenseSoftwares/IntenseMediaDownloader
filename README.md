@@ -18,7 +18,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 </p>
 
 <p>
-  <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v6.0.1)</strong></a>
+  <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v7.0.0)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/">Product Website</a>
   &nbsp;·&nbsp;
@@ -40,7 +40,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 
 <br>
 
-<img src="docs/assets/imd-readme-hero.svg" alt="Intense Media Downloader v6.0.1 — Abstract Liquid Glass ecosystem illustration" width="100%">
+<img src="docs/assets/imd-readme-hero.svg" alt="Intense Media Downloader v7.0.0 — Abstract Liquid Glass ecosystem illustration" width="100%">
 
 </div>
 
@@ -58,7 +58,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 
 | Edition | Platform & Package ID | Distribution | Key Capabilities |
 | :--- | :--- | :--- | :--- |
-| **Windows Desktop** | Windows 10 & 11 (x64)<br>`com.intensesoftwares.mediadownloader` | [Installer (`.exe`)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-setup.exe) · [Portable (`.zip`)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-Portable.zip) | Full Tauri 2 / Rust / Svelte 5 app: Spotify lookup, YouTube / YouTube Music, Audio **Direct Download** (exact URL, bypasses song matching; not for Spotify links), public Instagram / Threads / Facebook, bulk Telegram imports, direct HTTP/HTTPS & HLS, local converter, Music Library, **Liquid Glass** theme, signed auto-updates, native notification sounds, and Device Connect. |
+| **Windows Desktop** | Windows 10 & 11 (x64)<br>`com.intensesoftwares.mediadownloader` | [Installer (`.exe`)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-setup.exe) · [Portable (`.zip`)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-Portable.zip) | Full Tauri 2 / Rust / Svelte 5 app: Spotify lookup, YouTube / YouTube Music, Audio **Direct Download**, public Instagram / Facebook / Threads / X + additional compatible public media pages, bulk Telegram imports, direct HTTP/HTTPS & HLS, local converter, Music Library, **Liquid Glass** & High Contrast themes, one-click tool setup/updates, taskbar progress, tray & single-instance handoff, footer resource metrics, Settings Search, signed quiet auto-updates, native notification sounds, and Device Connect. |
 | **Intense Media Downloader +**<br>*(Android Uncensored)* | Android 8.0+ (API 26–35)<br>`com.intensesoftwares.intensemediadownloader.uncensored` | [APK (GitHub Releases)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Plus-Android-Uncensored.apk) *(CI-built)* | Native Jetpack Compose app with **`IMD+`** icon, saving to public `Download/IMD/`. Includes `youtubedl-android` (`yt-dlp` + FFmpeg), Spotify lookup, Audio **Direct Download** (exact URL, `--no-playlist`), direct/M3U8 downloads, bulk export parsing, offline converter, audio-only Music Library scan, **Liquid Glass** theme, custom notification sounds, and Device Connect. |
 | **Intense Media Downloader**<br>*(Android Play Store)* | Android 8.0+ (API 26–36)<br>`com.intensesoftwares.intensemediadownloader` | [Google Play Testing Access](#android-play-store-intense-media-downloader) *(manual Android Studio builds — never built in CI)* | Full-parity Android edition with minimal one-input UX, full queue/history/pause/resume/retry, `yt-dlp` + FFmpeg, Spotify lookup, Audio **Direct Download** (exact URL, `--no-playlist`), bulk imports, offline tools, **Liquid Glass** theme, notifications, occasional Google Play In-App Review prompts, and background-capable Device Connect. |
 
@@ -74,7 +74,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 
 1. Download the **[NSIS Installer (`.exe`)](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-setup.exe)** (per-user install, signed in-app auto-updates) or **[Portable ZIP](https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest/download/Intense-Media-Downloader-Windows-x64-Portable.zip)**.
 2. Run the installer or extract the ZIP and open `intense-media-downloader.exe`.
-3. Open **Settings → Updates & Dependencies** to verify **yt-dlp**, **Deno**, **FFmpeg**, and **FFprobe** report **Ready**.
+3. Complete the **Set up your download tools** panel right after the welcome tutorial (or use the inline one-click update banners on any page) to verify **yt-dlp**, **Deno**, **FFmpeg**, and **FFprobe** report **Ready**.
 
 ### Android Uncensored (`Intense Media Downloader +` APK)
 
@@ -98,9 +98,9 @@ Published on Google Play! While testing access is active, follow these three ste
 
 To build from source, open `Android/PlayStore/` directly in Android Studio (`compileSdk/targetSdk 36`, JDK 17/21), configure a local `keystore.properties` (or `IMD_PLAYSTORE_*` env vars), and run `.\build-release.ps1 -RequireSigning`. See [PLAY_STORE_RELEASE_CHECKLIST.md](Android/PlayStore/PLAY_STORE_RELEASE_CHECKLIST.md).
 
-### Microsoft Store Submission MSI (Windows)
+### Microsoft Store MSIX Capture Installer (Windows)
 
-Each `v6.0.0+` GitHub Release also attaches an offline-WebView2 Windows x64 MSI (`Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi` when Authenticode signing secrets are not configured, or without `-UNSIGNED` once signed) intended for manual Microsoft Partner Center submission. **Normal GitHub Windows users should use the NSIS installer or Portable ZIP above.** See [docs/MICROSOFT_STORE_BUILD.md](docs/MICROSOFT_STORE_BUILD.md) and the genuine desktop screenshots & captions in [store-assets/microsoft-store/screenshots/](store-assets/microsoft-store/screenshots/README.md).
+Starting with `v7.0.0`, MSI packages are no longer generated or published. Each GitHub Release attaches a separate Store-mode NSIS capture installer (`Intense-Media-Downloader-<version>-Windows-x64-MSIX-Capture-setup.exe`) built with `--features microsoft-store` (GitHub self-updates disabled) as an input to Microsoft's **MSIX Packaging Tool** on a clean Windows VM. Microsoft Store applies production MSIX signing after certification. **Normal GitHub Windows users should use the NSIS installer or Portable ZIP above.** See [docs/MICROSOFT_STORE_BUILD.md](docs/MICROSOFT_STORE_BUILD.md).
 
 ---
 
@@ -109,7 +109,9 @@ Each `v6.0.0+` GitHub Release also attaches an offline-WebView2 Windows x64 MSI 
 - **Liquid Glass Theme (All Editions):** Translucent layered theme alongside **System**, **Light**, and **Dark**, with accessible high-contrast / non-blur fallbacks (plus 3 accents on Windows).
 - **Clean Edition Branding:** Base dot-free `IMD` mark on Windows, Play Store, and the website; dedicated integrated `IMD+` vector adaptive icon on Android Uncensored +.
 - **Universal One-Input Workflow (Play Store):** Minimal 5-tab layout (**Home**, **Queue**, **Tools**, **Connect**, **Settings**). Paste a link, tap **Download**, and let the app inspect, route, pause/resume, manage history, and save to `Download/IntenseMediaDownloader/` (or app storage) without broad storage permissions.
-- **Music, Video & Social (Windows & Uncensored +):** Spotify public metadata matching, YouTube Music native collection resolution, public Instagram/Threads/Facebook extraction (optional DPAPI-encrypted cookies on Windows only), and video output (`MP4`, `MKV`, `WebM`).
+- **Music, Video & Social (Windows & Uncensored +):** Spotify public metadata matching, YouTube Music native collection resolution, public Instagram, Facebook, Threads, and X extraction plus additional compatible public media pages (optional DPAPI-encrypted browser/session cookies on Windows only; no raw token input or access-control bypasses), and video output (`MP4`, `MKV`, `WebM`).
+- **Large-Queue Performance & Background Execution (Windows):** Native Rust workers independent of WebView visibility, O(1) SQLite transitions, coalesced progress batches, virtualized large queue lists, truthful discovery counts, monotonic EWMA speed/ETA, native `ITaskbarList3` taskbar progress, close-to-tray + single-instance window restore, and live app-only footer RAM/CPU/speed telemetry.
+- **One-Click Dependencies, Settings Search & Accessibility:** Post-tutorial download-tools setup panel, inline page update banners (including outdated `yt-dlp` >90 days), quiet per-user GitHub auto-updates relaunching in the foreground, throttled anti-spam notifications with quiet hours, rounded dropdowns across all themes, Settings Search, High Contrast / `forced-colors`, reduced motion, and UI scaling.
 - **Direct HTTPS, Non-DRM HLS & Bulk Import:** SSRF-guarded HTTPS downloads and finite non-DRM HLS across all editions (byte-range + separate non-DRM audio muxing on Play Store); in-memory `.zip`, HTML, JSON, CSV, TXT link import without executing scripts.
 - **Local Converters:** 100% offline conversion — full desktop suite on Windows, bundled FFmpeg + image/archive tools on Uncensored +, and zero-binary Android codec (`M4A`, `WAV`, `MP4`) + image (`PNG`, `JPG`, `WebP`) + archive (`ZIP`, `TAR.GZ`) tools on Play Store.
 - **Device Connect (`IMD-DC-v1`, Local Wi-Fi):** Off by default. Zero-cloud LAN pairing via Argon2id PIN hashing, X25519 + Ed25519 handshake, 6-digit verification code, and ChaCha20-Poly1305 encryption. Receivers always re-classify URLs locally.
@@ -132,7 +134,7 @@ Each `v6.0.0+` GitHub Release also attaches an offline-WebView2 Windows x64 MSI 
 [Architecture](ARCHITECTURE.md) ·
 [Building](BUILDING.md) ·
 [Releases](docs/RELEASING.md) ·
-[Microsoft Store MSI](docs/MICROSOFT_STORE_BUILD.md) ·
+[Microsoft Store MSIX Guide](docs/MICROSOFT_STORE_BUILD.md) ·
 [Troubleshooting](TROUBLESHOOTING.md) ·
 [Security](SECURITY.md) ·
 [Changelog](CHANGELOG.md)

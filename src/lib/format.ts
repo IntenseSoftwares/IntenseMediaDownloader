@@ -55,6 +55,8 @@ export function providerLabel(provider: string): string {
     case 'instagram': return 'Instagram';
     case 'threads': return 'Threads';
     case 'facebook': return 'Facebook';
+    case 'x': return 'X';
+    case 'generic_web': return 'Public Media Page';
     case 'hls':
     case 'm3u8': return 'HLS / M3U8';
     case 'direct': return 'Direct HTTP';

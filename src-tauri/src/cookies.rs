@@ -28,6 +28,9 @@ const SOCIAL_DOMAINS: &[&str] = &[
     "fb.watch",
     "fbcdn.net",
     "meta.com",
+    "x.com",
+    "twitter.com",
+    "twimg.com",
 ];
 const DPAPI_PREFIX: &str = "IMDDPAPI1:";
 

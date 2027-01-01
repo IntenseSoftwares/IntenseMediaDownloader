@@ -186,7 +186,7 @@ jobs:
 
           "zip_path=$zipPath" >> $env:GITHUB_OUTPUT
 
-      - name: Preserve NSIS installer artifacts before Store MSI build
+      - name: Preserve NSIS installer artifacts before Store MSIX-Capture build
         id: nsis_stage
         if: steps.plan.outputs.action != 'skip'
         shell: pwsh
@@ -205,292 +205,67 @@ jobs:
           Get-ChildItem -Path $nsisStage -File | ForEach-Object { Write-Host "Staged NSIS artifact: $($_.Name) ($($_.Length) bytes)" }
           "nsis_dir=$nsisStage" >> $env:GITHUB_OUTPUT
 
-      - name: Build, inspect, and test Microsoft Store MSI (offline WebView2)
-        id: store_msi
+      - name: Build and verify Microsoft Store MSIX-Capture NSIS setup EXE
+        id: store_capture
         if: steps.plan.outputs.action != 'skip'
         shell: pwsh
         env:
-          WIN_SIGN_CERT_B64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
-          WIN_SIGN_CERT_PW: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}\imd-store-target
         run: |
           $ErrorActionPreference = "Stop"
           $ver = "${{ steps.plan.outputs.version }}"
 
-          # Check VBScript availability required by Tauri's WiX MSI bundler.
-          $cscript = Get-Command cscript.exe -ErrorAction SilentlyContinue
-          if (-not $cscript) {
-            Write-Host "Attempting to verify/enable Windows VBScript capability..."
-            $cap = Get-WindowsCapability -Online -Name "VBSCRIPT*" -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($cap -and $cap.State -ne "Installed") {
-              Add-WindowsCapability -Online -Name $cap.Name | Out-Null
-            }
+          # Verify effective merged Tauri config exposes exact Store product identity, publisher, NSIS target, and disabled updater artifacts.
+          $baseCfg = Get-Content -LiteralPath "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $storeCfg = Get-Content -LiteralPath "src-tauri/tauri.microsoftstore.conf.json" -Raw | ConvertFrom-Json
+          $effectiveProductName = [string]$baseCfg.productName
+          $effectivePublisher = if ($storeCfg.bundle -and $storeCfg.bundle.publisher) { [string]$storeCfg.bundle.publisher } else { [string]$baseCfg.bundle.publisher }
+          Write-Host "Effective Store config: productName=`"$effectiveProductName`", bundle.publisher=`"$effectivePublisher`""
+          if ($effectiveProductName -cne "Intense Media Downloader") {
+            throw "Effective productName mismatch: expected 'Intense Media Downloader', got '$effectiveProductName'."
           }
-          $cscript = Get-Command cscript.exe -ErrorAction SilentlyContinue
-          if (-not $cscript) {
-            throw "VBScript (cscript.exe) is required by Tauri's WiX MSI bundler and is missing on this runner."
+          if ($effectivePublisher -cne "Intense Softwares") {
+            throw "Effective Store bundle.publisher mismatch: expected 'Intense Softwares', got '$effectivePublisher'."
           }
-
-          $hasCertB64 = -not [string]::IsNullOrWhiteSpace($env:WIN_SIGN_CERT_B64)
-          $hasCertPw = -not [string]::IsNullOrWhiteSpace($env:WIN_SIGN_CERT_PW)
-          if ($hasCertB64 -xor $hasCertPw) {
-            throw "Incomplete Authenticode configuration: both WINDOWS_SIGN_CERT_BASE64 and WINDOWS_SIGN_CERT_PASSWORD must be configured together."
-          }
-          $hasCert = $hasCertB64 -and $hasCertPw
-          $pfxPath = $null
-          $signtool = $null
-          if ($hasCert) {
-            $pfxPath = Join-Path $env:RUNNER_TEMP "imd-codesign.pfx"
-            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WIN_SIGN_CERT_B64))
-            $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfxPath, $env:WIN_SIGN_CERT_PW)
-            try {
-              if (-not $cert.HasPrivateKey) {
-                throw "Configured WINDOWS_SIGN_CERT_BASE64 PFX does not contain a private key."
-              }
-              $nowUtc = [DateTime]::UtcNow
-              if ($cert.NotAfter.ToUniversalTime() -lt $nowUtc) {
-                throw "Configured WINDOWS_SIGN_CERT_BASE64 certificate expired on $($cert.NotAfter.ToUniversalTime().ToString('o'))."
-              }
-              if ($cert.NotBefore.ToUniversalTime() -gt $nowUtc) {
-                throw "Configured WINDOWS_SIGN_CERT_BASE64 certificate is not valid until $($cert.NotBefore.ToUniversalTime().ToString('o'))."
-              }
-              Write-Host "Validated Authenticode signing certificate PFX (expires $($cert.NotAfter.ToUniversalTime().ToString('yyyy-MM-dd')) UTC)."
-            } finally {
-              $cert.Dispose()
-            }
-            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue |
-              Where-Object { $_.FullName -match "\\x64\\" } |
-              Sort-Object FullName -Descending |
-              Select-Object -First 1 -ExpandProperty FullName
-            if (-not $signtool) { throw "signtool.exe not found on runner to sign with configured WINDOWS_SIGN_CERT_BASE64." }
+          if ($storeCfg.bundle.createUpdaterArtifacts -ne $false) {
+            throw "src-tauri/tauri.microsoftstore.conf.json must set bundle.createUpdaterArtifacts to false."
           }
 
-          try {
-            # Verify effective merged Tauri config exposes exact Store product identity & publisher.
-            $baseCfg = Get-Content -LiteralPath "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
-            $storeCfg = Get-Content -LiteralPath "src-tauri/tauri.microsoftstore.conf.json" -Raw | ConvertFrom-Json
-            $effectiveProductName = [string]$baseCfg.productName
-            $effectivePublisher = if ($storeCfg.bundle -and $storeCfg.bundle.publisher) { [string]$storeCfg.bundle.publisher } else { [string]$baseCfg.bundle.publisher }
-            Write-Host "Effective Store config: productName=`"$effectiveProductName`", bundle.publisher=`"$effectivePublisher`""
-            if ($effectiveProductName -cne "Intense Media Downloader") {
-              throw "Effective productName mismatch: expected 'Intense Media Downloader', got '$effectiveProductName'."
-            }
-            if ($effectivePublisher -cne "Intense Softwares") {
-              throw "Effective Store bundle.publisher mismatch: expected 'Intense Softwares', got '$effectivePublisher'."
-            }
-            if (-not $storeCfg.bundle -or [string]$storeCfg.bundle.publisher -cne "Intense Softwares") {
-              throw "src-tauri/tauri.microsoftstore.conf.json must explicitly set bundle.publisher to 'Intense Softwares'."
-            }
+          # Build Store-mode NSIS capture installer in an isolated Cargo target dir so it cannot cross-contaminate GitHub artifacts.
+          # No Authenticode certificate is required here; Microsoft Store handles production MSIX signing after certification.
+          npx tauri build --bundles nsis --features microsoft-store --config src-tauri/tauri.microsoftstore.conf.json
+          if ($LASTEXITCODE -ne 0) { throw "Store MSIX-Capture NSIS build failed with exit code $LASTEXITCODE" }
 
-            # Stage 1: build the Store-configured binary without bundling (microsoft-store disables GitHub self-updater).
-            npx tauri build --no-bundle --features microsoft-store --config src-tauri/tauri.microsoftstore.conf.json
-            if ($LASTEXITCODE -ne 0) { throw "Store binary build failed with exit code $LASTEXITCODE" }
-
-            $storeExe = "src-tauri/target/release/intense-media-downloader.exe"
-            if (-not (Test-Path $storeExe)) { throw "Expected Store executable missing: $storeExe" }
-
-            if ($hasCert) {
-              & $signtool sign /f $pfxPath /p $env:WIN_SIGN_CERT_PW /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 $storeExe
-              if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed for $storeExe" }
-              & $signtool verify /pa /v $storeExe
-              if ($LASTEXITCODE -ne 0) { throw "Authenticode verification failed for $storeExe" }
-            }
-
-            # Stage 2: bundle MSI with offline WebView2 installer and locked WiX upgrade code.
-            $bundleArgs = @("tauri", "bundle", "--bundles", "msi", "--features", "microsoft-store", "--config", "src-tauri/tauri.microsoftstore.conf.json")
-            if ($hasCert) { $bundleArgs += "--no-binary-patching" }
-            npx @bundleArgs
-            if ($LASTEXITCODE -ne 0) { throw "Store MSI bundling failed with exit code $LASTEXITCODE" }
-
-            $msiOutDir = "src-tauri/target/release/bundle/msi"
-            $msiFiles = Get-ChildItem -Path $msiOutDir -Filter "*.msi" -File -ErrorAction SilentlyContinue
-            if (-not $msiFiles -or $msiFiles.Count -ne 1) {
-              throw "Expected exactly 1 generated MSI in $msiOutDir, found: $(($msiFiles.Name) -join ', ')"
-            }
-            $generatedMsi = $msiFiles[0].FullName
-
-            $msiStage = Join-Path $env:RUNNER_TEMP "imd-msi-stage"
-            Remove-Item -Recurse -Force $msiStage -ErrorAction SilentlyContinue
-            New-Item -ItemType Directory -Force -Path $msiStage | Out-Null
-            $stagedMsi = Join-Path $msiStage $msiFiles[0].Name
-            Copy-Item -Path $generatedMsi -Destination $stagedMsi -Force
-
-            $msiSigned = "false"
-            if ($hasCert) {
-              & $signtool sign /f $pfxPath /p $env:WIN_SIGN_CERT_PW /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 $stagedMsi
-              if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed for $stagedMsi" }
-              & $signtool verify /pa /v $stagedMsi
-              if ($LASTEXITCODE -ne 0) { throw "Authenticode verification failed for $stagedMsi" }
-              $msiSigned = "true"
-            } else {
-              Write-Host "::warning::No trusted Windows Authenticode signing certificate configured. Labeling Store MSI as UNSIGNED."
-            }
-
-            # Inspect MSI header and metadata via the shared CLI inspector and PowerShell COM helper.
-            node scripts/release/cli.mjs inspect-msi --path $stagedMsi --version $ver
-            if ($LASTEXITCODE -ne 0) {
-              throw "Microsoft Store MSI metadata inspection failed with exit code $LASTEXITCODE"
-            }
-            $msiMetaJson = pwsh -NoProfile -NonInteractive -File "scripts/release/read-msi-metadata.ps1" -Path $stagedMsi
-            $msiMeta = $msiMetaJson | ConvertFrom-Json
-            $msiProductCode = if ($msiMeta.PSObject.Properties['ProductCode']) { [string]$msiMeta.ProductCode } else { "" }
-            Write-Host "MSI ProductCode=$msiProductCode"
-
-            # Test silent install and uninstall on the disposable runner using Microsoft's documented /qn switch.
-            function Assert-MsiExecExitCode {
-              param([int]$ExitCode, [string]$Action, [string]$LogPath)
-              if ($ExitCode -eq 0) {
-                Write-Host "Silent MSI $Action succeeded (exit code 0)."
-                return
-              }
-              if ($ExitCode -eq 3010) {
-                Write-Host "::warning::Silent MSI $Action succeeded with reboot required (exit code 3010 / ERROR_SUCCESS_REBOOT_REQUIRED)."
-                return
-              }
-              Write-Host "Last 60 lines of MSI $Action log ($LogPath):"
-              Get-Content -LiteralPath $LogPath -Tail 60 -ErrorAction SilentlyContinue | Write-Host
-              throw "Silent MSI $Action failed with exit code $ExitCode"
-            }
-
-            function Get-AllUninstallEntries {
-              $roots = @(
-                @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"; View = "HKLM64" },
-                @{ Path = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"; View = "HKLM32" },
-                @{ Path = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"; View = "HKCU" }
-              )
-              $all = @()
-              foreach ($r in $roots) {
-                $items = Get-ItemProperty -Path $r.Path -ErrorAction SilentlyContinue
-                foreach ($item in $items) {
-                  $all += [pscustomobject]@{
-                    View = $r.View
-                    PSPath = $item.PSPath
-                    PSChildName = $item.PSChildName
-                    DisplayName = [string]$item.DisplayName
-                    Publisher = [string]$item.Publisher
-                    DisplayVersion = [string]$item.DisplayVersion
-                    WindowsInstaller = $item.WindowsInstaller
-                    UninstallString = [string]$item.UninstallString
-                    InstallLocation = [string]$item.InstallLocation
-                    DisplayIcon = [string]$item.DisplayIcon
-                  }
-                }
-              }
-              return $all
-            }
-
-            function Get-InstalledAppEntries {
-              param([object[]]$AllEntries, [string]$ProductCode)
-              return @($AllEntries | Where-Object {
-                ($ProductCode -and $_.PSChildName -ieq $ProductCode) -or
-                ($_.DisplayName -eq "Intense Media Downloader" -and $_.WindowsInstaller -eq 1)
-              })
-            }
-
-            $beforeEntries = @(Get-AllUninstallEntries)
-            $beforeKeys = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-            foreach ($b in $beforeEntries) { [void]$beforeKeys.Add($b.PSPath) }
-
-            $installLog = Join-Path $env:RUNNER_TEMP "msi-install.log"
-            $uninstallLog = Join-Path $env:RUNNER_TEMP "msi-uninstall.log"
-            $pInstall = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/i", "`"$stagedMsi`"", "/qn", "/norestart", "/L*V", "`"$installLog`"") -Wait -PassThru
-            Assert-MsiExecExitCode -ExitCode $pInstall.ExitCode -Action "install" -LogPath $installLog
-
-            if (-not (Select-String -LiteralPath $installLog -Pattern "Installation success or error status:\s*(0|3010)\b" -Quiet)) {
-              Get-Content -LiteralPath $installLog -Tail 60 -ErrorAction SilentlyContinue | Write-Host
-              throw "MSI install log did not confirm Windows Installer completion status 0 or 3010."
-            }
-
-            $afterEntries = @(Get-AllUninstallEntries)
-            $newEntries = @($afterEntries | Where-Object { -not $beforeKeys.Contains($_.PSPath) })
-            Write-Host "New Add/Remove Programs entries added by install ($($newEntries.Count)):"
-            foreach ($ne in $newEntries) {
-              Write-Host "  - [$($ne.View)] Name=`"$($ne.DisplayName)`" Publisher=`"$($ne.Publisher)`" Version=`"$($ne.DisplayVersion)`" Key=$($ne.PSChildName)"
-            }
-
-            $installedEntries = @(Get-InstalledAppEntries -AllEntries $afterEntries -ProductCode $msiProductCode)
-            if ($installedEntries.Count -ne 1) {
-              Get-Content -LiteralPath $installLog -Tail 60 -ErrorAction SilentlyContinue | Write-Host
-              throw "Expected exactly 1 Windows Installer ARP entry for Intense Media Downloader, found $($installedEntries.Count)."
-            }
-            $entry = $installedEntries[0]
-            if ($entry.WindowsInstaller -ne 1) {
-              throw "ARP entry WindowsInstaller flag must be 1, got '$($entry.WindowsInstaller)'."
-            }
-            if ($entry.DisplayName -cne "Intense Media Downloader") {
-              throw "ARP DisplayName mismatch: expected 'Intense Media Downloader', got '$($entry.DisplayName)'."
-            }
-            if ($entry.Publisher -cne "Intense Softwares") {
-              throw "ARP Publisher mismatch: expected 'Intense Softwares', got '$($entry.Publisher)'."
-            }
-            $normDisplayVer = $entry.DisplayVersion.Trim()
-            if ($normDisplayVer -ne $ver -and $normDisplayVer -ne "$ver.0") {
-              throw "ARP DisplayVersion mismatch: expected '$ver' (or '$ver.0'), got '$normDisplayVer'."
-            }
-            if ([string]::IsNullOrWhiteSpace($entry.UninstallString)) {
-              throw "ARP UninstallString is empty."
-            }
-            Write-Host "Verified ARP entry: DisplayName=`"$($entry.DisplayName)`", Publisher=`"$($entry.Publisher)`", DisplayVersion=`"$($entry.DisplayVersion)`", View=$($entry.View), Key=$($entry.PSChildName)"
-
-            # Bundleware check: allow only Intense Media Downloader and Microsoft WebView2 Runtime prerequisite.
-            $unexpected = @($newEntries | Where-Object {
-              $_.PSPath -ne $entry.PSPath -and
-              $_.DisplayName -notmatch "(?i)Microsoft Edge WebView2" -and
-              $_.Publisher -notmatch "(?i)^Microsoft"
-            })
-            if ($unexpected.Count -gt 0) {
-              $list = ($unexpected | ForEach-Object { "$($_.DisplayName) ($($_.Publisher))" }) -join '; '
-              throw "Unexpected third-party ARP entry/entries detected after MSI install: $list"
-            }
-
-            $installedCandidates = [System.Collections.Generic.List[string]]::new()
-            if ($entry.InstallLocation) {
-              $installedCandidates.Add((Join-Path $entry.InstallLocation "intense-media-downloader.exe"))
-            }
-            if ($entry.DisplayIcon) {
-              $iconPath = ($entry.DisplayIcon -replace ',\s*-?\d+\s*$', '').Trim().Trim('"')
-              if ($iconPath.ToLowerInvariant().EndsWith('.exe')) {
-                $installedCandidates.Add($iconPath)
-              }
-            }
-            $installedCandidates.Add("$env:ProgramFiles\Intense Media Downloader\intense-media-downloader.exe")
-            $installedCandidates.Add("${env:ProgramFiles(x86)}\Intense Media Downloader\intense-media-downloader.exe")
-            $installedCandidates.Add("$env:LOCALAPPDATA\Intense Media Downloader\intense-media-downloader.exe")
-            $installedCandidates.Add("$env:LOCALAPPDATA\Programs\Intense Media Downloader\intense-media-downloader.exe")
-
-            $foundInstalled = $installedCandidates |
-              Select-Object -Unique |
-              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
-              Select-Object -First 1
-            if (-not $foundInstalled) {
-              Write-Host "Checked install candidate paths: $(($installedCandidates | Select-Object -Unique) -join '; ')"
-              Get-Content -LiteralPath $installLog -Tail 60 -ErrorAction SilentlyContinue | Write-Host
-              throw "Silent MSI install reported success ($($pInstall.ExitCode)) but installed executable was not found."
-            }
-            $installedSize = (Get-Item -LiteralPath $foundInstalled).Length
-            if ($installedSize -le 0) {
-              throw "Installed executable is empty: $foundInstalled"
-            }
-            Write-Host "Verified silent MSI install at: $foundInstalled ($installedSize bytes)"
-
-            $uninstallKeyPath = $entry.PSPath
-            $pUninstall = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/x", "`"$stagedMsi`"", "/qn", "/norestart", "/L*V", "`"$uninstallLog`"") -Wait -PassThru
-            Assert-MsiExecExitCode -ExitCode $pUninstall.ExitCode -Action "uninstall" -LogPath $uninstallLog
-
-            if (Test-Path -LiteralPath $foundInstalled) {
-              Get-Content -LiteralPath $uninstallLog -Tail 60 -ErrorAction SilentlyContinue | Write-Host
-              throw "Silent MSI uninstall reported success ($($pUninstall.ExitCode)) but executable still exists: $foundInstalled"
-            }
-            if (Test-Path -LiteralPath $uninstallKeyPath) {
-              Get-Content -LiteralPath $uninstallLog -Tail 60 -ErrorAction SilentlyContinue | Write-Host
-              throw "Silent MSI uninstall reported success ($($pUninstall.ExitCode)) but uninstall registry key remains: $uninstallKeyPath"
-            }
-            Write-Host "Verified silent MSI /qn uninstall removed executable and ARP registration."
-
-            "msi_dir=$msiStage" >> $env:GITHUB_OUTPUT
-            "msi_signed=$msiSigned" >> $env:GITHUB_OUTPUT
-          } finally {
-            if ($pfxPath -and (Test-Path $pfxPath)) { Remove-Item -Force $pfxPath -ErrorAction SilentlyContinue }
+          $nsisOutDir = Join-Path $env:CARGO_TARGET_DIR "release\bundle\nsis"
+          $setupFiles = Get-ChildItem -Path $nsisOutDir -Filter "*-setup.exe" -File -ErrorAction SilentlyContinue
+          if (-not $setupFiles -or $setupFiles.Count -ne 1) {
+            throw "Expected exactly 1 Store-mode NSIS setup EXE in $nsisOutDir, found: $(($setupFiles.Name) -join ', ')"
           }
+          $generatedExe = $setupFiles[0].FullName
+
+          $bytes = [System.IO.File]::ReadAllBytes($generatedExe)
+          if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+            throw "Generated Store MSIX-Capture setup EXE is empty or missing MZ PE header: $generatedExe"
+          }
+
+          $captureStage = Join-Path $env:RUNNER_TEMP "imd-store-capture-stage"
+          Remove-Item -Recurse -Force $captureStage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $captureStage | Out-Null
+          $captureName = "Intense-Media-Downloader-$ver-Windows-x64-MSIX-Capture-setup.exe"
+          $stagedCapture = Join-Path $captureStage $captureName
+          Copy-Item -Path $generatedExe -Destination $stagedCapture -Force
+          Write-Host "Staged Store MSIX-Capture NSIS EXE: $stagedCapture ($($bytes.Length) bytes)"
+
+          "capture_exe=$stagedCapture" >> $env:GITHUB_OUTPUT
+
+      - name: Upload Store MSIX-Capture installer artifact
+        if: steps.plan.outputs.action != 'skip'
+        uses: actions/upload-artifact@v4
+        with:
+          name: msix-capture-installer
+          path: ${{ steps.store_capture.outputs.capture_exe }}
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Prepare and validate release assets & updater manifest
         if: steps.plan.outputs.action != 'skip'
@@ -504,8 +279,7 @@ jobs:
           --prev-tag "${{ steps.plan.outputs.previous_tag }}"
           --installer-dir "${{ steps.nsis_stage.outputs.nsis_dir }}"
           --portable-zip "${{ steps.portable.outputs.zip_path }}"
-          --msi-dir "${{ steps.store_msi.outputs.msi_dir }}"
-          --msi-signed "${{ steps.store_msi.outputs.msi_signed }}"
+          --store-capture-exe "${{ steps.store_capture.outputs.capture_exe }}"
           --out-dir "${{ runner.temp }}\imd-release-assets"
 
       - name: Commit synchronized version and push release tag
@@ -544,7 +318,6 @@ jobs:
           SRC_SHA: ${{ github.sha }}
           VER_SHA: ${{ steps.git_tag.outputs.versioned_sha }}
           ASSETS_DIR: ${{ runner.temp }}\imd-release-assets
-          MSI_SIGNED: ${{ steps.store_msi.outputs.msi_signed }}
         run: |
           $lines = @(
             "### Published Intense Media Downloader $($env:REL_TAG)",
@@ -553,7 +326,7 @@ jobs:
             "- **Version:** ``$($env:REL_VERSION)``",
             "- **Triggering commit:** ``$($env:SRC_SHA)``",
             "- **Versioned tag commit:** ``$($env:VER_SHA)``",
-            "- **Microsoft Store MSI Authenticode status:** $(if ($env:MSI_SIGNED -eq 'true') { 'Signed (ready for next Partner Center step)' } else { 'UNSIGNED (requires local Authenticode signing before Partner Center submission)' })",
+            "- **Microsoft Store MSIX-Capture EXE:** Built separately with ``microsoft-store`` feature (no GitHub updater; **no MSI generated**). Use as input to MSIX Packaging Tool; Microsoft Store handles production signing.",
             "",
             "#### Uploaded Assets"
           )

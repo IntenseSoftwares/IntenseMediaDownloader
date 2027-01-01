@@ -213,6 +213,52 @@ impl SocialService {
 
     /// Explicit user-requested retry for a single post using the configured authorized session profile.
     /// Never invoked automatically on challenges; never modifies auth settings.
+    /// Explicit user-requested generic public media-page / paginated gallery inspection.
+    pub async fn resolve_generic_page(
+        &self,
+        url: &str,
+        paginate: bool,
+        settings: &AppSettings,
+    ) -> Result<crate::social::adapter::EnumerationPageResult, String> {
+        let det = crate::social::generic_adapter::recognize_generic_public_page(url)
+            .ok_or_else(|| "Enter a valid public http:// or https:// media page URL.".to_string())?;
+        let adapter = crate::social::generic_adapter::GenericMediaPageAdapter::new(
+            self.db.clone(),
+            self.providers.limiter.clone(),
+        );
+        if paginate {
+            let res = crate::social::adapter::MediaPageAdapter::enumerate(
+                &adapter,
+                &det,
+                None,
+                settings.generic_page_max_items,
+                settings,
+                false,
+            )
+            .await;
+            for p in &res.items {
+                self.cache_ephemeral_from_preview(p).await;
+            }
+            Ok(res)
+        } else {
+            let prev =
+                crate::social::adapter::MediaPageAdapter::resolve(&adapter, &det, settings, false)
+                    .await;
+            self.cache_ephemeral_from_preview(&prev).await;
+            let count = prev.assets.len();
+            let err = prev.error_message.clone();
+            let warns = prev.warnings.clone();
+            Ok(crate::social::adapter::EnumerationPageResult {
+                items: vec![prev],
+                next_cursor: None,
+                exhausted: true,
+                known_total: Some(count),
+                partial_error: err,
+                warnings: warns,
+            })
+        }
+    }
+
     pub async fn resolve_url_with_authorized_session(
         &self,
         url: &str,
@@ -907,13 +953,22 @@ impl SocialService {
         settings: &AppSettings,
         control: watch::Receiver<ControlSignal>,
     ) -> Result<PathBuf, String> {
-        if media_ref.is_ytdlp && job.platform != SocialPlatform::Threads {
+        if media_ref.is_ytdlp
+            && !matches!(
+                job.platform,
+                SocialPlatform::Threads | SocialPlatform::GenericWeb
+            )
+        {
             return self
                 .download_with_ytdlp(job, media_ref, target, settings, control)
                 .await;
         }
         let Some(ref direct_url) = media_ref.url else {
-            if job.platform != SocialPlatform::Threads && self.deps.resolve_all_paths(settings).ytdlp.is_some() {
+            if !matches!(
+                job.platform,
+                SocialPlatform::Threads | SocialPlatform::GenericWeb
+            ) && self.deps.resolve_all_paths(settings).ytdlp.is_some()
+            {
                 return self
                     .download_with_ytdlp(job, media_ref, target, settings, control)
                     .await;

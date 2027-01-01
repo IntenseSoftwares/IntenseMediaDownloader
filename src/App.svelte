@@ -10,6 +10,9 @@
   import Icon from './components/Icon.svelte';
   import CandidateReviewModal from './components/CandidateReviewModal.svelte';
   import ClipboardConsentModal from './components/ClipboardConsentModal.svelte';
+  import DependencyBanner from './components/DependencyBanner.svelte';
+  import DependencySetupPanel from './components/DependencySetupPanel.svelte';
+  import AppUpdateBanner from './components/AppUpdateBanner.svelte';
   import DeviceConnectModals from './components/DeviceConnectModals.svelte';
   import SendToDeviceModal from './components/SendToDeviceModal.svelte';
   import TutorialOverlay from './components/TutorialOverlay.svelte';
@@ -29,14 +32,18 @@
     onActivityUpdated,
     onDcIncomingTransfer,
     onDcStatusUpdated,
+    onDepInstallProgress,
     onDepsUpdated,
     onDirectJobUpdated,
+    onJobProgressBatch,
     onJobUpdated,
     onLogEvent,
+    onNavigateTo,
     onNotifyEvent,
     onSessionUpdated,
     onSocialBatchUpdated,
     onSocialJobUpdated,
+    onSystemMetrics,
     onUniversalJobUpdated,
     onUpdaterStatus,
   } from './lib/api';
@@ -61,12 +68,14 @@
     DependencyReport,
     DeviceConnectStatus,
     DirectDownloadJob,
+    JobProgressLite,
     MatchCandidate,
     NotificationChannel,
     NotifyEventPayload,
     SessionManifest,
     SocialBatchRecord,
     SocialDownloadJob,
+    SystemMetricsSnapshot,
     TrackJob,
     TransferQueueItem,
     TransferRecord,
@@ -114,6 +123,13 @@
   let appInfo = $state<AppInfo | null>(null);
   let depReport = $state<DependencyReport | null>(null);
   let updateStatus = $state<AppUpdateStatus | null>(null);
+  let systemMetrics = $state<SystemMetricsSnapshot | null>(null);
+  let depSetupInstalling = $state(false);
+  let depSetupBusyTool = $state<string | null>(null);
+  let depSetupError = $state('');
+  let depSetupProgress = $state<Record<string, { phase: string; message: string }>>({});
+  let depSetupIndex = $state(0);
+  let depSetupTotal = $state(0);
   let activities = $state<ActivityJob[]>([]);
   let jobs = $state<TrackJob[]>([]);
   let directDownloads = $state<DirectDownloadJob[]>([]);
@@ -211,7 +227,7 @@
     activePage = norm;
   }
 
-  function applyTheme(theme: string, accent: string) {
+  function applyTheme(theme: string, accent: string, s?: AppSettings | null) {
     let resolved = theme;
     if (theme === 'system') {
       resolved = window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
@@ -220,6 +236,106 @@
     }
     document.documentElement.setAttribute('data-theme', resolved);
     document.documentElement.setAttribute('data-accent', accent || 'intense');
+    const cfg = s ?? settings;
+    if (cfg?.high_contrast) {
+      document.documentElement.setAttribute('data-high-contrast', 'true');
+    } else {
+      document.documentElement.removeAttribute('data-high-contrast');
+    }
+    if (cfg?.reduced_motion) {
+      document.documentElement.setAttribute('data-reduced-motion', 'true');
+    } else {
+      document.documentElement.removeAttribute('data-reduced-motion');
+    }
+    const scale = cfg?.ui_scale_percent ?? 100;
+    document.documentElement.style.fontSize = `${Math.round(13 * Math.max(90, Math.min(150, scale)) / 100)}px`;
+  }
+
+  function applyProgressBatch(batch: JobProgressLite[]) {
+    if (batch.length === 0) return;
+    const map = new Map(batch.map((b) => [b.id, b]));
+    let changed = false;
+    const next = activities.map((a) => {
+      const p = map.get(a.id);
+      if (!p) return a;
+      changed = true;
+      return {
+        ...a,
+        progress_percent: p.progress_percent,
+        speed_text: p.speed_text,
+        eta_text: p.eta_text,
+        stage: p.stage,
+        downloaded_bytes: p.downloaded_bytes,
+        total_bytes: p.total_bytes ?? a.total_bytes,
+      };
+    });
+    if (changed) activities = next;
+  }
+
+  async function installSingleDepInPlace(depId: string) {
+    depSetupBusyTool = depId;
+    depSetupError = '';
+    depSetupProgress = { ...depSetupProgress, [depId]: { phase: 'downloading', message: `Installing ${depId}…` } };
+    try {
+      await api.installDependency(depId);
+      const fresh = await api.checkDependencies(false);
+      depReport = fresh;
+      depSetupProgress = { ...depSetupProgress, [depId]: { phase: 'ready', message: 'Ready' } };
+      pushToast('Tool updated', `${depId} is installed and verified ready.`, 'ok');
+    } catch (e) {
+      depSetupError = String(e);
+      depSetupProgress = { ...depSetupProgress, [depId]: { phase: 'failed', message: String(e) } };
+      pushToast('Tool update failed', String(e), 'err');
+    } finally {
+      depSetupBusyTool = null;
+    }
+  }
+
+  async function installRecommendedDepsInPlace(depIds: string[]) {
+    depSetupInstalling = true;
+    depSetupError = '';
+    depSetupIndex = 0;
+    depSetupTotal = depIds.length;
+    try {
+      const rep = await api.installRecommendedDependencies(depIds);
+      depReport = rep;
+      const allReady = rep.dependencies.every((d) => d.working && !d.outdated);
+      if (allReady) {
+        await persistTutorial({ ...tutorialState, dep_setup_completed: true, dep_setup_skipped: false });
+        pushToast('Tools ready', 'All recommended download tools are installed and verified.', 'ok');
+      }
+    } catch (e) {
+      depSetupError = String(e);
+      pushToast('Setup incomplete', String(e), 'warn');
+    } finally {
+      depSetupInstalling = false;
+    }
+  }
+
+  async function skipDepSetup() {
+    await persistTutorial({ ...tutorialState, dep_setup_skipped: true });
+  }
+
+  async function installAppUpdateInPlace() {
+    try {
+      updateStatus = await api.installAppUpdate();
+    } catch (e) {
+      pushToast('App update failed', String(e), 'err');
+    }
+  }
+
+  function formatCompactBps(bps: number): string {
+    if (!Number.isFinite(bps) || bps <= 0) return '0 B/s';
+    if (bps < 1024) return `${Math.round(bps)} B/s`;
+    if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(1)} KB/s`;
+    return `${(bps / (1024 * 1024)).toFixed(2)} MB/s`;
+  }
+
+  function formatCompactRam(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '—';
+    const mb = bytes / (1024 * 1024);
+    if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+    return `${Math.round(mb)} MB`;
   }
 
   function pushToast(title: string, body: string, kind: 'info' | 'ok' | 'err' | 'warn' = 'info') {
@@ -356,9 +472,9 @@
   function upsertActivity(updated: ActivityJob) {
     const idx = activities.findIndex((a) => a.id === updated.id);
     if (idx >= 0) {
-      const next = activities.map((a, i) => (i === idx ? updated : a));
-      next.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-      activities = next;
+      const copy = activities.slice();
+      copy[idx] = updated;
+      activities = copy;
     } else {
       activities = [updated, ...activities];
     }
@@ -410,7 +526,7 @@
       ...tutorialState,
       first_run_completed: true,
       initial_tutorial_choice: 'started',
-      last_tutorial_version: appInfo?.version ?? '6.0.1',
+      last_tutorial_version: appInfo?.version ?? '7.0.0',
     });
     startFullTour();
   }
@@ -421,7 +537,7 @@
       ...tutorialState,
       first_run_completed: true,
       initial_tutorial_choice: 'skipped',
-      last_tutorial_version: appInfo?.version ?? '6.0.1',
+      last_tutorial_version: appInfo?.version ?? '7.0.0',
     });
   }
 
@@ -469,7 +585,7 @@
         ...tutorialState,
         first_run_completed: true,
         full_tutorial_completed: true,
-        last_tutorial_version: appInfo?.version ?? '6.0.1',
+        last_tutorial_version: appInfo?.version ?? '7.0.0',
       });
       pushToast('Tour complete', 'You can replay the tour or any page tutorial from Settings → Tutorials & Help.', 'ok');
     } else if (tut.page) {
@@ -477,7 +593,7 @@
       await persistTutorial({
         ...tutorialState,
         completed_tutorials: done,
-        last_tutorial_version: appInfo?.version ?? '6.0.1',
+        last_tutorial_version: appInfo?.version ?? '7.0.0',
       });
     }
   }
@@ -520,7 +636,7 @@
       clipboardOfferUrl = '';
       lastSeenClip = '';
     }
-    applyTheme(saved.theme, saved.accent);
+    applyTheme(saved.theme, saved.accent, saved);
     statusText = 'Settings saved';
     const depsConfigChanged =
       !!prev &&
@@ -698,6 +814,21 @@
     !!(settings?.clipboard_watch_enabled && settings?.clipboard_consent_granted),
   );
 
+  let showDepSetupPanel = $derived(
+    tutorialState.first_run_completed &&
+      !tutorialState.dep_setup_completed &&
+      !tutorialState.dep_setup_skipped &&
+      depReport !== null &&
+      depReport.dependencies.some((d) => !d.working || d.outdated),
+  );
+
+  let showGlobalDepBanner = $derived(
+    !showDepSetupPanel &&
+      (settings?.dep_auto_prompt_missing ?? true) &&
+      depReport !== null &&
+      depReport.dependencies.some((d) => !d.working || d.outdated || d.update_available),
+  );
+
   let depDotClass = $derived.by(() => {
     if (!depReport) return 'warn';
     if (depReport.dependencies.some((d) => !d.working)) return 'err';
@@ -766,7 +897,7 @@
       updateStatus = upd;
       tutorialState = tutState;
       dcStatus = dc;
-      applyTheme(s.theme, s.accent);
+      applyTheme(s.theme, s.accent, s);
       if (info.incomplete_queue_count > 0) {
         showRecoveryBanner = true;
       }
@@ -785,6 +916,14 @@
       }
 
       unlisteners.push(await onActivityUpdated((a) => upsertActivity(a)));
+      unlisteners.push(await onJobProgressBatch((batch) => applyProgressBatch(batch)));
+      unlisteners.push(await onSystemMetrics((snap) => { systemMetrics = snap; }));
+      unlisteners.push(await onDepInstallProgress((ev) => {
+        depSetupProgress = { ...depSetupProgress, [ev.dep_id]: { phase: ev.phase, message: ev.message } };
+        depSetupIndex = ev.index;
+        depSetupTotal = ev.total;
+      }));
+      unlisteners.push(await onNavigateTo((page) => navigateTo(page)));
       unlisteners.push(await onJobUpdated((job) => upsertJob(job)));
       unlisteners.push(await onDirectJobUpdated((dj) => upsertDirectJob(dj)));
       unlisteners.push(await onUniversalJobUpdated((uj) => upsertUniversalJob(uj)));
@@ -1056,7 +1195,7 @@
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '6.0.1'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '7.0.0'}</div>
     </div>
   </aside>
 
@@ -1081,6 +1220,28 @@
           <button class="btn btn-ghost btn-sm" onclick={() => (clipboardOfferUrl = '')}>Dismiss</button>
         </div>
       </div>
+    {/if}
+
+    {#if showDepSetupPanel}
+      <DependencySetupPanel
+        {depReport}
+        installing={depSetupInstalling}
+        progressByTool={depSetupProgress}
+        overallIndex={depSetupIndex}
+        overallTotal={depSetupTotal}
+        onInstallAll={installRecommendedDepsInPlace}
+        onCancel={async () => { await api.cancelDependencyInstall(); }}
+        onSkip={skipDepSetup}
+        onRetryTool={installSingleDepInPlace}
+      />
+    {:else if showGlobalDepBanner && (activePage === 'music_video' || activePage === 'social' || activePage === 'm3u8' || activePage === 'universal' || activePage === 'converter' || activePage === 'downloads')}
+      <DependencyBanner
+        {depReport}
+        busyToolId={depSetupBusyTool ?? (depSetupInstalling ? 'all' : null)}
+        errorMessage={depSetupError}
+        onUpdateTool={installSingleDepInPlace}
+        onUpdateAll={installRecommendedDepsInPlace}
+      />
     {/if}
 
     {#if settings}
@@ -1215,9 +1376,42 @@
       </div>
     {/if}
 
+    <AppUpdateBanner
+      status={updateStatus}
+      distributionChannel={appInfo?.distribution_channel || 'github'}
+      dismissedVersion={settings?.dismissed_update_version ?? null}
+      onInstall={installAppUpdateInPlace}
+      onCancel={async () => { updateStatus = await api.cancelAppUpdate(); }}
+      onDismiss={async (ver) => {
+        if (!settings) return;
+        await saveSettings({ ...settings, dismissed_update_version: ver });
+      }}
+      onRetry={installAppUpdateInPlace}
+    />
+
     <footer class="status-bar" aria-label="Application status">
       <span aria-live="polite" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{statusText}</span>
       <div class="row" style="gap: 10px;">
+        {#if (settings?.show_footer_metrics ?? true) && systemMetrics}
+          <span
+            class="footer-metrics"
+            role="status"
+            aria-label="App resource usage"
+            title={`App transfer speed (not whole-ISP) · RAM: main ${formatCompactRam(systemMetrics.main_ram_bytes)} + WebView2 ${formatCompactRam(systemMetrics.webview_ram_bytes)} (${systemMetrics.process_count} process(es)) · App CPU%`}
+          >
+            {#if settings?.show_footer_speed ?? true}
+              <span>↓ {formatCompactBps(systemMetrics.download_bytes_per_sec)}{#if systemMetrics.upload_bytes_per_sec > 0} ↑ {formatCompactBps(systemMetrics.upload_bytes_per_sec)}{/if}</span>
+            {/if}
+            {#if systemMetrics.supported && (settings?.show_footer_ram ?? true)}
+              <span class="footer-metrics-sep hide-narrow">·</span>
+              <span class="hide-narrow">RAM {formatCompactRam(systemMetrics.total_ram_bytes)}</span>
+            {/if}
+            {#if systemMetrics.supported && systemMetrics.cpu_percent !== null && (settings?.show_footer_cpu ?? true)}
+              <span class="footer-metrics-sep hide-narrow">·</span>
+              <span class="hide-narrow">CPU {systemMetrics.cpu_percent.toFixed(1)}%</span>
+            {/if}
+          </span>
+        {/if}
         {#if dcStatus?.running}
           <button
             class="btn btn-ghost btn-sm"

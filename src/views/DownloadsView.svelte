@@ -1,6 +1,7 @@
 <script lang="ts">
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import Icon from '../components/Icon.svelte';
+  import VirtualList from '../components/VirtualList.svelte';
   import { api } from '../lib/api';
   import {
     categoryLabel,
@@ -110,6 +111,8 @@
       ['instagram', 'Instagram'],
       ['threads', 'Threads'],
       ['facebook', 'Facebook'],
+      ['x', 'X'],
+      ['generic_web', 'Web Media'],
       ['universal', 'Universal'],
       ['direct', 'Direct'],
       ['m3u8', 'M3U8'],
@@ -653,6 +656,70 @@
             {/if}
           </p>
         </div>
+      {:else if filtered.length > 80}
+        <div class="table-wrap" aria-label="Virtualized downloads list">
+          <div class="row" style="justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--bg-subtle);">
+            <div class="row" style="gap: 8px;">
+              <input
+                class="row-check"
+                type="checkbox"
+                checked={allSelected}
+                disabled={selectableFiltered.length === 0}
+                onchange={(e) => toggleAll((e.currentTarget as HTMLInputElement).checked)}
+                aria-label="Select all removable records"
+              />
+              <span class="muted" style="font-size: 12px;">Showing {filtered.length.toLocaleString()} items (virtualized for smooth scrolling)</span>
+            </div>
+          </div>
+          <VirtualList
+            items={filtered}
+            itemHeight={58}
+            height="min(62vh, 560px)"
+            getKey={(it) => it.id}
+            ariaLabel="Downloads queue"
+          >
+            {#snippet row(item)}
+              <div
+                class="row"
+                style="gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); align-items: center; {selectedIds.has(item.id) ? 'background: var(--selection-bg);' : ''}"
+              >
+                <input
+                  class="row-check"
+                  type="checkbox"
+                  checked={selectedIds.has(item.id)}
+                  disabled={!item.can_remove}
+                  onchange={() => toggleOne(item.id)}
+                  aria-label="Select {item.title}"
+                />
+                <div style="flex: 2; min-width: 0;">
+                  <div style="font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{item.title}</div>
+                  <div class="muted" style="font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                    {item.subtitle || item.description || sourceLabel(item.source)} · {item.provider_label}
+                  </div>
+                </div>
+                <div style="width: 130px; flex-shrink: 0;">
+                  <div class="progress">
+                    <div
+                      class="progress-fill {RUNNING_STATUSES.has(item.status) ? 'active-sheen' : item.status === 'completed' || item.status === 'skipped' ? 'ok' : item.status === 'failed' ? 'err' : item.status === 'paused' ? 'warn' : ''}"
+                      style="width: {item.progress_percent}%"
+                    ></div>
+                  </div>
+                  <div class="muted" style="font-size: 10.5px; margin-top: 2px;">{Math.round(item.progress_percent)}% · {item.stage}</div>
+                </div>
+                <div class="muted mono" style="width: 110px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                  {item.speed_text || (item.status === 'downloading' ? 'Calculating…' : item.status === 'resolving' || item.status === 'converting' || item.status === 'verifying' ? 'Preparing…' : item.total_bytes ? formatBytes(item.total_bytes) : '—')}
+                </div>
+                <span class="badge {statusBadgeClass(item.status)}" style="flex-shrink: 0;">{statusLabel(item.status)}</span>
+                <div class="row" style="gap: 3px; flex-shrink: 0;">
+                  {#if item.can_retry}
+                    <button type="button" class="btn btn-sm" onclick={() => runAction(() => api.activityRetry(item.id), 'Retry failed')}>Retry</button>
+                  {/if}
+                  <button type="button" class="btn btn-ghost btn-sm" onclick={() => (selectedItem = item)}>Info</button>
+                </div>
+              </div>
+            {/snippet}
+          </VirtualList>
+        </div>
       {:else}
         <div class="table-wrap">
           <table class="data-table">
@@ -762,6 +829,10 @@
                     <td class="muted" style="white-space: nowrap;">
                       {#if item.speed_text}
                         {item.speed_text}{#if item.eta_text} · {item.eta_text}{/if}
+                      {:else if item.status === 'downloading'}
+                        Calculating…
+                      {:else if item.status === 'resolving' || item.status === 'converting' || item.status === 'verifying'}
+                        Preparing…
                       {:else if item.total_bytes}
                         {formatBytes(item.total_bytes)}
                       {:else}

@@ -22,6 +22,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[derive(Debug, Clone)]
 pub struct ProgressUpdate {
     pub percent: f64,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
     pub speed_text: String,
     pub eta_text: String,
     pub status: String,
@@ -414,6 +416,8 @@ async fn run_ytdlp_with_control(
                             };
                             on_progress(ProgressUpdate {
                                 percent: pct,
+                                downloaded_bytes: dl.max(0.0) as u64,
+                                total_bytes: (tot > 0.0).then_some(tot as u64),
                                 speed_text: clean_na(parts[3]),
                                 eta_text: clean_na(parts[4]),
                                 status: clean_na(parts[5]),

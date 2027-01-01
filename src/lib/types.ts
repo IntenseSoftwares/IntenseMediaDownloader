@@ -480,7 +480,7 @@ export interface CookieProfile {
 }
 
 export type BrowserKind = 'chrome' | 'edge' | 'brave' | 'firefox';
-export type SocialScope = 'instagram' | 'facebook' | 'threads';
+export type SocialScope = 'instagram' | 'facebook' | 'threads' | 'x';
 
 export interface BrowserProfileInfo {
   browser: BrowserKind;
@@ -819,6 +819,38 @@ export interface AppSettings {
   social_auth_enabled: boolean;
   active_social_cookie_profile_id: string | null;
   social_output_dir: string;
+
+  // v7.0.0 optional fields for backward compatibility
+  minimize_to_tray_on_close_active?: boolean;
+  minimize_to_tray_on_close_always?: boolean;
+  resume_after_restart?: boolean;
+  notify_progress_enabled?: boolean;
+  notify_progress_interval_secs?: number;
+  notify_queue_started?: boolean;
+  notify_quiet_hours_enabled?: boolean;
+  notify_quiet_start?: string;
+  notify_quiet_end?: string;
+  show_footer_metrics?: boolean;
+  show_footer_speed?: boolean;
+  show_footer_ram?: boolean;
+  show_footer_cpu?: boolean;
+  metrics_sample_interval_ms?: number;
+  thumbnail_cache_mb?: number;
+  ui_refresh_interval_ms?: number;
+  high_contrast?: boolean;
+  reduced_motion?: boolean;
+  ui_scale_percent?: number;
+  dep_auto_prompt_missing?: boolean;
+  x_public_only?: boolean;
+  x_max_profile_items?: number;
+  x_default_media_filter?: 'all' | 'images' | 'videos';
+  x_folder_template?: string;
+  active_x_cookie_profile_id?: string | null;
+  generic_page_max_items?: number;
+  generic_page_max_pages?: number;
+  generic_page_concurrency?: number;
+  generic_page_host_cooldown_ms?: number;
+  generic_page_folder_template?: string;
 }
 
 export interface TagVerificationResult {
@@ -1141,7 +1173,7 @@ export interface UniversalJob {
 }
 
 // ── Social Media Downloader (Instagram, Threads, Facebook) ──────────────────
-export type SocialPlatform = 'instagram' | 'threads' | 'facebook';
+export type SocialPlatform = 'instagram' | 'threads' | 'facebook' | 'x' | 'generic_web';
 
 export type SocialContentType =
   | 'reel'
@@ -1493,6 +1525,58 @@ export interface TutorialState {
   full_tutorial_completed: boolean;
   completed_tutorials: string[];
   last_tutorial_version: string | null;
+  dep_setup_completed?: boolean;
+  dep_setup_skipped?: boolean;
+}
+
+export interface SystemMetricsSnapshot {
+  supported: boolean;
+  process_count: number;
+  main_ram_bytes: number;
+  webview_ram_bytes: number;
+  total_ram_bytes: number;
+  cpu_percent: number | null;
+  download_bytes_per_sec: number;
+  upload_bytes_per_sec: number;
+  sampled_at_ms: number;
+}
+
+export interface JobProgressLite {
+  id: string;
+  source_job_id: string;
+  progress_percent: number;
+  speed_text: string;
+  eta_text: string;
+  stage: string;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+}
+
+export interface CollectionDiscoverySnapshot {
+  session_id: string;
+  label: string;
+  phase: 'idle' | 'discovering_unknown_total' | 'discovering_known_total' | 'frozen_complete' | 'partial_failed';
+  known_total: number | null;
+  discovered_count: number;
+  queued_count: number;
+  active_count: number;
+  completed_count: number;
+  failed_count: number;
+  skipped_count: number;
+  cancelled_count: number;
+  is_closed: boolean;
+  partial_error: string | null;
+  cursor: string | null;
+  status_label: string;
+}
+
+export interface EnumerationPageResult {
+  items: SocialPostPreview[];
+  next_cursor: string | null;
+  exhausted: boolean;
+  known_total: number | null;
+  partial_error: string | null;
+  warnings: string[];
 }
 
 // ── Device Connect (Local-Network Pairing & Queue Transfer) ─────────────────

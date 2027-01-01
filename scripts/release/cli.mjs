@@ -2,7 +2,6 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   APP_NAME,
   DEFAULT_OWNER,
@@ -16,19 +15,16 @@ import {
   computeReleasePlan,
   createGitHubClient,
   extractSourceCommitFromBody,
-  findStoreMsiAsset,
   formatSha256Sums,
   formatTag,
   hasCompleteReleaseAssets,
-  isValidMsiFile,
+  isValidExeFile,
   normalizeVersion,
   readRepoVersions,
   sha256File,
-  shouldRequireStoreMsi,
-  storeMsiAssetName,
+  shouldRequireStoreMsixCapture,
   syncVersionInRepo,
   validateLatestJson,
-  validateMsiMetadata,
   validateSigningConfig,
   verifyVersionInRepo,
 } from './release-lib.mjs';
@@ -152,120 +148,11 @@ function findNsisArtifacts(installerDir, version) {
   return { exePath, sigPath, signature };
 }
 
-const MSI_METADATA_HELPER_PATH = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  'read-msi-metadata.ps1',
-);
-
-function formatMsiMetadataSummary(metadata) {
-  return `ProductName="${metadata.ProductName}", Manufacturer="${metadata.Manufacturer}", ProductVersion="${metadata.ProductVersion}", UpgradeCode="${metadata.UpgradeCode}"`;
-}
-
-function readMsiPropertiesWindows(msiPath) {
-  const resolvedMsiPath = path.resolve(msiPath);
-  if (!fs.existsSync(MSI_METADATA_HELPER_PATH)) {
-    throw new Error(`MSI metadata helper script is missing: ${MSI_METADATA_HELPER_PATH}`);
-  }
-  let out;
-  try {
-    out = execFileSync(
-      'pwsh',
-      ['-NoProfile', '-NonInteractive', '-File', MSI_METADATA_HELPER_PATH, '-Path', resolvedMsiPath],
-      {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    ).trim();
-  } catch (err) {
-    const stderr = err?.stderr ? String(err.stderr).trim() : '';
-    const stdout = err?.stdout ? String(err.stdout).trim() : '';
-    const detail = stderr || stdout || err.message;
-    throw new Error(`Failed to inspect MSI metadata for ${resolvedMsiPath}: ${detail}`);
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(out);
-  } catch (err) {
-    throw new Error(
-      `MSI metadata helper returned invalid JSON for ${resolvedMsiPath}: ${err.message} (output: ${out.slice(0, 300)})`,
-    );
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`MSI metadata helper must return a JSON object for ${resolvedMsiPath}.`);
-  }
-  return parsed;
-}
-
-function inspectMsiFile(
-  msiPath,
-  version,
-  { skipMetadataCheck = false, requireMetadataOnNonWindows = false } = {},
-) {
-  const resolvedPath = path.resolve(msiPath);
-  const valid = isValidMsiFile(resolvedPath);
-  if (!valid.ok) {
-    throw new Error(valid.reason);
-  }
-  let metadata = null;
-  if (!skipMetadataCheck) {
-    if (process.platform === 'win32') {
-      metadata = readMsiPropertiesWindows(resolvedPath);
-      const metaCheck = validateMsiMetadata(metadata, { expectedVersion: version });
-      if (!metaCheck.ok) {
-        throw new Error(`Microsoft Store MSI metadata validation failed:\n${metaCheck.errors.join('\n')}`);
-      }
-    } else if (requireMetadataOnNonWindows) {
-      throw new Error(
-        'MSI metadata inspection requires Windows (WindowsInstaller.Installer COM API).',
-      );
-    }
-  }
-  return { msiPath: resolvedPath, size: valid.size, metadata };
-}
-
-function findStoreMsiArtifacts(msiDir, version, { skipMetadataCheck = false } = {}) {
-  if (!fs.existsSync(msiDir)) {
-    throw new Error(`Microsoft Store MSI directory does not exist: ${msiDir}`);
-  }
-  const files = fs.readdirSync(msiDir).filter((f) => f.toLowerCase().endsWith('.msi'));
-  const matching = files.filter((f) => f.includes(version));
-  const candidates = matching.length > 0 ? matching : files;
-  if (candidates.length !== 1) {
-    throw new Error(
-      `Expected exactly 1 Microsoft Store MSI (*.msi) for version ${version} in ${msiDir}, found: ${candidates.join(', ') || 'none'}`,
-    );
-  }
-  const msiPath = path.join(msiDir, candidates[0]);
-  return inspectMsiFile(msiPath, version, { skipMetadataCheck });
-}
-
-async function cmdInspectMsi(flags) {
-  const msiPathFlag = flags.path && flags.path !== true ? String(flags.path).trim() : '';
-  if (!msiPathFlag) {
-    throw new Error('--path is required for inspect-msi.');
-  }
-  const versionFlag = flags.version && flags.version !== true ? String(flags.version).trim() : '';
-  if (!versionFlag) {
-    throw new Error('--version is required for inspect-msi.');
-  }
-  const version = normalizeVersion(versionFlag);
-  const skipMetadataCheck = String(flags['skip-msi-metadata-check'] ?? 'false').toLowerCase() === 'true';
-  const { msiPath, size, metadata } = inspectMsiFile(msiPathFlag, version, {
-    skipMetadataCheck,
-    requireMetadataOnNonWindows: true,
-  });
-  console.log(`Verified MSI file: ${msiPath} (${size} bytes)`);
-  if (metadata) {
-    console.log(`Verified MSI metadata: ${formatMsiMetadataSummary(metadata)}`);
-  }
-}
-
 function contentTypeForAsset(name) {
   if (name.endsWith('.json')) return 'application/json';
   if (name.endsWith('.md')) return 'text/markdown; charset=utf-8';
   if (name.endsWith('.txt') || name.endsWith('.sig')) return 'text/plain; charset=utf-8';
   if (name.endsWith('.zip')) return 'application/zip';
-  if (name.endsWith('.msi')) return 'application/x-msi';
   if (name.endsWith('.exe')) return 'application/vnd.microsoft.portable-executable';
   return 'application/octet-stream';
 }
@@ -503,10 +390,14 @@ async function cmdPrepareAssets(flags) {
   const previousTag = flags['prev-tag'] && flags['prev-tag'] !== true ? String(flags['prev-tag']).trim() : null;
   const installerDir = path.resolve(String(flags['installer-dir'] || 'src-tauri/target/release/bundle/nsis'));
   const portableZipSrc = path.resolve(String(flags['portable-zip']));
-  const msiDirFlag = flags['msi-dir'] && flags['msi-dir'] !== true ? String(flags['msi-dir']).trim() : '';
-  const requireStoreMsi = shouldRequireStoreMsi(version, msiDirFlag ? true : undefined);
-  const storeMsiSigned = String(flags['msi-signed'] ?? 'false').toLowerCase() === 'true';
-  const skipMsiMeta = String(flags['skip-msi-metadata-check'] ?? 'false').toLowerCase() === 'true';
+  const storeCaptureExeFlag =
+    flags['store-capture-exe'] && flags['store-capture-exe'] !== true
+      ? String(flags['store-capture-exe']).trim()
+      : '';
+  const requireStoreCapture = shouldRequireStoreMsixCapture(
+    version,
+    storeCaptureExeFlag ? true : undefined,
+  );
   const outDir = path.resolve(String(flags['out-dir']));
   const { owner, repo } = repoCoords();
   const names = assetNamesForVersion(version);
@@ -519,15 +410,21 @@ async function cmdPrepareAssets(flags) {
     throw new Error(`Portable ZIP is missing or empty: ${portableZipSrc}`);
   }
 
-  let msiAssetName = null;
-  if (requireStoreMsi) {
-    const msiDir = path.resolve(msiDirFlag || 'src-tauri/target/release/bundle/msi');
-    const { msiPath, metadata } = findStoreMsiArtifacts(msiDir, version, { skipMetadataCheck: skipMsiMeta });
-    msiAssetName = storeMsiAssetName(version, { signed: storeMsiSigned });
-    fs.copyFileSync(msiPath, path.join(outDir, msiAssetName));
-    if (metadata) {
-      console.log(`Verified MSI metadata: ${formatMsiMetadataSummary(metadata)}`);
+  let storeCaptureAssetName = null;
+  if (requireStoreCapture) {
+    if (!storeCaptureExeFlag) {
+      throw new Error(
+        `--store-capture-exe is required for version ${version} (${names.storeMsixCapture}).`,
+      );
     }
+    const captureSrc = path.resolve(storeCaptureExeFlag);
+    const validCapture = isValidExeFile(captureSrc);
+    if (!validCapture.ok) {
+      throw new Error(`Microsoft Store MSIX-Capture setup EXE invalid: ${validCapture.reason}`);
+    }
+    storeCaptureAssetName = names.storeMsixCapture;
+    fs.copyFileSync(captureSrc, path.join(outDir, storeCaptureAssetName));
+    console.log(`Staged Store MSIX-Capture EXE: ${storeCaptureAssetName} (${validCapture.size} bytes)`);
   }
 
   const destInstaller = path.join(outDir, names.installer);
@@ -568,8 +465,7 @@ async function cmdPrepareAssets(flags) {
     previousTag,
     commits,
     githubGeneratedBody,
-    includeStoreMsi: requireStoreMsi,
-    storeMsiSigned,
+    includeStoreMsixCapture: requireStoreCapture,
     owner,
     repo,
   });
@@ -601,7 +497,7 @@ async function cmdPrepareAssets(flags) {
     names.signature,
     names.portableZip,
     names.portableZipLatest,
-    ...(msiAssetName ? [msiAssetName] : []),
+    ...(storeCaptureAssetName ? [storeCaptureAssetName] : []),
     names.updaterManifest,
     names.releaseNotes,
   ];
@@ -685,25 +581,22 @@ async function cmdPublish(flags) {
 
   // Upload all required assets cleanly, replacing any stale asset with the same name.
   // Stable versionless aliases are uploaded alongside versioned files when present so README direct links never break.
-  const localFiles = fs.readdirSync(assetsDir);
-  const localMsiMatch = findStoreMsiAsset(
-    localFiles.map((name) => ({ name, size: fs.statSync(path.join(assetsDir, name)).size })),
+  const capturePath = path.join(assetsDir, names.storeMsixCapture);
+  const hasCaptureFile = fs.existsSync(capturePath);
+  const requireStoreCapture = shouldRequireStoreMsixCapture(
     version,
+    hasCaptureFile ? true : undefined,
   );
-  const requireStoreMsi = shouldRequireStoreMsi(version, localMsiMatch ? true : undefined);
-  if (requireStoreMsi && !localMsiMatch) {
+  if (requireStoreCapture && !hasCaptureFile) {
     throw new Error(
-      `Required Microsoft Store MSI asset is missing from ${assetsDir} (expected ${names.storeMsi} or ${names.storeMsiUnsigned}).`,
+      `Required Microsoft Store MSIX-Capture setup EXE is missing from ${assetsDir} (expected ${names.storeMsixCapture}).`,
     );
   }
-  if (localMsiMatch?.duplicate) {
-    throw new Error(`Found both signed and unsigned Microsoft Store MSI files in ${assetsDir}; refuse to upload ambiguous assets.`);
-  }
-  const stagedMsiName = localMsiMatch?.asset.name ?? null;
-  if (stagedMsiName) {
-    const validMsi = isValidMsiFile(path.join(assetsDir, stagedMsiName));
-    if (!validMsi.ok) {
-      throw new Error(validMsi.reason);
+  const stagedCaptureName = hasCaptureFile ? names.storeMsixCapture : null;
+  if (stagedCaptureName) {
+    const validCapture = isValidExeFile(capturePath);
+    if (!validCapture.ok) {
+      throw new Error(validCapture.reason);
     }
   }
 
@@ -713,7 +606,7 @@ async function cmdPublish(flags) {
     names.signature,
     names.portableZip,
     names.portableZipLatest,
-    ...(stagedMsiName ? [stagedMsiName] : []),
+    ...(stagedCaptureName ? [stagedCaptureName] : []),
     names.releaseNotes,
     names.updaterManifest,
     names.checksums,
@@ -743,33 +636,32 @@ async function cmdPublish(flags) {
   const assetCheck = hasCompleteReleaseAssets(
     { assets: uploadedAssets },
     version,
-    stagedMsiName ? { includeStoreMsi: true, storeMsiSigned: localMsiMatch.signed } : undefined,
+    stagedCaptureName ? { includeStoreMsixCapture: true } : undefined,
   );
   if (!assetCheck.ok) {
     throw new Error(
       `Release verification failed before publish! Missing: [${assetCheck.missing.join(', ')}], Empty: [${assetCheck.empty.join(', ')}]`,
     );
   }
-  if (stagedMsiName) {
-    const localMsiPath = path.join(assetsDir, stagedMsiName);
-    const localMsiSize = fs.statSync(localMsiPath).size;
-    const localMsiSha = sha256File(localMsiPath);
-    const remoteMsi = uploadedAssets.find((a) => a.name === stagedMsiName);
-    if (!remoteMsi || remoteMsi.size !== localMsiSize) {
+  if (stagedCaptureName) {
+    const localCaptureSize = fs.statSync(capturePath).size;
+    const localCaptureSha = sha256File(capturePath);
+    const remoteCapture = uploadedAssets.find((a) => a.name === stagedCaptureName);
+    if (!remoteCapture || remoteCapture.size !== localCaptureSize) {
       throw new Error(
-        `Uploaded MSI size mismatch for ${stagedMsiName}: local=${localMsiSize}, remote=${remoteMsi?.size ?? 'missing'}.`,
+        `Uploaded Store MSIX-Capture EXE size mismatch for ${stagedCaptureName}: local=${localCaptureSize}, remote=${remoteCapture?.size ?? 'missing'}.`,
       );
     }
-    if (typeof remoteMsi.digest === 'string' && remoteMsi.digest.startsWith('sha256:')) {
-      const remoteSha = remoteMsi.digest.slice('sha256:'.length).trim().toLowerCase();
-      if (remoteSha !== localMsiSha) {
+    if (typeof remoteCapture.digest === 'string' && remoteCapture.digest.startsWith('sha256:')) {
+      const remoteSha = remoteCapture.digest.slice('sha256:'.length).trim().toLowerCase();
+      if (remoteSha !== localCaptureSha) {
         throw new Error(
-          `Uploaded MSI SHA-256 mismatch for ${stagedMsiName}: local=${localMsiSha}, remote=${remoteSha}.`,
+          `Uploaded Store MSIX-Capture EXE SHA-256 mismatch for ${stagedCaptureName}: local=${localCaptureSha}, remote=${remoteSha}.`,
         );
       }
-      console.log(`Verified uploaded MSI SHA-256 digest: ${localMsiSha}`);
+      console.log(`Verified uploaded Store MSIX-Capture EXE SHA-256 digest: ${localCaptureSha}`);
     } else {
-      console.log(`Verified uploaded MSI size: ${remoteMsi.size} bytes (local SHA-256: ${localMsiSha}).`);
+      console.log(`Verified uploaded Store MSIX-Capture EXE size: ${remoteCapture.size} bytes (local SHA-256: ${localCaptureSha}).`);
     }
   }
   const uploadedManifestAsset = uploadedAssets.find((a) => a.name === names.updaterManifest);
@@ -820,9 +712,6 @@ async function main() {
     case 'commit-and-tag':
       await cmdCommitAndTag(flags);
       break;
-    case 'inspect-msi':
-      await cmdInspectMsi(flags);
-      break;
     case 'prepare-assets':
       await cmdPrepareAssets(flags);
       break;
@@ -831,7 +720,7 @@ async function main() {
       break;
     default:
       throw new Error(
-        `Unknown command "${command}". Expected one of: preflight, plan, sync-version, verify-version, commit-and-tag, inspect-msi, prepare-assets, publish.`,
+        `Unknown command "${command}". Expected one of: preflight, plan, sync-version, verify-version, commit-and-tag, prepare-assets, publish.`,
       );
   }
 }

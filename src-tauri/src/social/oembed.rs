@@ -144,6 +144,15 @@ impl MetaOEmbedClient {
                     )
                 }
             }
+            SocialPlatform::X => (
+                "x_oembed",
+                vec!["https://publish.twitter.com/oembed".to_string()],
+            ),
+            SocialPlatform::GenericWeb => {
+                return Err(OEmbedError::NotFound(
+                    "oEmbed is not applicable to generic public media pages.".to_string(),
+                ));
+            }
         };
 
         let cache_key = format!("oembed:{endpoint_key}:{canonical_url}");

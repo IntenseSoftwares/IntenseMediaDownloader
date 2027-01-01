@@ -85,6 +85,8 @@ pub struct PipelineService {
     session_multi_flags: Arc<std::sync::RwLock<HashMap<String, bool>>>,
     social_runner: Arc<std::sync::RwLock<Option<Arc<dyn JobRunner>>>>,
     artwork_cache_dir: Arc<std::sync::RwLock<Option<PathBuf>>>,
+    transfer_meter: Arc<std::sync::RwLock<Option<crate::telemetry::AppTransferMeter>>>,
+    discovery: Arc<Mutex<crate::telemetry::CollectionDiscoveryTracker>>,
 }
 
 impl PipelineService {
@@ -107,6 +109,10 @@ impl PipelineService {
             session_multi_flags: Arc::new(std::sync::RwLock::new(HashMap::new())),
             social_runner: Arc::new(std::sync::RwLock::new(None)),
             artwork_cache_dir: Arc::new(std::sync::RwLock::new(None)),
+            transfer_meter: Arc::new(std::sync::RwLock::new(None)),
+            discovery: Arc::new(Mutex::new(
+                crate::telemetry::CollectionDiscoveryTracker::default(),
+            )),
         };
         svc.scheduler.attach_runner(Arc::new(PipelineJobRunner {
             service: svc.clone(),
@@ -167,6 +173,46 @@ impl PipelineService {
         let drained = self.scheduler.shutdown(Duration::from_secs(3)).await;
         for job_id in drained {
             self.persist_control_state_for_queued(&job_id, ControlSignal::Paused);
+        }
+    }
+
+    pub fn attach_transfer_meter(&self, meter: crate::telemetry::AppTransferMeter) {
+        if let Ok(mut g) = self.transfer_meter.write() {
+            *g = Some(meter);
+        }
+    }
+
+    pub async fn discovery_snapshots(
+        &self,
+    ) -> Vec<crate::telemetry::CollectionDiscoverySnapshot> {
+        self.discovery.lock().await.active_snapshots()
+    }
+
+    pub async fn has_open_discovery(&self) -> bool {
+        self.discovery.lock().await.has_open_discovery()
+    }
+
+    pub fn add_downloaded_bytes(&self, delta: u64) {
+        if delta == 0 {
+            return;
+        }
+        if let Ok(g) = self.transfer_meter.read() {
+            if let Some(ref m) = *g {
+                m.add_download_bytes(delta);
+            }
+        }
+    }
+
+    fn emit_session_light(&self, manifest: &SessionManifest) {
+        if manifest.jobs.len() > 30 {
+            let mut light = manifest.clone();
+            light.jobs.clear();
+            self.emit("session-updated", &light);
+            if let Some(summary) = self.db.get_session_status_summary(&manifest.session_id) {
+                self.emit("session-summary-updated", &summary);
+            }
+        } else {
+            self.emit("session-updated", manifest);
         }
     }
 
@@ -2421,7 +2467,7 @@ impl PipelineService {
             self.scheduler
                 .submit(job.job_id.clone(), job.session_id.clone(), multi, false);
         }
-        self.emit("session-updated", &manifest);
+        self.emit_session_light(&manifest);
         Ok(manifest)
     }
 
@@ -3371,7 +3417,7 @@ impl PipelineService {
                 if let Some(slot) = self.session_multi_flags.write().ok().as_mut() {
                     slot.insert(ses_id.clone(), manifest.jobs.len() > 1);
                 }
-                self.emit("session-updated", &manifest);
+                self.emit_session_light(&manifest);
                 batch_session_id = Some(ses_id);
             }
         }
@@ -4124,17 +4170,24 @@ impl PipelineService {
         };
 
         let svc = self.clone();
-        let job_snapshot = Arc::new(Mutex::new(job.clone()));
-        let js_cb = job_snapshot.clone();
+        let job_id_cb = job.job_id.clone();
+        let last_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let estimator = Arc::new(std::sync::Mutex::new(
+            crate::telemetry::SpeedEtaEstimator::default(),
+        ));
         let last_emit = Arc::new(std::sync::Mutex::new(
             Instant::now() - Duration::from_secs(1),
         ));
         let on_prog: Arc<dyn Fn(ProgressUpdate) + Send + Sync> = Arc::new(move |u| {
+            let prev = last_bytes.swap(u.downloaded_bytes, std::sync::atomic::Ordering::Relaxed);
+            if u.downloaded_bytes > prev {
+                svc.add_downloaded_bytes(u.downloaded_bytes - prev);
+            }
             let should_emit = u.status == "finished"
                 || last_emit
                     .lock()
                     .map(|mut ts| {
-                        if ts.elapsed() >= Duration::from_millis(120) {
+                        if ts.elapsed() >= Duration::from_millis(250) {
                             *ts = Instant::now();
                             true
                         } else {
@@ -4145,17 +4198,39 @@ impl PipelineService {
             if !should_emit {
                 return;
             }
-            if let Ok(mut g) = js_cb.try_lock() {
-                g.progress_percent = (u.percent * 0.94).clamp(0.0, 94.0);
-                g.speed_text = u.speed_text;
-                g.eta_text = u.eta_text;
-                g.current_stage = if u.status == "finished" {
+            let (speed_text, eta_text) = if u.status == "finished" {
+                ("Merging streams".to_string(), "—".to_string())
+            } else if let Ok(mut est) = estimator.lock() {
+                let d = est.record(u.downloaded_bytes, u.total_bytes, Instant::now());
+                let spd = if d.phase == "sampling" && !u.speed_text.is_empty() {
+                    u.speed_text.clone()
+                } else {
+                    d.speed_text
+                };
+                let eta = if d.eta_seconds.is_none() && !u.eta_text.is_empty() && d.phase == "sampling" {
+                    u.eta_text.clone()
+                } else {
+                    d.eta_text
+                };
+                (spd, eta)
+            } else {
+                (u.speed_text, u.eta_text)
+            };
+            let lite = crate::telemetry::JobProgressLite {
+                id: format!("music_video:{job_id_cb}"),
+                source_job_id: job_id_cb.clone(),
+                progress_percent: (u.percent * 0.94).clamp(0.0, 94.0),
+                speed_text,
+                eta_text,
+                stage: if u.status == "finished" {
                     "merging streams".into()
                 } else {
                     "downloading video".into()
-                };
-                svc.emit("job-updated", &*g);
-            }
+                },
+                downloaded_bytes: u.downloaded_bytes,
+                total_bytes: u.total_bytes,
+            };
+            svc.emit("job-progress", &lite);
         });
 
         match ytdlp.download_video(req, control.clone(), on_prog).await {
@@ -4902,17 +4977,25 @@ impl PipelineService {
             self.emit_job(job);
 
             let svc = self.clone();
-            let job_snap = Arc::new(Mutex::new(job.clone()));
-            let js_cb = job_snap.clone();
+            let job_id_cb = job.job_id.clone();
+            let last_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let estimator = Arc::new(std::sync::Mutex::new(
+                crate::telemetry::SpeedEtaEstimator::default(),
+            ));
             let last_emit = Arc::new(std::sync::Mutex::new(
                 Instant::now() - Duration::from_secs(1),
             ));
             let on_prog: Arc<dyn Fn(ProgressUpdate) + Send + Sync> = Arc::new(move |u| {
+                let prev =
+                    last_bytes.swap(u.downloaded_bytes, std::sync::atomic::Ordering::Relaxed);
+                if u.downloaded_bytes > prev {
+                    svc.add_downloaded_bytes(u.downloaded_bytes - prev);
+                }
                 let should_emit = u.status == "finished"
                     || last_emit
                         .lock()
                         .map(|mut ts| {
-                            if ts.elapsed() >= Duration::from_millis(120) {
+                            if ts.elapsed() >= Duration::from_millis(250) {
                                 *ts = Instant::now();
                                 true
                             } else {
@@ -4923,13 +5006,37 @@ impl PipelineService {
                 if !should_emit {
                     return;
                 }
-                if let Ok(mut g) = js_cb.try_lock() {
-                    g.progress_percent = (u.percent * 0.78).clamp(0.0, 78.0);
-                    g.speed_text = u.speed_text;
-                    g.eta_text = u.eta_text;
-                    g.current_stage = "downloading".into();
-                    svc.emit("job-updated", &*g);
-                }
+                let (speed_text, eta_text) = if u.status == "finished" {
+                    ("Finalizing".to_string(), "0s".to_string())
+                } else if let Ok(mut est) = estimator.lock() {
+                    let d = est.record(u.downloaded_bytes, u.total_bytes, Instant::now());
+                    let spd = if d.phase == "sampling" && !u.speed_text.is_empty() {
+                        u.speed_text.clone()
+                    } else {
+                        d.speed_text
+                    };
+                    let eta =
+                        if d.eta_seconds.is_none() && !u.eta_text.is_empty() && d.phase == "sampling"
+                        {
+                            u.eta_text.clone()
+                        } else {
+                            d.eta_text
+                        };
+                    (spd, eta)
+                } else {
+                    (u.speed_text, u.eta_text)
+                };
+                let lite = crate::telemetry::JobProgressLite {
+                    id: format!("music_video:{job_id_cb}"),
+                    source_job_id: job_id_cb.clone(),
+                    progress_percent: (u.percent * 0.78).clamp(0.0, 78.0),
+                    speed_text,
+                    eta_text,
+                    stage: "downloading".into(),
+                    downloaded_bytes: u.downloaded_bytes,
+                    total_bytes: u.total_bytes,
+                };
+                svc.emit("job-progress", &lite);
             });
 
             match ytdlp
@@ -5356,9 +5463,11 @@ impl PipelineService {
         match self.db.sync_job_transition(&persisted, None) {
             Ok((updated_manifest, transitioned_to_settled)) => {
                 self.emit("job-updated", &persisted);
+                let is_multi_session = self.is_multi_job_session(&persisted.session_id)
+                    || updated_manifest.as_ref().is_some_and(|m| m.jobs.len() > 1);
                 if notify_if_settled && !self.scheduler.is_shutting_down() {
                     let st = persisted.overall_status();
-                    if st == "completed" {
+                    if st == "completed" && !is_multi_session {
                         if let Some(ev) = prepare_unique_notification(
                             &self.db,
                             format!("mv_job:{}:completed", persisted.job_id),
@@ -5374,7 +5483,7 @@ impl PipelineService {
                         ) {
                             self.emit("notify-event", &ev);
                         }
-                    } else if st == "failed" {
+                    } else if st == "failed" && !is_multi_session {
                         if let Some(ev) = prepare_unique_notification(
                             &self.db,
                             format!(
@@ -5496,6 +5605,60 @@ impl PipelineService {
                             && m.status == "completed"
                         {
                             let _ = crate::paths::open_containing_folder(Path::new(&m.output_dir));
+                        }
+                    }
+                } else if let Some(summary) =
+                    self.db.get_session_status_summary(&persisted.session_id)
+                {
+                    self.emit("session-summary-updated", &summary);
+                    if notify_if_settled
+                        && transitioned_to_settled
+                        && !self.scheduler.is_shutting_down()
+                        && summary.status != "paused"
+                    {
+                        let kind = if summary.failed_jobs > 0 {
+                            "failure"
+                        } else if summary.collection_name.starts_with("Bulk Import")
+                            || summary.source_provider == "bulk_import"
+                        {
+                            "batch"
+                        } else {
+                            "playlist"
+                        };
+                        let title = if summary.failed_jobs > 0 {
+                            "Collection finished with errors"
+                        } else if summary.review_jobs > 0 {
+                            "Review required"
+                        } else {
+                            "Playlist / release completed"
+                        };
+                        let body = format!(
+                            "{} — {} completed, {} failed",
+                            summary.collection_name, summary.completed_jobs, summary.failed_jobs
+                        );
+                        if let Some(ev) = prepare_unique_notification(
+                            &self.db,
+                            format!(
+                                "mv_session:{}:{}:{}:{}",
+                                summary.session_id,
+                                summary.status,
+                                summary.completed_jobs,
+                                summary.failed_jobs
+                            ),
+                            kind,
+                            title,
+                            body,
+                            Some(summary.session_id.clone()),
+                            Some(summary.source_provider.clone()),
+                        ) {
+                            self.emit("notify-event", &ev);
+                        }
+                        if self.current_settings().auto_open_output_on_complete
+                            && summary.status == "completed"
+                        {
+                            let _ = crate::paths::open_containing_folder(Path::new(
+                                &summary.output_dir,
+                            ));
                         }
                     }
                 }

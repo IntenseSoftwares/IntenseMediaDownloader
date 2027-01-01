@@ -14,6 +14,7 @@
     clearRemovedCookieProfile,
   } from '../lib/cookieProfile';
   import { formatBytes } from '../lib/format';
+  import { searchSettings, type SettingsSearchEntry } from '../lib/settingsIndex';
   import { PAGE_TUTORIALS } from '../lib/tutorials';
   import type {
     AppInfo,
@@ -140,6 +141,58 @@
   let logs = $state<LogEvent[]>([]);
   let logFilter = $state('');
   let cacheSize = $state(0);
+
+  // Settings Search
+  let settingsQuery = $state('');
+  let settingsSearchMatches = $state<SettingsSearchEntry[]>([]);
+  let settingsSearchIdx = $state(0);
+  let settingsSearchTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function onSettingsQueryInput() {
+    if (settingsSearchTimer) clearTimeout(settingsSearchTimer);
+    settingsSearchTimer = setTimeout(() => {
+      settingsSearchMatches = searchSettings(settingsQuery);
+      settingsSearchIdx = 0;
+    }, 100);
+  }
+
+  function jumpToSearchResult(entry: SettingsSearchEntry) {
+    activeSection = entry.section;
+    settingsQuery = '';
+    settingsSearchMatches = [];
+    setTimeout(() => {
+      const container = document.querySelector('.settings-content');
+      if (!container) return;
+      const rows = Array.from(container.querySelectorAll('.setting-row'));
+      const needle = entry.title.toLowerCase().split(' ')[0];
+      const match = rows.find((r) => (r.textContent || '').toLowerCase().includes(needle)) ?? rows[0];
+      if (match) {
+        match.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        match.classList.add('setting-row-highlight');
+        setTimeout(() => match.classList.remove('setting-row-highlight'), 2200);
+      }
+    }, 60);
+  }
+
+  function handleSearchKeyDown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      settingsQuery = '';
+      settingsSearchMatches = [];
+      return;
+    }
+    if (settingsSearchMatches.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      settingsSearchIdx = Math.min(settingsSearchMatches.length - 1, settingsSearchIdx + 1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      settingsSearchIdx = Math.max(0, settingsSearchIdx - 1);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const pick = settingsSearchMatches[settingsSearchIdx];
+      if (pick) jumpToSearchResult(pick);
+    }
+  }
 
   $effect(() => {
     if (initialSection) activeSection = initialSection;
@@ -472,6 +525,41 @@
 
 <div class="settings-layout">
   <nav class="settings-nav" aria-label="Settings categories" data-tour="settings-nav">
+    <div class="settings-search-wrap" data-tour="settings-search">
+      <input
+        class="input"
+        type="search"
+        placeholder="Search settings…"
+        aria-label="Search all settings"
+        role="combobox"
+        aria-expanded={settingsSearchMatches.length > 0}
+        aria-controls="settings-search-listbox"
+        bind:value={settingsQuery}
+        oninput={onSettingsQueryInput}
+        onkeydown={handleSearchKeyDown}
+        style="width: 100%; font-size: 12px; padding: 6px 8px;"
+      />
+      {#if settingsQuery.trim()}
+        <div id="settings-search-listbox" class="settings-search-results" role="listbox" aria-label="Matching settings">
+          {#if settingsSearchMatches.length === 0}
+            <div class="muted" style="padding: 8px 10px; font-size: 12px;">No matching settings for "{settingsQuery}".</div>
+          {:else}
+            {#each settingsSearchMatches as entry, idx (entry.id)}
+              <button
+                type="button"
+                role="option"
+                aria-selected={idx === settingsSearchIdx}
+                class="settings-search-item {idx === settingsSearchIdx ? 'active' : ''}"
+                onclick={() => jumpToSearchResult(entry)}
+              >
+                <span style="font-weight: 600; font-size: 12px;">{entry.title}</span>
+                <span class="muted" style="font-size: 11px;">{entry.sectionLabel} — {entry.description}</span>
+              </button>
+            {/each}
+          {/if}
+        </div>
+      {/if}
+    </div>
     {#each sections as sec}
       <button
         type="button"
@@ -548,6 +636,18 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Open output folder when complete</div><div class="desc">Automatically open Explorer after a batch completes cleanly.</div></div>
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.auto_open_output_on_complete} /></div>
+        </div>
+        <div class="setting-row" data-tour="settings-tray">
+          <div class="setting-meta"><div class="name">Minimize to tray when closing during active jobs</div><div class="desc">Clicking X hides to the system tray so downloads continue in the background instead of exiting.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.minimize_to_tray_on_close_active} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Always minimize to tray on close</div><div class="desc">Hide to system tray even when idle. Use Tray → Exit to close completely.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.minimize_to_tray_on_close_always} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Resume downloads after restart</div><div class="desc">Restore incomplete jobs safely from SQLite after app or updater restarts.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.resume_after_restart} /></div>
         </div>
       </div>
 
@@ -748,6 +848,20 @@
           <div class="setting-meta"><div class="name">Detect duplicate downloads</div></div>
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.detect_duplicates} /></div>
         </div>
+        <div class="setting-row" data-tour="settings-footer-metrics">
+          <div class="setting-meta"><div class="name">Show Footer System Metrics</div><div class="desc">Display app transfer speed, RAM (main + WebView2), and CPU% left of Device Connect.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.show_footer_metrics} /></div>
+        </div>
+        {#if draft.show_footer_metrics}
+          <div class="setting-row">
+            <div class="setting-meta"><div class="name">Footer Metrics Detail</div><div class="desc">Choose which counters appear in the footer bar.</div></div>
+            <div class="setting-ctrl" style="gap: 10px; flex-wrap: wrap;">
+              <label class="row" style="gap: 4px; font-size: 12px;"><input type="checkbox" bind:checked={draft.show_footer_speed} /> Speed</label>
+              <label class="row" style="gap: 4px; font-size: 12px;"><input type="checkbox" bind:checked={draft.show_footer_ram} /> RAM</label>
+              <label class="row" style="gap: 4px; font-size: 12px;"><input type="checkbox" bind:checked={draft.show_footer_cpu} /> CPU</label>
+            </div>
+          </div>
+        {/if}
       </div>
 
     {:else if activeSection === 'metadata'}
@@ -1117,6 +1231,38 @@
       <div class="panel" id="social-authentication-help">
         <div class="section-head" style="margin-bottom: 10px;">
           <div>
+            <h3 class="section-title">X &amp; Compatible Public Media Pages</h3>
+            <p class="muted" style="margin: 2px 0 0;">Public-first extraction settings with bounded concurrency and host cooldowns. Never asks for raw auth tokens.</p>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn-sm" onclick={() => api.socialOpenXLoginWindow().catch((e) => setNote(String(e), 'err'))}>Sign in to X</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={async () => { await api.socialClearXSession(); setNote('Cleared stored X session.', 'ok'); }}>Clear X Session</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">X public-only mode</div><div class="desc">Never use stored session cookies for X requests.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.x_public_only} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">X max items per profile batch</div><div class="desc">Upper bound to prevent runaway enumeration or rate limits.</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="10" max="5000" style="width: 100px;" bind:value={draft.x_max_profile_items} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Generic media page max items / pages</div><div class="desc">Bounds for additional compatible public media pages.</div></div>
+          <div class="setting-ctrl" style="gap: 6px;">
+            <input class="input" type="number" min="10" max="5000" style="width: 90px;" bind:value={draft.generic_page_max_items} aria-label="Max items" />
+            <input class="input" type="number" min="1" max="200" style="width: 80px;" bind:value={draft.generic_page_max_pages} aria-label="Max pages" />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Generic media page host cooldown (ms)</div><div class="desc">Minimum delay between requests to the same host.</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="250" max="15000" step="250" style="width: 100px;" bind:value={draft.generic_page_host_cooldown_ms} /></div>
+        </div>
+      </div>
+
+      <div class="panel" id="social-authentication-help-meta">
+        <div class="section-head" style="margin-bottom: 10px;">
+          <div>
             <h3 class="section-title">Authentication Help</h3>
             <p class="muted" style="margin: 2px 0 0;">Step-by-step instructions for exporting or importing your own social browser session.</p>
           </div>
@@ -1160,6 +1306,23 @@
               <option value="sound">Sound</option>
               <option value="both">Notification + Sound</option>
             </select>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Ongoing progress notifications</div><div class="desc">Reuse one throttled notification per active queue instead of sending per-item alerts.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.notify_progress_enabled} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Progress update interval (seconds)</div><div class="desc">Minimum spacing between progress refreshes (1–30s).</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="1" max="30" style="width: 90px;" bind:value={draft.notify_progress_interval_secs} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Quiet hours (suppress non-urgent alerts)</div><div class="desc">Silence completion and update popups during configured hours; failures still alert.</div></div>
+          <div class="setting-ctrl" style="gap: 6px;">
+            <input type="checkbox" bind:checked={draft.notify_quiet_hours_enabled} />
+            <input class="input" type="time" style="width: 100px;" bind:value={draft.notify_quiet_start} aria-label="Quiet hours start" />
+            <span class="muted">–</span>
+            <input class="input" type="time" style="width: 100px;" bind:value={draft.notify_quiet_end} aria-label="Quiet hours end" />
           </div>
         </div>
         <div class="setting-row">
@@ -1460,6 +1623,10 @@
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.check_app_updates_on_startup} /></div>
         </div>
         <div class="setting-row">
+          <div class="setting-meta"><div class="name">Prompt for missing or outdated tools</div><div class="desc">Show the setup panel and one-click update banners outside Settings when required tools need attention.</div></div>
+          <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.dep_auto_prompt_missing} /></div>
+        </div>
+        <div class="setting-row">
           <div class="setting-meta"><div class="name">External Tool Update Policy</div></div>
           <div class="setting-ctrl">
             <select class="select" bind:value={draft.dep_update_policy}>
@@ -1591,6 +1758,44 @@
                 </div>
               </button>
             {/each}
+          </div>
+        </div>
+
+        <div style="border-top: 1px solid var(--border); padding-top: 10px;" data-tour="settings-accessibility">
+          <div class="setting-row">
+            <div class="setting-meta"><div class="name">High Contrast Mode</div><div class="desc">Strong WCAG AA/AAA borders, high-visibility focus rings, and forced-colors compatibility.</div></div>
+            <div class="setting-ctrl">
+              <input
+                type="checkbox"
+                bind:checked={draft.high_contrast}
+                onchange={() => onSave(JSON.parse(JSON.stringify($state.snapshot(draft))))}
+              />
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-meta"><div class="name">Reduced Motion</div><div class="desc">Minimize animations and transitions across the interface.</div></div>
+            <div class="setting-ctrl">
+              <input
+                type="checkbox"
+                bind:checked={draft.reduced_motion}
+                onchange={() => onSave(JSON.parse(JSON.stringify($state.snapshot(draft))))}
+              />
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-meta"><div class="name">Text &amp; UI Scale (%)</div><div class="desc">Adjust base text scaling from 90% to 150%.</div></div>
+            <div class="setting-ctrl">
+              <input
+                class="input"
+                type="number"
+                min="90"
+                max="150"
+                step="5"
+                style="width: 90px;"
+                bind:value={draft.ui_scale_percent}
+                onchange={() => onSave(JSON.parse(JSON.stringify($state.snapshot(draft))))}
+              />
+            </div>
           </div>
         </div>
       </div>
@@ -1772,7 +1977,7 @@
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '6.0.1'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '7.0.0'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>

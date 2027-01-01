@@ -200,7 +200,7 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
         page: 'social',
         title: 'Social Media overview',
         description:
-          'Preview and download public Instagram, Threads, and Facebook posts, Reels, videos, photos, and mixed carousels anonymously first — no Meta login or API key is required for public content.',
+          'Preview and download public Instagram, Threads, Facebook, and X posts, plus additional compatible public media pages, anonymously first — login is requested only when the platform requires it.',
         target: 'social-header',
       },
       {
@@ -249,9 +249,9 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
       {
         id: 'social-queue',
         page: 'social',
-        title: 'Social Download Queue & recovery',
+        title: 'Social Download Queue, X & compatible media pages',
         description:
-          'Combined packages and individual social jobs run inside the shared scheduler with automatic one-time permalink refresh if signed CDN URLs expire. Retry failed items, cancel active ones, or clear finished records safely.',
+          'Combined packages, X post/media items, and paginated compatible public media galleries all flow through the shared scheduler with bounded concurrency, host cooldowns, deduplication, and automatic permalink refresh. Sign in to X uses an isolated window — never raw token pasting.',
         target: 'social-queue-section',
       },
     ],
@@ -555,17 +555,25 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
       {
         id: 'set-header',
         page: 'settings',
-        title: 'Settings & Save button',
+        title: 'Settings, Search & Save button',
         description:
-          'All preferences validate and persist immediately without restarting. Click Save Settings after editing form values (appearance and clipboard toggles save instantly).',
+          'Use the Settings Search box at the top of the sidebar to jump directly to any setting across all categories (try "tray", "yt-dlp", "contrast", or "RAM"). Press Escape to clear. All preferences persist without restarting.',
         target: 'settings-header',
+      },
+      {
+        id: 'set-search',
+        page: 'settings',
+        title: 'Settings Search',
+        description:
+          'Filter settings by name, description, or synonym from any category using keyboard arrows, Enter to jump and highlight, or Escape to close.',
+        target: 'settings-search',
       },
       {
         id: 'set-general',
         page: 'settings',
-        title: 'General',
+        title: 'General, Tray & Reopening',
         description:
-          'Default Audio/Video launch mode, default output folder, startup tool checks, opt-in clipboard link monitoring (disabled by default until explicitly consented), library confirmation safety, and auto-open output folder.',
+          'Default Audio/Video mode, output folder, startup tool checks, opt-in clipboard monitoring, and close-to-tray controls. When active downloads are running, clicking X hides to the system tray; click the tray icon or relaunch the app shortcut to restore the original window in the foreground.',
         target: 'settings-nav-general',
         settingsSection: 'general',
       },
@@ -723,9 +731,9 @@ export const FULL_TOUR_STEPS: TutorialStep[] = [
   {
     id: 'tour-social',
     page: 'social',
-    title: 'Social Media',
+    title: 'Social Media (Instagram, Threads, Facebook & X)',
     description:
-      'Preview and download public Instagram, Threads, and Facebook posts, Reels, and carousels anonymously — login is requested only for genuinely private content.',
+      'Preview and download public Instagram, Threads, Facebook, and X posts, plus additional compatible public media pages anonymously — login is requested only when genuinely required.',
     target: 'nav-social',
   },
   {
@@ -755,9 +763,9 @@ export const FULL_TOUR_STEPS: TutorialStep[] = [
   {
     id: 'tour-downloads',
     page: 'downloads',
-    title: 'Unified Downloads (Active, Completed & All)',
+    title: 'Unified Downloads, Discovery Counts & Taskbar Progress',
     description:
-      'One activity center for the entire application: active jobs automatically move into Completed when finished, and grouped Sessions & Batches stay accessible right inside Downloads.',
+      'One virtualized activity center for the entire app. Large collections show "Discovering items — N found so far" until enumeration closes. Windows taskbar shows active (green), paused/attention (yellow), or error (red) progress, and footer metrics display real app speed, RAM, and CPU% left of Device Connect.',
     target: 'nav-downloads',
   },
   {

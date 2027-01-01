@@ -285,6 +285,22 @@ CREATE TABLE IF NOT EXISTS tutorial_state (
 );
 "#;
 
+const SCHEMA_V9_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS social_discovery_cursors (
+    cursor_key TEXT PRIMARY KEY,
+    platform TEXT NOT NULL,
+    source_url TEXT NOT NULL,
+    next_cursor TEXT,
+    discovered_ids_json TEXT NOT NULL DEFAULT '[]',
+    discovered_count INTEGER NOT NULL DEFAULT 0,
+    is_complete INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+"#;
+
+static LOG_INSERT_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const LARGE_SESSION_JOB_THRESHOLD: i64 = 30;
+
 #[derive(Debug, Clone, Default)]
 pub struct CachedReleaseInfo {
     pub latest_version: Option<String>,
@@ -497,6 +513,70 @@ impl Database {
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at, description) VALUES (8, ?1, ?2)",
                 params![utc_now_iso(), "Universal bulk import routing and guided tutorial state persistence"],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        let has_v9: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 9)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !has_v9 {
+            conn.execute_batch(SCHEMA_V9_SQL)
+                .map_err(|e| format!("Schema v9 migration failed: {e}"))?;
+            // Guard index creation because legacy v4 fixture DBs may not yet contain newer feature tables.
+            let v9_indexes: [(&str, &str); 6] = [
+                ("track_jobs", "CREATE INDEX IF NOT EXISTS idx_track_jobs_updated ON track_jobs(updated_at DESC)"),
+                ("track_jobs", "CREATE INDEX IF NOT EXISTS idx_track_jobs_session_status ON track_jobs(session_id, overall_status)"),
+                ("sessions", "CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC)"),
+                ("direct_downloads", "CREATE INDEX IF NOT EXISTS idx_direct_downloads_updated ON direct_downloads(updated_at DESC)"),
+                ("universal_jobs", "CREATE INDEX IF NOT EXISTS idx_universal_jobs_updated ON universal_jobs(updated_at DESC)"),
+                ("social_jobs", "CREATE INDEX IF NOT EXISTS idx_social_jobs_updated ON social_jobs(updated_at DESC)"),
+            ];
+            for (table, sql) in v9_indexes {
+                let exists: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                        params![table],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(false);
+                if exists {
+                    conn.execute_batch(sql)
+                        .map_err(|e| format!("Schema v9 index migration failed on {table}: {e}"))?;
+                }
+            }
+            let cols: Vec<String> = {
+                let mut stmt = conn
+                    .prepare("PRAGMA table_info(tutorial_state)")
+                    .map_err(|e| format!("Schema v9 inspection failed: {e}"))?;
+                let list = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| format!("Schema v9 inspection failed: {e}"))?
+                    .filter_map(Result::ok)
+                    .collect();
+                list
+            };
+            if !cols.iter().any(|c| c.eq_ignore_ascii_case("dep_setup_completed")) {
+                conn.execute(
+                    "ALTER TABLE tutorial_state ADD COLUMN dep_setup_completed INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|e| format!("Schema v9 dep_setup_completed migration failed: {e}"))?;
+            }
+            if !cols.iter().any(|c| c.eq_ignore_ascii_case("dep_setup_skipped")) {
+                conn.execute(
+                    "ALTER TABLE tutorial_state ADD COLUMN dep_setup_skipped INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|e| format!("Schema v9 dep_setup_skipped migration failed: {e}"))?;
+            }
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at, description) VALUES (9, ?1, ?2)",
+                params![utc_now_iso(), "Large-queue performance indexes, dependency setup flags, and social discovery cursors"],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -941,7 +1021,13 @@ impl Database {
     // ── Sessions & Jobs ─────────────────────────────────────────────────────
     pub fn save_session(&self, manifest: &SessionManifest) -> Result<(), String> {
         let updated_at = utc_now_iso();
-        let manifest_json = serde_json::to_string(manifest).map_err(|e| e.to_string())?;
+        let manifest_json = if manifest.jobs.len() as i64 > LARGE_SESSION_JOB_THRESHOLD {
+            let mut light = manifest.clone();
+            light.jobs.clear();
+            serde_json::to_string(&light).map_err(|e| e.to_string())?
+        } else {
+            serde_json::to_string(manifest).map_err(|e| e.to_string())?
+        };
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute(
@@ -983,7 +1069,13 @@ impl Database {
     /// Persist a new or updated session together with all `track_jobs` and ordered `persistent_queue` rows atomically.
     pub fn save_session_with_queue(&self, manifest: &SessionManifest) -> Result<(), String> {
         let updated_at = utc_now_iso();
-        let manifest_json = serde_json::to_string(manifest).map_err(|e| e.to_string())?;
+        let manifest_json = if manifest.jobs.len() as i64 > LARGE_SESSION_JOB_THRESHOLD {
+            let mut light = manifest.clone();
+            light.jobs.clear();
+            serde_json::to_string(&light).map_err(|e| e.to_string())?
+        } else {
+            serde_json::to_string(manifest).map_err(|e| e.to_string())?
+        };
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute(
@@ -1040,7 +1132,50 @@ impl Database {
         let mut transitioned_to_settled = false;
         let now = utc_now_iso();
 
-        if let Some((prev_status, json)) = tx
+        let job_count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM track_jobs WHERE session_id = ?1",
+                params![&job.session_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+
+        if job_count > LARGE_SESSION_JOB_THRESHOLD {
+            // Fast O(1)-memory path for large collections (3,000+ songs):
+            // Never deserialize/rewrite multi-megabyte `sessions.manifest_json` on every track tick!
+            if let Some(prev_status) = tx
+                .query_row(
+                    "SELECT status FROM sessions WHERE session_id = ?1",
+                    params![&job.session_id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+            {
+                let was_active =
+                    matches!(prev_status.as_str(), "running" | "pending" | "preparing");
+                let (active, pending, paused, failed, review, completed, cancelled) =
+                    query_session_status_counts_tx(&tx, &job.session_id);
+                let next_status = derive_session_status_from_counts(
+                    job_count as usize,
+                    active,
+                    pending,
+                    paused,
+                    failed,
+                    review,
+                    completed,
+                    cancelled,
+                );
+                let is_now_active =
+                    matches!(next_status, "running" | "pending" | "preparing");
+                transitioned_to_settled = was_active && !is_now_active;
+                tx.execute(
+                    "UPDATE sessions SET status = ?1, updated_at = ?2 WHERE session_id = ?3",
+                    params![next_status, now, &job.session_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        } else if let Some((prev_status, json)) = tx
             .query_row(
                 "SELECT status, manifest_json FROM sessions WHERE session_id = ?1",
                 params![&job.session_id],
@@ -1093,6 +1228,196 @@ impl Database {
 
         tx.commit().map_err(|e| e.to_string())?;
         Ok((updated_manifest, transitioned_to_settled))
+    }
+
+    /// Lightweight SQL-aggregated status summary for any session (never loads full job JSON blobs).
+    pub fn get_session_status_summary(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::models::SessionStatusSummary> {
+        let conn = self.conn.lock().ok()?;
+        let (collection_name, status, output_dir, source_provider, updated_at): (
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = conn
+            .query_row(
+                "SELECT collection_name, status, output_dir, source_provider, updated_at
+                 FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        let (active, pending, paused, failed, review, completed, cancelled) =
+            query_session_status_counts_conn(&conn, session_id);
+        let total = active + pending + paused + failed + review + completed + cancelled;
+        Some(crate::models::SessionStatusSummary {
+            session_id: session_id.to_string(),
+            collection_name,
+            status,
+            total_jobs: total,
+            completed_jobs: completed,
+            skipped_jobs: 0,
+            failed_jobs: failed,
+            review_jobs: review,
+            active_jobs: active,
+            paused_jobs: paused,
+            cancelled_jobs: cancelled,
+            output_dir,
+            source_provider,
+            updated_at,
+        })
+    }
+
+    /// Paginated job loader for virtualized UI tables.
+    pub fn list_recent_jobs_page(&self, limit: usize, offset: usize) -> Vec<TrackJob> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT job_json FROM track_jobs ORDER BY updated_at DESC LIMIT ?1 OFFSET ?2",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt
+            .query_map(params![limit as i64, offset as i64], |r| r.get::<_, String>(0))
+            .ok();
+        let Some(rows) = rows else { return Vec::new() };
+        rows.flatten()
+            .filter_map(|json| serde_json::from_str::<TrackJob>(&json).ok())
+            .collect()
+    }
+
+    /// Persist a social/generic-page enumeration cursor so resume does not restart from scratch.
+    pub fn save_discovery_cursor(
+        &self,
+        cursor_key: &str,
+        platform: &str,
+        source_url: &str,
+        next_cursor: Option<&str>,
+        discovered_ids: &[String],
+        is_complete: bool,
+    ) -> Result<(), String> {
+        let ids_json = serde_json::to_string(discovered_ids).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO social_discovery_cursors (cursor_key, platform, source_url, next_cursor, discovered_ids_json, discovered_count, is_complete, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(cursor_key) DO UPDATE SET
+                 next_cursor=excluded.next_cursor,
+                 discovered_ids_json=excluded.discovered_ids_json,
+                 discovered_count=excluded.discovered_count,
+                 is_complete=excluded.is_complete,
+                 updated_at=excluded.updated_at",
+            params![
+                cursor_key,
+                platform,
+                source_url,
+                next_cursor,
+                ids_json,
+                discovered_ids.len() as i64,
+                is_complete as i64,
+                utc_now_iso()
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_discovery_cursor(
+        &self,
+        cursor_key: &str,
+    ) -> Option<(Option<String>, Vec<String>, bool)> {
+        let conn = self.conn.lock().ok()?;
+        conn.query_row(
+            "SELECT next_cursor, discovered_ids_json, is_complete FROM social_discovery_cursors WHERE cursor_key = ?1",
+            params![cursor_key],
+            |r| {
+                let next_c: Option<String> = r.get(0)?;
+                let ids_json: String = r.get(1)?;
+                let done: i64 = r.get(2)?;
+                let ids: Vec<String> = serde_json::from_str(&ids_json).unwrap_or_default();
+                Ok((next_c, ids, done != 0))
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn delete_discovery_cursor(&self, cursor_key: &str) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute(
+                "DELETE FROM social_discovery_cursors WHERE cursor_key = ?1",
+                params![cursor_key],
+            );
+        }
+    }
+
+    pub fn count_jobs_by_status_sql(&self) -> (usize, usize, usize, usize, usize, usize) {
+        let Ok(conn) = self.conn.lock() else {
+            return (0, 0, 0, 0, 0, 0);
+        };
+        let mut active = 0usize;
+        let mut pending = 0usize;
+        let mut paused = 0usize;
+        let mut failed = 0usize;
+        let mut review = 0usize;
+        let mut completed = 0usize;
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT overall_status, COUNT(*) FROM track_jobs GROUP BY overall_status",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            }) {
+                for (st, c) in rows.flatten() {
+                    let n = c.max(0) as usize;
+                    match st.as_str() {
+                        "running" => active += n,
+                        "pending" | "ready" => pending += n,
+                        "paused" => paused += n,
+                        "failed" => failed += n,
+                        "needs_review" | "needs_authorization" => review += n,
+                        "completed" | "skipped" => completed += n,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        (active, pending, paused, failed, review, completed)
+    }
+
+    pub fn hydrate_session_if_large(&self, mut manifest: SessionManifest) -> SessionManifest {
+        let Ok(conn) = self.conn.lock() else {
+            return manifest;
+        };
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM track_jobs WHERE session_id = ?1",
+                params![&manifest.session_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if count > LARGE_SESSION_JOB_THRESHOLD {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT job_json FROM track_jobs WHERE session_id = ?1 ORDER BY updated_at DESC",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![&manifest.session_id], |r| r.get::<_, String>(0)) {
+                    let live: Vec<TrackJob> = rows
+                        .flatten()
+                        .filter_map(|j| serde_json::from_str::<TrackJob>(&j).ok())
+                        .collect();
+                    if !live.is_empty() {
+                        manifest.jobs = live;
+                    }
+                }
+            }
+        }
+        manifest
     }
 
     pub fn get_job(&self, job_id: &str) -> Option<TrackJob> {
@@ -1158,17 +1483,19 @@ impl Database {
     }
 
     pub fn get_session(&self, session_id: &str) -> Option<SessionManifest> {
-        let conn = self.conn.lock().ok()?;
-        let json: String = conn
-            .query_row(
+        let json: String = {
+            let conn = self.conn.lock().ok()?;
+            conn.query_row(
                 "SELECT manifest_json FROM sessions WHERE session_id = ?1",
                 params![session_id],
                 |r| r.get(0),
             )
             .optional()
             .ok()
-            .flatten()?;
-        serde_json::from_str(&json).ok()
+            .flatten()?
+        };
+        let manifest = serde_json::from_str::<SessionManifest>(&json).ok()?;
+        Some(self.hydrate_session_if_large(manifest))
     }
 
     pub fn list_failed_jobs(&self, limit: usize) -> Vec<TrackJob> {
@@ -2327,10 +2654,13 @@ impl Database {
             params![event.timestamp, event.level, event.category, event.message, event.details, event.job_id],
         )
         .map_err(|e| e.to_string())?;
-        let _ = conn.execute(
-            "DELETE FROM activity_logs WHERE id NOT IN (SELECT id FROM activity_logs ORDER BY id DESC LIMIT 5000)",
-            [],
-        );
+        let n = LOG_INSERT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n % 128 == 0 {
+            let _ = conn.execute(
+                "DELETE FROM activity_logs WHERE id NOT IN (SELECT id FROM activity_logs ORDER BY id DESC LIMIT 5000)",
+                [],
+            );
+        }
         Ok(())
     }
 
@@ -2772,7 +3102,8 @@ impl Database {
         };
         conn.query_row(
             "SELECT first_run_completed, initial_tutorial_choice, full_tutorial_completed,
-                    completed_tutorials_json, last_tutorial_version
+                    completed_tutorials_json, last_tutorial_version,
+                    COALESCE(dep_setup_completed, 0), COALESCE(dep_setup_skipped, 0)
              FROM tutorial_state WHERE id = 1",
             [],
             |r| {
@@ -2785,6 +3116,8 @@ impl Database {
                     full_tutorial_completed: r.get::<_, i64>(2)? != 0,
                     completed_tutorials,
                     last_tutorial_version: r.get(4)?,
+                    dep_setup_completed: r.get::<_, i64>(5)? != 0,
+                    dep_setup_skipped: r.get::<_, i64>(6)? != 0,
                 })
             },
         )
@@ -2808,6 +3141,8 @@ impl Database {
             full_tutorial_completed: state.full_tutorial_completed,
             completed_tutorials: dedup,
             last_tutorial_version: state.last_tutorial_version.clone(),
+            dep_setup_completed: state.dep_setup_completed,
+            dep_setup_skipped: state.dep_setup_skipped,
         };
         let completed_json =
             serde_json::to_string(&cleaned.completed_tutorials).map_err(|e| e.to_string())?;
@@ -2815,14 +3150,17 @@ impl Database {
         conn.execute(
             "INSERT INTO tutorial_state (
                 id, first_run_completed, initial_tutorial_choice, full_tutorial_completed,
-                completed_tutorials_json, last_tutorial_version, updated_at
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+                completed_tutorials_json, last_tutorial_version, dep_setup_completed,
+                dep_setup_skipped, updated_at
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
                 first_run_completed=excluded.first_run_completed,
                 initial_tutorial_choice=excluded.initial_tutorial_choice,
                 full_tutorial_completed=excluded.full_tutorial_completed,
                 completed_tutorials_json=excluded.completed_tutorials_json,
                 last_tutorial_version=excluded.last_tutorial_version,
+                dep_setup_completed=excluded.dep_setup_completed,
+                dep_setup_skipped=excluded.dep_setup_skipped,
                 updated_at=excluded.updated_at",
             params![
                 cleaned.first_run_completed as i64,
@@ -2830,6 +3168,8 @@ impl Database {
                 cleaned.full_tutorial_completed as i64,
                 completed_json,
                 cleaned.last_tutorial_version,
+                cleaned.dep_setup_completed as i64,
+                cleaned.dep_setup_skipped as i64,
                 utc_now_iso(),
             ],
         )
@@ -3170,6 +3510,113 @@ pub fn is_timestamp_stale(iso_ts: &str, ttl_hours: u64) -> bool {
     age < Duration::zero() || age > Duration::hours(ttl_hours as i64)
 }
 
+fn query_session_status_counts_conn(
+    conn: &Connection,
+    session_id: &str,
+) -> (usize, usize, usize, usize, usize, usize, usize) {
+    let mut active = 0usize;
+    let mut pending = 0usize;
+    let mut paused = 0usize;
+    let mut failed = 0usize;
+    let mut review = 0usize;
+    let mut completed = 0usize;
+    let mut cancelled = 0usize;
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT overall_status, COUNT(*) FROM track_jobs WHERE session_id = ?1 GROUP BY overall_status",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![session_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        }) {
+            for (st, c) in rows.flatten() {
+                let n = c.max(0) as usize;
+                match st.as_str() {
+                    "running" => active += n,
+                    "pending" | "ready" => pending += n,
+                    "paused" => paused += n,
+                    "failed" => failed += n,
+                    "needs_review" | "needs_authorization" => review += n,
+                    "completed" | "skipped" => completed += n,
+                    "cancelled" => cancelled += n,
+                    _ => pending += n,
+                }
+            }
+        }
+    }
+    (active, pending, paused, failed, review, completed, cancelled)
+}
+
+fn query_session_status_counts_tx(
+    tx: &rusqlite::Transaction<'_>,
+    session_id: &str,
+) -> (usize, usize, usize, usize, usize, usize, usize) {
+    let mut active = 0usize;
+    let mut pending = 0usize;
+    let mut paused = 0usize;
+    let mut failed = 0usize;
+    let mut review = 0usize;
+    let mut completed = 0usize;
+    let mut cancelled = 0usize;
+    if let Ok(mut stmt) = tx.prepare(
+        "SELECT overall_status, COUNT(*) FROM track_jobs WHERE session_id = ?1 GROUP BY overall_status",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![session_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        }) {
+            for (st, c) in rows.flatten() {
+                let n = c.max(0) as usize;
+                match st.as_str() {
+                    "running" => active += n,
+                    "pending" | "ready" => pending += n,
+                    "paused" => paused += n,
+                    "failed" => failed += n,
+                    "needs_review" | "needs_authorization" => review += n,
+                    "completed" | "skipped" => completed += n,
+                    "cancelled" => cancelled += n,
+                    _ => pending += n,
+                }
+            }
+        }
+    }
+    (active, pending, paused, failed, review, completed, cancelled)
+}
+
+fn derive_session_status_from_counts(
+    total: usize,
+    active: usize,
+    pending: usize,
+    paused: usize,
+    failed: usize,
+    review: usize,
+    completed: usize,
+    cancelled: usize,
+) -> &'static str {
+    if total == 0 {
+        return "pending";
+    }
+    if active > 0 || pending > 0 {
+        return "running";
+    }
+    if review > 0 {
+        return "needs_review";
+    }
+    if paused > 0 {
+        return "paused";
+    }
+    if completed == total {
+        return "completed";
+    }
+    if cancelled == total {
+        return "cancelled";
+    }
+    if failed > 0 && completed > 0 {
+        return "completed_with_errors";
+    }
+    if failed > 0 {
+        return "failed";
+    }
+    "completed"
+}
+
 fn copy_missing_files(src_dir: &Path, dst_dir: &Path) -> u32 {
     if !src_dir.is_dir() {
         return 0;
@@ -3488,5 +3935,76 @@ mod tests {
         }
         assert!(db.load_incomplete_queue_jobs().is_empty());
         assert_eq!(db.get_session("ses_sync").unwrap().status, "completed");
+    }
+
+    #[test]
+    fn large_3000_job_session_stays_fast_and_avoids_manifest_rewrite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open(Some(tmp.path().join("bench3000.db"))).unwrap();
+        let mut jobs = Vec::with_capacity(3000);
+        for i in 0..3000usize {
+            let mut j = TrackJob::new(
+                "ses_large_3k".into(),
+                TrackMetadata {
+                    title: format!("Song {i}"),
+                    primary_artist: format!("Artist {}", i % 50),
+                    ..Default::default()
+                },
+            );
+            j.stages.metadata = StageStatus::Done;
+            j.stages.downloading = StageStatus::Pending;
+            jobs.push(j);
+        }
+        let manifest = SessionManifest {
+            session_id: "ses_large_3k".into(),
+            collection: CollectionMetadata {
+                name: "Huge Channel Releases".into(),
+                source_provider: "youtube_music".into(),
+                ..Default::default()
+            },
+            jobs: jobs.clone(),
+            created_at: utc_now_iso(),
+            updated_at: utc_now_iso(),
+            status: "running".into(),
+            output_dir: tmp.path().to_string_lossy().to_string(),
+            audio_format: "mp3".into(),
+            bitrate_kbps: 320,
+            quality_mode: "best_available".into(),
+            media_mode: crate::models::DownloadMode::Audio,
+        };
+        let t0 = std::time::Instant::now();
+        db.save_session_with_queue(&manifest).unwrap();
+        let insert_ms = t0.elapsed().as_millis();
+
+        // Confirm stored manifest_json is compact (does not duplicate all 3,000 jobs)
+        let manifest_len: usize = {
+            let conn = db.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT LENGTH(manifest_json) FROM sessions WHERE session_id = 'ses_large_3k'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert!(manifest_len < 4096, "Expected lightweight manifest_json, got {manifest_len} bytes");
+
+        // Update 200 transitions — must stay fast and O(1) per transition!
+        let t1 = std::time::Instant::now();
+        for j in jobs.iter_mut().take(200) {
+            j.stages.downloading = StageStatus::Done;
+            j.stages.verification = StageStatus::Done;
+            j.is_complete = true;
+            let (m_opt, _) = db.sync_job_transition(j, None).unwrap();
+            assert!(m_opt.is_none(), "Large session must not return full hydrated manifest per tick");
+        }
+        let update_ms = t1.elapsed().as_millis();
+        let summary = db.get_session_status_summary("ses_large_3k").unwrap();
+        assert_eq!(summary.total_jobs, 3000);
+        assert_eq!(summary.completed_jobs, 200);
+        assert_eq!(summary.status, "running");
+        assert_eq!(db.list_recent_jobs_page(50, 0).len(), 50);
+        println!(
+            "[BENCH] 3000-job insert={insert_ms}ms manifest_bytes={manifest_len} 200-updates={update_ms}ms"
+        );
     }
 }
