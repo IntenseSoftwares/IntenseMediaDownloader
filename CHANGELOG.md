@@ -2,6 +2,23 @@
 
 All notable changes to **Intense Media Downloader** are documented here.
 
+## [6.0.1] — Direct Download Source Artwork, Store Screenshots & MSI Validation Fixes
+
+### Added
+- **Direct Download source artwork & metadata inspection across all three editions (Windows, Android Uncensored +, Android Play Store):**
+  - Performs bounded metadata-only inspection (`--dump-single-json --skip-download --no-playlist`) strictly against the exact submitted URL to obtain the source `title`, best valid `thumbnail`, `duration`, and optional uploader/artist without replacing the URL or running Aeri/Spotify matching.
+  - Uses title-only sanitized filenames and preserves source thumbnail aspect ratios (including 16:9 YouTube thumbnails, strictly scoped to `DirectSourceAudio` while catalogue Audio artwork rules remain unchanged), displaying and embedding artwork across Downloads, History, Recent Downloads, and Failed/Details UI with non-fatal warnings on metadata/artwork failure.
+  - Persists `thumbnail_url`, `duration_seconds`, `metadata_warning`, and `artwork_warning` columns across Windows SQLite and both independent Android SQLite databases (schema v4, non-destructive migration), with expanded Rust, Kotlin JUnit, and frontend tests.
+- **Microsoft Store Desktop Screenshots (`store-assets/microsoft-store/screenshots/`):** Added 7 genuine 1920×1080 desktop captures of the running Windows app with Partner Center captions (<= 200 characters each).
+
+### Fixed
+- **Microsoft Store MSI identity & validation (`.github/workflows/release.yml`, `src-tauri/tauri.microsoftstore.conf.json`, `scripts/release/read-msi-metadata.ps1`, `docs/MICROSOFT_STORE_BUILD.md`):**
+  - Explicitly declared `bundle.publisher: "Intense Softwares"` in `src-tauri/tauri.microsoftstore.conf.json` and asserted effective merged identity before Stage 1/2 builds.
+  - Updated MSI smoke tests to use `/qn` (`msiexec /i ... /qn /norestart /L*V ...` and `/x ... /qn`), verify Windows Installer completion status, assert exactly one Add/Remove Programs entry (`DisplayName`, `Publisher`, `DisplayVersion`, `WindowsInstaller = 1`, `UninstallString`), check for unexpected third-party bundleware entries, and confirm clean removal on uninstall.
+
+### Changed
+- **Version bumped to `6.0.1` across all editions** (`versionCode 60001` for both Android editions; Windows `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, `constants.rs`, Svelte fallbacks, both `SpotifyResolver.kt`, docs, wiki, and website).
+
 ## [6.0.0] — Cross-Edition Links, Play Store Access & Reviews, Microsoft Store MSI & Windows Accessibility
 
 ### Added

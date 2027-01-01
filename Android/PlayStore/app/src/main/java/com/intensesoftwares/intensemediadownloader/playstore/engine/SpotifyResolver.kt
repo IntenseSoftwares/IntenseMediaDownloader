@@ -27,7 +27,7 @@ object SpotifyResolver {
         val encoded = URLEncoder.encode(spotifyUrl.trim(), StandardCharsets.UTF_8.name())
         val req = Request.Builder()
             .url("https://open.spotify.com/oembed?url=$encoded")
-            .header("User-Agent", "IntenseMediaDownloader/6.0.0 (Android)")
+            .header("User-Agent", "IntenseMediaDownloader/6.0.1 (Android)")
             .build()
         val body = client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("Could not read Spotify public metadata (HTTP ${resp.code}).")

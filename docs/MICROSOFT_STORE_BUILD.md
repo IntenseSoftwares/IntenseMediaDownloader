@@ -13,7 +13,7 @@ Every normal **Intense Media Downloader** GitHub Release (`v6.0.0+`) attaches an
 - `bundle.createUpdaterArtifacts`: `false` (Microsoft Store manages updates; GitHub self-update checks are disabled in binaries built with `--features microsoft-store` so Store copies never download or run an NSIS installer)
 - `bundle.windows.webviewInstallMode.type`: `"offlineInstaller"` (required by Tauri's Microsoft Store EXE/MSI guidance; substantially increases MSI size)
 - `bundle.windows.wix.upgradeCode`: `b6a67bb2-93b8-5421-a3f4-99169fedfbba` (locked from `npx tauri inspect wix-upgrade-code` so Windows Installer upgrades replace previous versions cleanly instead of installing side-by-side)
-- Preserved identity: `productName = "Intense Media Downloader"`, `identifier = "com.intensesoftwares.mediadownloader"`, `publisher = "Intense Softwares"`, `version = "6.0.0"`
+- Preserved identity: `productName = "Intense Media Downloader"`, `identifier = "com.intensesoftwares.mediadownloader"`, `publisher = "Intense Softwares"`, `version = "6.0.1"`
 
 ## Store Listing Screenshots
 
@@ -86,17 +86,17 @@ On a disposable Windows test machine or runner (matching Microsoft Partner Cente
 
 ```powershell
 # Install silently
-msiexec /i ".\Intense-Media-Downloader-6.0.0-Windows-x64-Microsoft-Store.msi" /qn /norestart /L*V ".\msi-install.log"
+msiexec /i ".\Intense-Media-Downloader-6.0.1-Windows-x64-Microsoft-Store.msi" /qn /norestart /L*V ".\msi-install.log"
 
 # Uninstall silently
-msiexec /x ".\Intense-Media-Downloader-6.0.0-Windows-x64-Microsoft-Store.msi" /qn /norestart /L*V ".\msi-uninstall.log"
+msiexec /x ".\Intense-Media-Downloader-6.0.1-Windows-x64-Microsoft-Store.msi" /qn /norestart /L*V ".\msi-uninstall.log"
 ```
 
 The release workflow:
 1. Checks the effective merged Tauri config (`productName = "Intense Media Downloader"`, `bundle.publisher = "Intense Softwares"`).
 2. Validates the staged MSI header and `Property` table (`ProductName`, `Manufacturer`, `ProductVersion`, locked `UpgradeCode`, and reads optional `ProductCode`).
 3. Runs `msiexec /i <same-staged-msi> /qn /norestart /L*V msi-install.log`, treats exit codes `0` and `3010` (`ERROR_SUCCESS_REBOOT_REQUIRED`) as valid completions, and verifies the log records Windows Installer completion status `0` or `3010`.
-4. Verifies exactly one Windows Installer Add/Remove Programs entry exists across 64-bit HKLM, WOW6432Node HKLM, and HKCU with `WindowsInstaller = 1`, `DisplayName = "Intense Media Downloader"`, `Publisher = "Intense Softwares"`, `DisplayVersion = "6.0.0"` (or `6.0.0.0`), non-empty `UninstallString`, and a valid installed `intense-media-downloader.exe`.
+4. Verifies exactly one Windows Installer Add/Remove Programs entry exists across 64-bit HKLM, WOW6432Node HKLM, and HKCU with `WindowsInstaller = 1`, `DisplayName = "Intense Media Downloader"`, `Publisher = "Intense Softwares"`, `DisplayVersion = "6.0.1"` (or `6.0.1.0`), non-empty `UninstallString`, and a valid installed `intense-media-downloader.exe`.
 5. Diffs new Add/Remove Programs entries to verify no unrelated third-party bundleware is installed (only the app and, if absent on the host, the Microsoft Edge WebView2 Runtime prerequisite).
 6. Runs `msiexec /x <same-staged-msi> /qn /norestart /L*V msi-uninstall.log` and verifies both the executable and uninstall registry registration are removed.
 
@@ -109,7 +109,7 @@ The release workflow:
   3. **Leave the EXE-only installer-parameters input blank.** Microsoft automatically invokes MSI installers using `/qn`; do **not** change the package type to EXE just to type `/qn`.
   4. Point the package URL at the exact final, immutable, Authenticode-signed MSI binary intended for submission. Do not rebuild or replace bytes behind the same URL after validation; use a new URL/submission for a changed binary.
   5. Supply the privacy policy URL (`https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/`), upload the screenshots from `store-assets/microsoft-store/screenshots/`, verify accessibility requirements (keyboard navigation, Narrator/screen reader, WCAG contrast, Windows Contrast Themes, Accessibility Insights), and complete certification manually.
-  6. Download the exact MSI from the package URL before validation and test `/qn` install, **Control Panel → Programs → Programs and Features** (or **Settings → Apps → Installed apps**) showing **Intense Media Downloader** — Publisher: **Intense Softwares** — Version: **6.0.0**, and `/qn` uninstall.
+  6. Download the exact MSI from the package URL before validation and test `/qn` install, **Control Panel → Programs → Programs and Features** (or **Settings → Apps → Installed apps**) showing **Intense Media Downloader** — Publisher: **Intense Softwares** — Version: **6.0.1**, and `/qn` uninstall.
 
 ### Troubleshooting Partner Center Validation Failures
 
@@ -119,7 +119,7 @@ If Partner Center reports:
 
 Check the following:
 1. Confirm the package type in Partner Center is **MSI** (blank silent install parameters is expected and correct for MSI packages).
-2. Run `node scripts/release/cli.mjs inspect-msi --path "<exact-msi>" --version "6.0.0"` and confirm `ProductName = "Intense Media Downloader"`, `Manufacturer = "Intense Softwares"`, `ProductVersion = "6.0.0"`, and `UpgradeCode = "{B6A67BB2-93B8-5421-A3F4-99169FEDFBBA}"`.
+2. Run `node scripts/release/cli.mjs inspect-msi --path "<exact-msi>" --version "6.0.1"` and confirm `ProductName = "Intense Media Downloader"`, `Manufacturer = "Intense Softwares"`, `ProductVersion = "6.0.1"`, and `UpgradeCode = "{B6A67BB2-93B8-5421-A3F4-99169FEDFBBA}"`.
 3. Inspect the verbose `/L*V` install and uninstall logs and the exact exit code from `msiexec /i ... /qn /norestart` and `msiexec /x ... /qn /norestart`.
 4. Verify the URL served to Partner Center returns the exact same tested MSI bytes (compare SHA-256).
 5. **Elevation / `Error 1925`:** Tauri's WiX MSI uses `InstallScope="perMachine"` (`ALLUSERS = 1`). When run in a **non-elevated** standard-user context without UAC elevation, Windows Installer fails with exit code `1603` (`Error 1925: You do not have sufficient privileges to complete this installation for all users of the machine`). Run the local verification from an elevated PowerShell prompt. Partner Center permits UAC elevation during MSI installation; confirm the MSI invokes cleanly with `/qn` when elevated.

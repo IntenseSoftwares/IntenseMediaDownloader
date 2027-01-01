@@ -18,7 +18,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 </p>
 
 <p>
-  <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v6.0.0)</strong></a>
+  <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v6.0.1)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/">Product Website</a>
   &nbsp;·&nbsp;
@@ -40,7 +40,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 
 <br>
 
-<img src="docs/assets/imd-readme-hero.svg" alt="Intense Media Downloader v6.0.0 — Abstract Liquid Glass ecosystem illustration" width="100%">
+<img src="docs/assets/imd-readme-hero.svg" alt="Intense Media Downloader v6.0.1 — Abstract Liquid Glass ecosystem illustration" width="100%">
 
 </div>
 

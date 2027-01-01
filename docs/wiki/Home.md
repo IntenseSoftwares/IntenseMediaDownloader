@@ -1,6 +1,6 @@
 # Intense Media Downloader Wiki
 
-Welcome to the documentation wiki for **Intense Media Downloader v6.0.0** — a free, open-source Windows and Android media downloader ecosystem with no ads and no telemetry, published by **Parijat Das, Intense Softwares**.
+Welcome to the documentation wiki for **Intense Media Downloader v6.0.1** — a free, open-source Windows and Android media downloader ecosystem with no ads and no telemetry, published by **Parijat Das, Intense Softwares**.
 
 ## Platforms & Editions
 

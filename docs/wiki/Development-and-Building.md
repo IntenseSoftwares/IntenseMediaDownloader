@@ -37,8 +37,8 @@
 Use the bundled release script so every version reference stays aligned without altering dependency versions or `MIN_DENO_VERSION`:
 
 ```powershell
-node scripts/release/cli.mjs sync-version --version 6.0.0
-node scripts/release/cli.mjs verify-version --version 6.0.0
+node scripts/release/cli.mjs sync-version --version 6.0.1
+node scripts/release/cli.mjs verify-version --version 6.0.1
 ```
 
 Files kept in sync include `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src-tauri/src/constants.rs`, `src/App.svelte`, `src/components/UpdaterPanel.svelte`, `src/views/SettingsView.svelte`, `Android/Uncensored/app/build.gradle.kts`, and `Android/PlayStore/app/build.gradle.kts`.

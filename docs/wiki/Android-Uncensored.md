@@ -3,7 +3,7 @@
 **Display Name:** `Intense Media Downloader +`  
 **Package ID:** `com.intensesoftwares.intensemediadownloader.uncensored`  
 **Namespace:** `com.intensesoftwares.intensemediadownloader`  
-**Version:** `6.0.0` (`versionCode 60000`)  
+**Version:** `6.0.1` (`versionCode 60001`)  
 **Minimum Android:** Android 8.0 (API 26) · **Target SDK:** Android 15 (API 35)  
 **Source Directory:** `Android/Uncensored/`  
 **Distribution:** Automatically compiled by GitHub Actions and attached to GitHub Releases.
