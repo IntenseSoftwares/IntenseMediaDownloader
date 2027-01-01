@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CustomSelect from './CustomSelect.svelte';
   import Icon from './Icon.svelte';
   import { statusLabel } from '../lib/format';
   import type { ConversionOptions } from '../lib/types';
@@ -47,32 +48,42 @@
       <label class="check-row" style="grid-column: span 2;">
         <input type="checkbox" bind:checked={opts.remux_if_compatible} /> Remux without re-encoding when compatible
       </label>
-      <label class="field">
+      <div class="field">
         <span class="field-label">Video Codec</span>
-        <select class="select" bind:value={opts.video_codec}>
-          <option value="auto">Auto</option>
-          <option value="copy">Copy (stream)</option>
-          <option value="h264">H.264 (MP4 compatible)</option>
-          <option value="h265">H.265 / HEVC</option>
-          <option value="vp9">VP9 (WebM)</option>
-          <option value="av1">AV1</option>
-        </select>
-      </label>
+        <CustomSelect
+          value={opts.video_codec ?? 'auto'}
+          ariaLabel="Video codec"
+          options={[
+            { value: 'auto', label: 'Auto' },
+            { value: 'copy', label: 'Copy (stream)' },
+            { value: 'h264', label: 'H.264 (MP4 compatible)' },
+            { value: 'h265', label: 'H.265 / HEVC' },
+            { value: 'vp9', label: 'VP9 (WebM)' },
+            { value: 'av1', label: 'AV1' },
+          ]}
+          onChange={(v) => (opts.video_codec = v)}
+        />
+      </div>
       <label class="field">
         <span class="field-label">Quality / CRF (lower = better)</span>
         <input class="input" type="number" min="0" max="51" bind:value={opts.video_crf} />
       </label>
-      <label class="field">
+      <div class="field">
         <span class="field-label">Resolution</span>
-        <select class="select" bind:value={opts.video_resolution}>
-          <option value="original">Original</option>
-          <option value="2160">2160p (4K)</option>
-          <option value="1440">1440p</option>
-          <option value="1080">1080p</option>
-          <option value="720">720p</option>
-          <option value="480">480p</option>
-        </select>
-      </label>
+        <CustomSelect
+          value={opts.video_resolution ?? 'original'}
+          ariaLabel="Video resolution"
+          options={[
+            { value: 'original', label: 'Original' },
+            { value: '2160', label: '2160p (4K)' },
+            { value: '1440', label: '1440p' },
+            { value: '1080', label: '1080p' },
+            { value: '720', label: '720p' },
+            { value: '480', label: '480p' },
+          ]}
+          onChange={(v) => (opts.video_resolution = v)}
+        />
+      </div>
       <label class="field">
         <span class="field-label">Frame Rate (FPS, optional)</span>
         <input class="input" type="number" min="2" max="120" bind:value={opts.video_fps} placeholder="Original" />
@@ -82,24 +93,34 @@
     {/if}
 
     {#if activeCategory === 'audio' || (activeCategory === 'video' && activeTargetFormat !== 'gif')}
-      <label class="field">
+      <div class="field">
         <span class="field-label">Audio Bitrate (kbps)</span>
-        <select class="select" bind:value={opts.audio_bitrate_kbps}>
-          <option value={96}>96 kbps</option>
-          <option value={128}>128 kbps</option>
-          <option value={192}>192 kbps</option>
-          <option value={256}>256 kbps</option>
-          <option value={320}>320 kbps</option>
-        </select>
-      </label>
-      <label class="field">
+        <CustomSelect
+          value={String(opts.audio_bitrate_kbps)}
+          ariaLabel="Audio bitrate"
+          options={[
+            { value: '96', label: '96 kbps' },
+            { value: '128', label: '128 kbps' },
+            { value: '192', label: '192 kbps' },
+            { value: '256', label: '256 kbps' },
+            { value: '320', label: '320 kbps' },
+          ]}
+          onChange={(v) => (opts.audio_bitrate_kbps = Number(v))}
+        />
+      </div>
+      <div class="field">
         <span class="field-label">Sample Rate (Hz)</span>
-        <select class="select" bind:value={opts.audio_sample_rate}>
-          <option value={null}>Original</option>
-          <option value={44100}>44100 Hz</option>
-          <option value={48000}>48000 Hz</option>
-        </select>
-      </label>
+        <CustomSelect
+          value={opts.audio_sample_rate === null ? '' : String(opts.audio_sample_rate)}
+          ariaLabel="Sample rate"
+          options={[
+            { value: '', label: 'Original' },
+            { value: '44100', label: '44100 Hz' },
+            { value: '48000', label: '48000 Hz' },
+          ]}
+          onChange={(v) => (opts.audio_sample_rate = v ? Number(v) : null)}
+        />
+      </div>
       <label class="check-row"><input type="checkbox" bind:checked={opts.preserve_metadata} /> Preserve metadata</label>
     {/if}
 

@@ -169,6 +169,8 @@ export const api = {
     authorized: boolean,
     remember: boolean,
   ) => invoke<void>('approve_candidate', { jobId, candidate, authorized, remember }),
+  approveExactSourceAudio: (jobId: string) =>
+    invoke<TrackJob>('approve_exact_source_audio', { jobId }),
 
   listSessions: (limit = 200) => invoke<SessionManifest[]>('list_sessions', { limit }),
   getSession: (sessionId: string) => invoke<SessionManifest | null>('get_session', { sessionId }),
@@ -378,6 +380,12 @@ export const api = {
     invoke<CookieProfile>('test_cookie_profile', { profileId }),
   removeCookieProfile: (profileId: string) =>
     invoke<void>('remove_cookie_profile', { profileId }),
+  renameCookieProfile: (profileId: string, label: string) =>
+    invoke<CookieProfile>('rename_cookie_profile', { profileId, label }),
+  setCookieProfileEnabled: (profileId: string, enabled: boolean) =>
+    invoke<CookieProfile>('set_cookie_profile_enabled', { profileId, enabled }),
+  reorderCookieProfiles: (orderedIds: string[]) =>
+    invoke<CookieProfile[]>('reorder_cookie_profiles', { orderedIds }),
 
   // Dependencies
   getCachedDependencies: () => invoke<DependencyReport | null>('get_cached_dependencies'),
@@ -401,6 +409,28 @@ export const api = {
     invoke<import('./types').EnumerationPageResult>('social_resolve_generic_page', { url, paginate }),
   socialOpenXLoginWindow: () => invoke<void>('social_open_x_login_window'),
   socialClearXSession: () => invoke<number>('social_clear_x_session'),
+  socialEnumerateXProfile: (opts: {
+    url: string;
+    mode?: 'all_posts_and_reposts' | 'media_tab_only' | 'single_post';
+    mediaFilter?: 'all' | 'images' | 'videos' | 'gifs';
+    includeReplies?: boolean;
+    includeQuotes?: boolean;
+    maxItems?: number;
+    resumeFromSaved?: boolean;
+    cursorOverride?: string | null;
+  }) =>
+    invoke<import('./types').EnumerationPageResult>('social_enumerate_x_profile', {
+      url: opts.url,
+      mode: opts.mode ?? null,
+      mediaFilter: opts.mediaFilter ?? null,
+      includeReplies: opts.includeReplies ?? false,
+      includeQuotes: opts.includeQuotes ?? true,
+      maxItems: opts.maxItems ?? null,
+      resumeFromSaved: opts.resumeFromSaved ?? false,
+      cursorOverride: opts.cursorOverride ?? null,
+    }),
+  socialCancelXDiscovery: (handle: string) =>
+    invoke<boolean>('social_cancel_x_discovery', { handle }),
 
   // App Updater (separate from dependency updates!)
   getAppUpdateStatus: () => invoke<AppUpdateStatus>('get_app_update_status'),
@@ -487,4 +517,10 @@ export function onDepInstallProgress(
 
 export function onNavigateTo(cb: (page: string) => void): Promise<UnlistenFn> {
   return listen<string>('navigate-to', (ev) => cb(ev.payload));
+}
+
+export function onXDiscoveryProgress(
+  cb: (prog: import('./types').XDiscoveryProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<import('./types').XDiscoveryProgress>('x-discovery-progress', (ev) => cb(ev.payload));
 }

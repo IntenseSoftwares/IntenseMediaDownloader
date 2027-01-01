@@ -472,31 +472,74 @@ impl SocialProviderContext {
         let can_retry_auth = preview.error_kind.requires_auth()
             && allow_authenticated_retry
             && settings.social_auth_enabled
-            && self
-                .cookies
-                .profile_has_social_cookies(settings.active_social_cookie_profile_id.as_deref());
+            && self.cookies.has_enabled_social_profile_for(
+                detected.platform,
+                settings.active_social_cookie_profile_id.as_deref(),
+            );
 
         if can_retry_auth {
-            self.logs.info(
-                "social",
-                format!(
-                    "Anonymous public access required login for {} {}; retrying with user-authorized session.",
-                    detected.platform.display_name(),
-                    detected.post_id
-                ),
-                "",
-                None,
+            let candidates = self.cookies.list_candidate_profiles_for_platform(
+                detected.platform,
+                settings.active_social_cookie_profile_id.as_deref(),
             );
-            let auth_preview = self
-                .resolve_attempt(detected, settings, true, true)
-                .await;
-            if auth_preview.media_downloadable || !auth_preview.assets.is_empty() {
-                preview = auth_preview;
-            } else {
-                preview.warnings.push(
-                    "Authorized session retry did not grant access to downloadable media (account may not be authorized or session may have expired)."
-                        .into(),
+            for prof in candidates {
+                let mut per_prof = settings.clone();
+                per_prof.active_social_cookie_profile_id = Some(prof.profile_id.clone());
+                self.logs.info(
+                    "social",
+                    format!(
+                        "Anonymous public access required login for {} {}; retrying with enabled cookie profile '{}'.",
+                        detected.platform.display_name(),
+                        detected.post_id,
+                        prof.label
+                    ),
+                    "",
+                    None,
                 );
+                let auth_preview = self
+                    .resolve_attempt(detected, &per_prof, true, true)
+                    .await;
+                if auth_preview.media_downloadable || !auth_preview.assets.is_empty() {
+                    self.cookies.mark_profile_outcome(&prof.profile_id, "working", true, None);
+                    preview = auth_preview;
+                    break;
+                }
+                let err_txt = auth_preview.error_message.clone().unwrap_or_default();
+                let rotate = crate::cookies::should_rotate_cookie_profile(
+                    auth_preview.error_kind,
+                    None,
+                    &err_txt,
+                );
+                if rotate {
+                    self.cookies.mark_profile_outcome(
+                        &prof.profile_id,
+                        "expired",
+                        false,
+                        Some(&err_txt),
+                    );
+                    continue;
+                }
+                if auth_preview.error_kind == SocialErrorKind::RateLimited
+                    || auth_preview.error_kind == SocialErrorKind::ChallengeOrAntiBot
+                {
+                    self.cookies.mark_profile_outcome(
+                        &prof.profile_id,
+                        if auth_preview.error_kind == SocialErrorKind::RateLimited {
+                            "rate_limited"
+                        } else {
+                            "blocked"
+                        },
+                        false,
+                        Some(&err_txt),
+                    );
+                    preview = auth_preview;
+                    break;
+                }
+                preview.warnings.push(format!(
+                    "Authorized session '{}' did not grant access to downloadable media.",
+                    prof.label
+                ));
+                break;
             }
         }
 
@@ -539,49 +582,88 @@ impl SocialProviderContext {
         detected: &SocialDetectedUrl,
         settings: &AppSettings,
     ) -> Result<SocialPostPreview, String> {
+        if detected.platform == SocialPlatform::X {
+            let adapter = crate::social::x_provider::XMediaAdapter::new(
+                self.db.clone(),
+                self.deps.clone(),
+                self.cookies.clone(),
+                self.logs.clone(),
+                self.limiter.clone(),
+            );
+            return Ok(crate::social::adapter::MediaPageAdapter::resolve(
+                &adapter, detected, settings, true,
+            )
+            .await);
+        }
         if !settings.social_auth_enabled {
             return Err(
-                "Optional authenticated fallback is disabled. Enable it in Settings → Social Media after importing your authorized cookie profile."
+                "Optional authenticated fallback is disabled. Enable it in Settings → Social Media to retry with your imported cookie profile."
                     .to_string(),
             );
         }
-        if !self
-            .cookies
-            .profile_has_social_cookies(settings.active_social_cookie_profile_id.as_deref())
-        {
-            return Err(
-                "No valid social session cookie profile is selected. Import your exported cookies in Settings → Social Media → Import Session File first."
-                    .to_string(),
-            );
-        }
-
-        self.logs.info(
-            "social",
-            format!(
-                "User-requested authorized session retry for {} {}",
-                detected.platform.display_name(),
-                detected.post_id
-            ),
-            "",
-            None,
+        let candidates = self.cookies.list_candidate_profiles_for_platform(
+            detected.platform,
+            settings.active_social_cookie_profile_id.as_deref(),
         );
-
-        let mut preview = self.resolve_attempt(detected, settings, true, true).await;
-        if preview.error_kind == SocialErrorKind::ChallengeOrAntiBot {
-            preview.resolution_state = SocialResolutionState::AwaitingVerification;
-            preview.media_downloadable = false;
-            preview.error_message = Some(format!(
-                "{} still returned a verification challenge for the authorized session. Open the post in your browser to complete verification, refresh your session cookies if needed, and retry later.",
+        if candidates.is_empty() {
+            return Err(format!(
+                "No enabled cookie profile contains cookies for {}. Import your exported cookies in Settings → Social Media → Import Session File first.",
                 detected.platform.display_name()
             ));
-        } else if !preview.media_downloadable && preview.error_kind.requires_auth() {
-            preview.warnings.push(
-                "Authorized session retry did not grant access to downloadable media (verification may be incomplete, the session may have expired, or this account may not have access)."
-                    .into(),
-            );
         }
 
-        Ok(preview)
+        let mut last_preview: Option<SocialPostPreview> = None;
+        for prof in candidates {
+            let mut per_prof = settings.clone();
+            per_prof.active_social_cookie_profile_id = Some(prof.profile_id.clone());
+            self.logs.info(
+                "social",
+                format!(
+                    "User-requested authorized session retry for {} {} using '{}'",
+                    detected.platform.display_name(),
+                    detected.post_id,
+                    prof.label
+                ),
+                "",
+                None,
+            );
+
+            let mut preview = self.resolve_attempt(detected, &per_prof, true, true).await;
+            if preview.media_downloadable {
+                self.cookies.mark_profile_outcome(&prof.profile_id, "working", true, None);
+                return Ok(preview);
+            }
+            if preview.error_kind == SocialErrorKind::ChallengeOrAntiBot {
+                self.cookies.mark_profile_outcome(
+                    &prof.profile_id,
+                    "blocked",
+                    false,
+                    preview.error_message.as_deref(),
+                );
+                preview.resolution_state = SocialResolutionState::AwaitingVerification;
+                preview.media_downloadable = false;
+                preview.error_message = Some(format!(
+                    "{} still returned a verification challenge for the authorized session. Open the post in your browser to complete verification, refresh your session cookies if needed, and retry later.",
+                    detected.platform.display_name()
+                ));
+                return Ok(preview);
+            }
+            let err_txt = preview.error_message.clone().unwrap_or_default();
+            if crate::cookies::should_rotate_cookie_profile(preview.error_kind, None, &err_txt) {
+                self.cookies
+                    .mark_profile_outcome(&prof.profile_id, "expired", false, Some(&err_txt));
+                last_preview = Some(preview);
+                continue;
+            }
+            if preview.error_kind.requires_auth() {
+                preview.warnings.push(format!(
+                    "Authorized session '{}' did not grant access to downloadable media (verification may be incomplete, the session may have expired, or this account may not have access).",
+                    prof.label
+                ));
+            }
+            return Ok(preview);
+        }
+        Ok(last_preview.unwrap())
     }
 
     async fn resolve_attempt(
@@ -2084,6 +2166,12 @@ pub fn parse_ytdlp_social_json(info: &Value, post_id: &str) -> YtdlpSocialResult
                     content_type_header: None,
                     is_poster_only: false,
                     unavailable_reason: None,
+                    media_kind: Some("image".to_string()),
+                    source_relation: None,
+                    status_id: None,
+                    post_permalink: None,
+                    author_handle: None,
+                    published_at: None,
                 });
             }
             continue;
@@ -2292,6 +2380,12 @@ pub fn parse_ytdlp_social_json(info: &Value, post_id: &str) -> YtdlpSocialResult
             content_type_header: None,
             is_poster_only: false,
             unavailable_reason: None,
+            media_kind: Some(media_type.to_string()),
+            source_relation: None,
+            status_id: None,
+            post_permalink: None,
+            author_handle: None,
+            published_at: None,
         });
     }
 
@@ -2685,6 +2779,12 @@ fn parse_gallerydl_jsonl_with_options(
                 content_type_header: None,
                 is_poster_only: false,
                 unavailable_reason: None,
+                media_kind: Some(media_type.to_string()),
+                source_relation: None,
+                status_id: None,
+                post_permalink: None,
+                author_handle: None,
+                published_at: None,
             });
         }
     }

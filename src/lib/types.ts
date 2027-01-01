@@ -477,6 +477,11 @@ export interface CookieProfile {
   status: string;
   last_tested_at: string | null;
   notes: string;
+  enabled?: boolean;
+  priority?: number;
+  last_used_at?: string | null;
+  last_working_at?: string | null;
+  last_error?: string | null;
 }
 
 export type BrowserKind = 'chrome' | 'edge' | 'brave' | 'firefox';
@@ -1268,6 +1273,12 @@ export interface SocialMediaAsset {
   content_type_header?: string | null;
   is_poster_only?: boolean;
   unavailable_reason: string | null;
+  media_kind?: 'image' | 'video' | 'gif' | string | null;
+  source_relation?: 'original' | 'repost' | 'quote' | 'reply' | string | null;
+  status_id?: string | null;
+  post_permalink?: string | null;
+  author_handle?: string | null;
+  published_at?: string | null;
 }
 
 export interface SocialPostPreview {
@@ -1535,9 +1546,15 @@ export interface SystemMetricsSnapshot {
   main_ram_bytes: number;
   webview_ram_bytes: number;
   total_ram_bytes: number;
+  main_private_bytes?: number;
+  total_private_bytes?: number;
   cpu_percent: number | null;
+  cpu_status?: string;
+  ram_status?: string;
   download_bytes_per_sec: number;
   upload_bytes_per_sec: number;
+  active_transfer_count?: number;
+  measurement_scope?: string;
   sampled_at_ms: number;
 }
 
@@ -1570,6 +1587,24 @@ export interface CollectionDiscoverySnapshot {
   status_label: string;
 }
 
+export interface ProfileAttemptSummary {
+  profile_id: string;
+  label: string;
+  outcome: string;
+  reason: string;
+}
+
+export interface XDiscoveryProgress {
+  handle: string;
+  mode: string;
+  phase: string;
+  pages_fetched: number;
+  posts_scanned: number;
+  items_discovered: number;
+  skipped_count: number;
+  message: string;
+}
+
 export interface EnumerationPageResult {
   items: SocialPostPreview[];
   next_cursor: string | null;
@@ -1577,6 +1612,17 @@ export interface EnumerationPageResult {
   known_total: number | null;
   partial_error: string | null;
   warnings: string[];
+  pages_fetched?: number;
+  items_discovered?: number;
+  skipped_count?: number;
+  cap_reached?: boolean;
+  mode?: string | null;
+  used_profile_id?: string | null;
+  used_profile_label?: string | null;
+  profile_attempts?: ProfileAttemptSummary[];
+  status_reason?: string | null;
+  error_kind?: SocialErrorKind | null;
+  progress_phase?: string | null;
 }
 
 // ── Device Connect (Local-Network Pairing & Queue Transfer) ─────────────────

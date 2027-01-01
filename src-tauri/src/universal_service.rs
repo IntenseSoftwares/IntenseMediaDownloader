@@ -73,6 +73,7 @@ pub struct UniversalService {
     convert_sem: Arc<RwLock<Arc<Semaphore>>>,
     controls: Arc<RwLock<HashMap<String, watch::Sender<ControlSignal>>>>,
     emitter: Arc<std::sync::RwLock<Option<UniversalEmitter>>>,
+    transfer_meter: Arc<std::sync::RwLock<Option<crate::telemetry::AppTransferMeter>>>,
 }
 
 impl UniversalService {
@@ -85,7 +86,18 @@ impl UniversalService {
             convert_sem: Arc::new(RwLock::new(Arc::new(Semaphore::new(2)))),
             controls: Arc::new(RwLock::new(HashMap::new())),
             emitter: Arc::new(std::sync::RwLock::new(None)),
+            transfer_meter: Arc::new(std::sync::RwLock::new(None)),
         }
+    }
+
+    pub fn attach_transfer_meter(&self, meter: crate::telemetry::AppTransferMeter) {
+        if let Ok(mut g) = self.transfer_meter.write() {
+            *g = Some(meter);
+        }
+    }
+
+    fn meter(&self) -> Option<crate::telemetry::AppTransferMeter> {
+        self.transfer_meter.read().ok().and_then(|g| g.clone())
     }
 
     pub fn set_emitter(&self, emitter: UniversalEmitter) {
@@ -1050,6 +1062,7 @@ async fn download_http_universal(
                 .await
                 .map_err(|e| e.to_string())?
         };
+        let _tx_guard = svc.meter().map(|m| m.begin_transfer());
         let mut downloaded = if resuming { existing_len } else { 0 };
         let start = Instant::now();
         let mut last_emit = Instant::now();
@@ -1079,7 +1092,11 @@ async fn download_http_universal(
                                 }
                             }
                             file.write_all(&bytes).await.map_err(|e| e.to_string())?;
-                            downloaded += bytes.len() as u64;
+                            let n = bytes.len() as u64;
+                            downloaded += n;
+                            if let Some(m) = svc.meter() {
+                                m.add_download_bytes(n);
+                            }
                             if last_emit.elapsed() >= Duration::from_millis(200) {
                                 let elapsed = start.elapsed().as_secs_f64().max(0.05);
                                 let bps = ((downloaded - if resuming { existing_len } else { 0 }) as f64) / elapsed;

@@ -111,9 +111,9 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
       {
         id: 'mv-review',
         page: 'music_video',
-        title: 'Candidate Review & authorization',
+        title: 'Candidate Review & Exact Original URL',
         description:
-          'If an Audio track cannot be matched confidently to an official YouTube Music Art Track (or is a remix/live mismatch), it pauses safely in Review instead of silently committing an ordinary video or its thumbnail as album artwork. Open it from Downloads or Failed to approve a source.',
+          'If an Audio track cannot be matched confidently to an official YouTube Music Art Track (or is a remix/live mismatch), it pauses safely in Review. Open Review from Downloads or Failed to approve a matched source, enter a custom URL, or choose "Download exact original URL (no matching)" to fetch the exact retained YouTube URL via DirectSourceAudio without Aeri, Spotify, catalogue matching, or saved overrides.',
         whenMissing: 'explain',
       },
     ],
@@ -193,7 +193,7 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
   {
     page: 'social',
     label: 'Social Media',
-    shortDesc: 'Instagram, Threads & Facebook public previews, selection, conversion & batches',
+    shortDesc: 'Instagram, Threads, Facebook & X account modes, cookie fallback & batching',
     steps: [
       {
         id: 'social-header',
@@ -206,25 +206,25 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
       {
         id: 'social-auth',
         page: 'social',
-        title: 'Quick actions & optional login only when needed',
+        title: 'Sign in to X & Cookie Profile Fallback',
         description:
-          'Jump to Manage in Downloads, refresh results, or open Auth to manage optional DPAPI-encrypted session cookies. Login is requested ONLY when a platform genuinely marks a post private or login-walled.',
+          'Jump to Manage in Downloads, refresh results, or click Sign in to X to open X in your default browser and import/verify an authorized cookie profile (no blank embedded login window). Multiple enabled profiles matching the target domain are tried automatically in priority order — rotating only on confirmed expired/rejected sessions, never on HTTP 429 or challenges.',
         target: 'social-header-actions',
       },
       {
         id: 'social-input',
         page: 'social',
-        title: 'Instagram, Threads & Facebook URLs',
+        title: 'Instagram, Threads, Facebook & X URLs',
         description:
-          'Paste one or more public links — or ordinary text containing them. Live badges identify Instagram, Threads, and Facebook URLs and filter out unrelated hosts.',
+          'Paste one or more public links — or ordinary text containing them. X profile roots default to All Posts & Reposts, /media URLs default to Media Tab Only, and /status/<id> URLs run Single Post mode. Profile avatars, banners, and UI icons are never treated as downloadable media.',
         target: 'social-input',
       },
       {
         id: 'social-resolve',
         page: 'social',
-        title: 'Resolve previews anonymously',
+        title: 'X Account Modes, Pagination & Discovery',
         description:
-          'Click Paste, Clear, Refresh (bypass preview cache), or Resolve Previews to run anonymous public resolution via embed pages, canonical SSR HTML, yt-dlp, and tokenless oEmbed preview metadata.',
+          'Choose All Posts & Reposts (with optional Include replies and Include quoted post media toggles), Media Tab Only, or Single Post, and pick All / Images / Videos / GIFs. Click Continue discovery to resume saved cursor checkpoints up to your configured maximum item cap, or Cancel at any time.',
         target: 'social-resolve-btn',
       },
       {
@@ -232,26 +232,26 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
         page: 'social',
         title: 'Selection, batch settings & packaging',
         description:
-          'Once media resolves, select All, None, Images Only, or Videos Only; keep individual settings or apply one format to all compatible items; and choose Download separately, Package together (ZIP), or Combine compatible media (PDF, contact sheet, GIF, or FFmpeg video concat).',
+          'Once media resolves, select All, None, Images Only, Videos Only, or GIFs Only; keep individual settings or apply one format to all compatible items; and choose Download separately, Package together (ZIP), or Combine compatible media (PDF, contact sheet, GIF, or FFmpeg video concat).',
         target: 'social-batch-bar',
         whenMissing: 'explain',
         missingReason:
-          'The batch selection and packaging bar appears automatically after resolving a post with downloadable media.',
+          'The batch selection and packaging bar appears automatically after resolving a post or X account with downloadable media.',
       },
       {
         id: 'social-previews',
         page: 'social',
-        title: 'Preview states, media availability & per-item conversion',
+        title: 'Preview states, source badges & per-item conversion',
         description:
-          'Each post explicitly distinguishes Download-ready, Original media resolved, Preview only (oEmbed thumbnail — not original media), Login required, Unsupported, and Media unavailable. Inside each card you can pick quality variants, convert formats (image quality/resize/background or video codec/CRF/resolution), and download individually.',
+          'Each post explicitly distinguishes Download-ready, Original media resolved, Preview only (oEmbed thumbnail — not original media), Login required, Rate limited, Challenge required, and Media unavailable. X cards show Original, Repost, Quote, or Reply badges alongside image/video/GIF labels.',
         whenMissing: 'explain',
       },
       {
         id: 'social-queue',
         page: 'social',
-        title: 'Social Download Queue, X & compatible media pages',
+        title: 'Shared Social Download Queue & Rate Limits',
         description:
-          'Combined packages, X post/media items, and paginated compatible public media galleries all flow through the shared scheduler with bounded concurrency, host cooldowns, deduplication, and automatic permalink refresh. Sign in to X uses an isolated window — never raw token pasting.',
+          'All single posts, X account discoveries, and compatible public media galleries flow through the shared scheduler (sjob_*) with bounded concurrency, Retry-After cooldowns, deduplication, and automatic canonical-permalink refresh for expired media URLs.',
         target: 'social-queue-section',
       },
     ],
@@ -501,9 +501,9 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
       {
         id: 'fail-list',
         page: 'failed',
-        title: 'Diagnostics, Retry, Review & selection',
+        title: 'Diagnostics, Retry, Exact Original URL & selection',
         description:
-          'Click Info on any row to expand stage, error kind, retry count, URL, and full diagnostic message. Review opens Candidate Review (or Social settings for private posts); Retry resumes using the original settings; checkboxes enable bulk Retry or Remove.',
+          'Click Info on any row to expand stage, error kind, retry count, URL, and full diagnostic message. Review opens Candidate Review where you can approve a match, paste a custom URL, or pick "Download exact original URL (no matching)" to bypass catalogue matching while preserving full original duration. Retry resumes using saved settings; checkboxes enable bulk Retry or Remove.',
         target: 'failed-list-section',
       },
     ],
@@ -643,9 +643,9 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
       {
         id: 'set-social',
         page: 'settings',
-        title: 'Social Media',
+        title: 'Social Media & Cookie Profile Fallback',
         description:
-          'Anonymous public resolution, Meta tokenless oEmbed preview assistance, preview cache TTL, request pacing and hourly caps, default image/video conversion formats, folder template, clean metadata JSON sidecar, and optional DPAPI-encrypted social session controls.',
+          'Manage DPAPI-encrypted cookie profiles with editable labels, enable/disable toggles, Up/Down priority order, domain scope summary, and Verify checks. Enabled compatible profiles are tried automatically in priority order (never across unrelated domains, and never rotating on HTTP 429 or challenges). Also configure X max items, default media filter, request pacing, conversion defaults, folder template, and metadata sidecars.',
         target: 'settings-nav-social',
         settingsSection: 'social',
       },

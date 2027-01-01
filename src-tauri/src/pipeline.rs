@@ -203,6 +203,14 @@ impl PipelineService {
         }
     }
 
+    pub fn begin_transfer(&self) -> Option<crate::telemetry::ActiveTransferGuard> {
+        self.transfer_meter
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .map(|m| m.begin_transfer())
+    }
+
     fn emit_session_light(&self, manifest: &SessionManifest) {
         if manifest.jobs.len() > 30 {
             let mut light = manifest.clone();
@@ -234,9 +242,15 @@ impl PipelineService {
 
     fn build_ytdlp(&self, settings: &AppSettings) -> YtDlpProcessEngine {
         let tools = self.deps.resolve_all_paths(settings);
+        let yt_profile_id = self
+            .cookies
+            .list_candidate_profiles_for_host("youtube.com", settings.active_cookie_profile_id.as_deref())
+            .into_iter()
+            .next()
+            .map(|p| p.profile_id);
         let eph = self
             .cookies
-            .materialize_ephemeral(settings.active_cookie_profile_id.as_deref());
+            .materialize_ephemeral(yt_profile_id.as_deref());
         let proxy = (!settings.proxy_url.trim().is_empty()).then_some(settings.proxy_url.clone());
         YtDlpProcessEngine::new(tools, settings.network_timeout_seconds, None, proxy)
             .with_ephemeral_cookie(eph)
@@ -4178,10 +4192,14 @@ impl PipelineService {
         let last_emit = Arc::new(std::sync::Mutex::new(
             Instant::now() - Duration::from_secs(1),
         ));
+        let _tx_guard = self.begin_transfer();
         let on_prog: Arc<dyn Fn(ProgressUpdate) + Send + Sync> = Arc::new(move |u| {
             let prev = last_bytes.swap(u.downloaded_bytes, std::sync::atomic::Ordering::Relaxed);
             if u.downloaded_bytes > prev {
                 svc.add_downloaded_bytes(u.downloaded_bytes - prev);
+            } else if u.status == "downloading" && prev > 100_000 && u.downloaded_bytes < prev / 2 {
+                // Separate stream started (e.g., audio after video); count initial chunk without double-counting.
+                svc.add_downloaded_bytes(u.downloaded_bytes);
             }
             let should_emit = u.status == "finished"
                 || last_emit
@@ -4985,11 +5003,14 @@ impl PipelineService {
             let last_emit = Arc::new(std::sync::Mutex::new(
                 Instant::now() - Duration::from_secs(1),
             ));
+            let _tx_guard = self.begin_transfer();
             let on_prog: Arc<dyn Fn(ProgressUpdate) + Send + Sync> = Arc::new(move |u| {
                 let prev =
                     last_bytes.swap(u.downloaded_bytes, std::sync::atomic::Ordering::Relaxed);
                 if u.downloaded_bytes > prev {
                     svc.add_downloaded_bytes(u.downloaded_bytes - prev);
+                } else if u.status == "downloading" && prev > 100_000 && u.downloaded_bytes < prev / 2 {
+                    svc.add_downloaded_bytes(u.downloaded_bytes);
                 }
                 let should_emit = u.status == "finished"
                     || last_emit
@@ -5348,6 +5369,134 @@ impl PipelineService {
             );
         }
         Ok(())
+    }
+
+    /// Switches a failed/Needs-Review job to exact-source Audio download (`DirectSourceAudio`)
+    /// using the exact original source URL retained with the job — bypassing Aeri, SpotifyLegacy,
+    /// catalogue matching, preview candidates, duplicate reuse, and approved-source overrides.
+    pub async fn apply_exact_source_audio_decision(
+        &self,
+        job_id: &str,
+        settings: AppSettings,
+    ) -> Result<TrackJob, String> {
+        let (mut job, ses) = self
+            .db
+            .get_job_with_session(job_id)
+            .ok_or_else(|| "Job or its original session was not found.".to_string())?;
+        if job.is_complete {
+            return Err("This job is already completed.".to_string());
+        }
+
+        let original_url = job
+            .track
+            .source_url
+            .clone()
+            .or_else(|| {
+                job.track
+                    .source_ids
+                    .get("youtube")
+                    .map(|vid| format!("https://www.youtube.com/watch?v={vid}"))
+            })
+            .or_else(|| ses.collection.source_url.clone())
+            .ok_or_else(|| {
+                "No original source URL is retained on this job. Use the custom URL field instead."
+                    .to_string()
+            })?;
+
+        let validated = validate_direct_audio_url(&original_url)?;
+
+        // Preserve exact original URL on track metadata and mark DirectSourceAudio persistently.
+        job.track.source_url = Some(validated.exact_url.clone());
+        job.track.media_mode = DownloadMode::Audio;
+        job.track
+            .original_metadata
+            .insert("direct_source_audio".to_string(), Value::Bool(true));
+        job.track.original_metadata.insert(
+            "origin_source_label".to_string(),
+            Value::String("Exact Original URL".to_string()),
+        );
+        if let Some(ref warn) = validated.warning {
+            job.track.original_metadata.insert(
+                "direct_source_warning".to_string(),
+                Value::String(warn.clone()),
+            );
+        }
+        job.media_mode = DownloadMode::Audio;
+        job.set_direct_source_audio(&validated.origin_provider);
+        job.source_kind = Some("direct_source_audio".to_string());
+        job.is_fallback_source = false;
+        job.media_class = None;
+        job.match_decision = MatchDecision::UserApproved;
+        job.user_authorized = true;
+        job.authorization_note =
+            "User explicitly chose Download exact original URL (no matching)".to_string();
+        job.matching_basis = Some(
+            "Exact original URL — Aeri, Spotify, catalogue matching, and overrides bypassed"
+                .to_string(),
+        );
+        job.selection_note = Some("Exact original URL (no matching)".to_string());
+
+        let cand = MatchCandidate {
+            url: validated.exact_url.clone(),
+            title: if job.track.title.trim().is_empty() {
+                validated.fallback_title.clone()
+            } else {
+                job.track.title.clone()
+            },
+            uploader: job.track.channel_name.clone().unwrap_or_default(),
+            channel: job.track.channel_name.clone().unwrap_or_default(),
+            artist: (!job.track.primary_artist.trim().is_empty())
+                .then_some(job.track.primary_artist.clone()),
+            duration_seconds: job.track.duration_seconds,
+            provider: validated.origin_provider.clone(),
+            thumbnail_url: job.track.artwork_url.clone(),
+            is_authorized_source: true,
+            authorization_basis: "user_explicit_direct_download".to_string(),
+            confidence: 1.0,
+            matching_basis: job.matching_basis.clone(),
+            is_fallback_source: false,
+            selection_note: job.selection_note.clone(),
+            warnings: validated.warning.into_iter().collect(),
+            ..Default::default()
+        };
+        job.selected_candidate = Some(cand.clone());
+        job.candidates = vec![cand];
+
+        job.is_complete = false;
+        job.error_message = None;
+        job.verification_errors.clear();
+        job.speed_text.clear();
+        job.eta_text.clear();
+        job.stages.matching = StageStatus::Done;
+        job.stages.downloading = StageStatus::Ready;
+        job.stages.conversion = StageStatus::Pending;
+        job.stages.tagging = StageStatus::Pending;
+        job.stages.artwork = StageStatus::Pending;
+        job.stages.verification = StageStatus::Pending;
+        job.current_stage = "ready".into();
+
+        // Intentionally NEVER calls save_approved_source so normal matching remains unchanged for future items.
+        let (updated_manifest, _) = self.db.sync_job_transition(&job, None)?;
+        self.emit("job-updated", &job);
+        if let Some(ref m) = updated_manifest {
+            self.emit("session-updated", m);
+        }
+
+        self.sync_settings(&settings);
+        let multi = self.is_multi_job_session(&job.session_id);
+        let outcome = self
+            .scheduler
+            .submit(job.job_id.clone(), job.session_id.clone(), multi, true);
+        self.logs.info(
+            "download",
+            format!(
+                "Switched '{}' to exact original URL download ({outcome:?})",
+                job.track.title
+            ),
+            redact_url_for_log(&validated.exact_url),
+            Some(job.job_id.clone()),
+        );
+        Ok(job)
     }
 
     pub async fn retry_job(&self, job_id: &str, settings: AppSettings) -> Result<(), String> {

@@ -3,7 +3,7 @@
 **Display Name:** `Intense Media Downloader`  
 **Package ID:** `com.intensesoftwares.intensemediadownloader`  
 **Namespace:** `com.intensesoftwares.intensemediadownloader.playstore`  
-**Version:** `7.0.0` (`versionCode 70000`)  
+**Version:** `7.0.1` (`versionCode 70001`)  
 **Minimum Android:** Android 8.0 (API 26) · **Target SDK:** Android 16 (API 36)  
 **Source Directory:** `Android/PlayStore/`  
 **Privacy Policy (all editions):** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/  

@@ -50,12 +50,13 @@ Click **Direct Download** in **Audio Mode** (Windows **Music & Video**, **Androi
 | **Failed** | Encountered an error (inspect details in **Failed** diagnostics and click **Retry**). |
 | **Cancelled** | Cancelled by user. |
 
-### Approving a Track
+### Approving a Track or Downloading the Exact Original URL
 
 1. Open **Downloads** or **Failed** and click **Review** on a track marked **Needs Review** or **Needs Authorization**.
 2. Choose an official Art Track, fallback video, or custom URL.
-3. Confirm permission when prompted and click **Approve & Queue**.
-4. The track immediately moves to **Ready** and wakes the centralized scheduler without restarting the rest of the playlist.
+3. Alternatively, choose **Download exact original URL (no matching)** to download from the job's retained original YouTube URL verbatim via `DirectSourceAudio` — bypassing Aeri, Spotify/catalogue matching, preview candidates, duplicate reuse, and saved approved-source overrides while preserving the full original duration (`--no-playlist`, persisted across retries/restarts, without modifying saved overrides).
+4. Confirm permission when prompted and click **Approve & Queue**.
+5. The track immediately moves to **Ready** and wakes the centralized scheduler without restarting the rest of the playlist.
 
 ## Channel Releases & Folder Icons
 
@@ -66,19 +67,30 @@ Paste a channel Releases URL (for example `https://www.youtube.com/@Timecop1983/
 3. **Finishes folder icon setup before starting audio downloads** when verified official artwork is available.
 4. Preserves per-track metadata and enforces strict square 1:1 music artwork eligibility in **Audio** mode: official YouTube Music album/playlist/channel artwork and validated Art Track covers are preferred, ordinary YouTube video thumbnails are **never** assigned as album or release artwork, pending reviews do not commit or overwrite folder icons, and missing artwork falls back gracefully without blocking downloads.
 
-## Social Media Downloader (Instagram, Threads & Facebook)
+## Social Media Downloader (Instagram, Threads, Facebook & X)
 
-Open **Social Media** in the sidebar to resolve and download publicly accessible Instagram, Threads, and Facebook posts through the centralized download scheduler:
+Open **Social Media** in the sidebar to resolve and download publicly accessible Instagram, Threads, Facebook, and X posts — plus X accounts and compatible public media pages — through the centralized download scheduler (`sjob_*`):
 
 1. Paste one URL, multiple URLs, or text/Markdown containing URLs (or click **Paste** to use native Windows clipboard access).
-2. Click **Resolve Previews**. All three platforms are attempted **anonymously first** — no Meta login, cookies, or developer API keys are required for public posts.
-3. Inspect the unified preview card (author, username, caption, date, content type, explicit resolution state, resolution method, and warnings). Posts are classified distinctly as **Download-ready**, **Original media resolved**, **Preview only**, **Login required**, **Unsupported**, or **Media unavailable** — oEmbed preview metadata is never treated as a downloadable media file. For carousels and albums, every accessible image and video child appears as its own selectable tile with dimensions, duration, format, file size (when validated), and available variants.
-4. Choose **Original** (default — zero re-encoding) or a valid converted format per item, or use **Apply settings to all selected** to apply one format to all compatible items.
-5. Select an output strategy:
+2. For **X**, choose one of three explicit modes:
+   - **All Posts & Reposts** (default for profile roots): enumerates accessible original posts and reposted posts with media, with optional **Include replies** and **Include quoted post media** toggles.
+   - **Media Tab Only** (default for `/media` URLs): enumerates photos, videos, and GIFs from the account's dedicated Media tab (which may exclude replies or certain repost types according to X's UI).
+   - **Single Post** (`/status/<id>`): extracts only the attachments on that post.
+   Profile avatars, banners, emojis, and UI icons are never treated as downloadable media. Use **All / Images / Videos / GIFs** filtering, check the active cap (`x_max_profile_items`), click **Continue discovery** to resume saved cursor checkpoints without duplicates, or **Cancel** at any time.
+3. Click **Resolve Previews**. All platforms attempt **anonymous public resolution first** where supported.
+4. Inspect the unified preview card (author, username, caption, date, source relation badge such as **Original / Repost / Quote / Reply**, content type, explicit resolution state, resolution method, and warnings). Posts are classified distinctly as **Download-ready**, **Original media resolved**, **Preview only**, **Login required**, **Rate limited**, **Challenge required**, **Unsupported**, or **Media unavailable** — oEmbed preview metadata is never treated as a downloadable media file. For carousels and albums, every accessible image and video child appears as its own selectable tile with dimensions, duration, format, file size (when validated), and available variants.
+5. Choose **Original** (default — zero re-encoding) or a valid converted format per item, or use **Apply settings to all selected** to apply one format to all compatible items.
+6. Select an output strategy:
    - **Download separately:** Saves items under `{platform}/{author}/{date}_{post_id}/` (configurable in **Settings → Social Media**).
    - **Package together (ZIP):** Places selected original or converted files into one ZIP archive.
    - **Combine compatible media:** Builds a multi-page **PDF** from images, an image **contact sheet**, an **animated GIF** (2+ images), or concatenates **2+ videos** via FFmpeg (stream copy when codecs/dimensions match, or opt-in re-encoding when they differ).
-6. Click **Download Selected**. One failed item never stops the rest of the batch, and expired signed CDN URLs refresh automatically from the original permalink.
+7. Click **Download Selected**. One failed item never stops the rest of the batch, and expired signed CDN URLs refresh automatically from each item's canonical post permalink.
+
+### Sign in to X & Cookie Profile Fallback
+
+- Clicking **Sign in to X** opens a modal with **Open X in default browser**, **Import session**, **Import from browser**, **Verify session**, and **Close** (no blank embedded WebView2 popup).
+- In **Settings → Social Media** / **YouTube & Cookies**, every DPAPI-encrypted cookie profile supports **Rename**, an **Enabled** toggle, **Up / Down** priority ordering, domain/source summary, and **Verify**.
+- There is no single global "active profile" requirement: requests automatically try enabled profiles matching the target domain/provider in deterministic priority order, rotating **only** on confirmed expired/rejected/unauthorized sessions — never on HTTP 429 rate limits, verification challenges, MFA, network errors, or generic HTTP 403s. X cookies are never sent to `pbs.twimg.com` or `video.twimg.com` media CDNs.
 
 ### Login-Gated or Private Content
 
@@ -117,7 +129,9 @@ Open **Universal** in the sidebar for general-purpose file downloads and local f
 
 - **Downloads** is the single unified activity manager for **every** job in the app: Spotify, YouTube, YouTube Music, Instagram, Threads, Facebook, Direct HTTP, HLS (`.m3u8`), Universal Downloader, and local conversions. It combines **Active**, **Completed**, and **All** views in one page (plus **Sessions & Batches** for grouped collections and imports) — there is no separate History sidebar page, while all existing SQLite history records are preserved intact.
 - Filter by lifecycle view, provider, media category (`Music`, `Video`, `Image`, `Document`, `Archive`, `Other`), operation, status, or date. Removing activity records never deletes files on disk.
-- **Failed** aggregates errors across every subsystem, separates ordinary failures from **Needs Review / Auth**, and dispatches retries directly back to each job's original backend engine.
+- **Footer System Metrics:** Displays whole-app CPU% (process tree normalized to logical processors, or `—` with a tooltip diagnostic reason if unavailable), RAM (working set + private bytes), and aggregate app-managed download RX/TX speed across all active subsystems (YouTube, Spotify, Social, Direct/HLS, Universal, Dependencies, Updater) regardless of which job is selected. Click the footer metrics strip to open **Metrics details**.
+- **Consistent Rounded Menus:** All dropdown/select menus use themed, rounded, portal-positioned controls across Light, Dark, Liquid Glass, all accent palettes, and Windows High Contrast (`forced-colors`).
+- **Failed** aggregates errors across every subsystem, separates ordinary failures from **Needs Review / Auth**, and dispatches retries directly back to each job's original backend engine (plus **Download exact original URL (no matching)** for failed YouTube music matches).
 
 ## Appearance & Liquid Glass Theme
 

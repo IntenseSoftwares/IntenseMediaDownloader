@@ -1,6 +1,7 @@
 <script lang="ts">
   import { open } from '@tauri-apps/plugin-dialog';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
+  import CustomSelect from '../components/CustomSelect.svelte';
   import Icon from '../components/Icon.svelte';
   import { api } from '../lib/api';
   import { formatBytes, formatDuration, statusLabel } from '../lib/format';
@@ -289,11 +290,15 @@
       {#if inspected.variants.length > 0}
         <div class="field">
           <span class="field-label">HLS Variant / Resolution</span>
-          <select class="select" bind:value={selectedVariantIdx}>
-            {#each inspected.variants as v}
-              <option value={v.index}>{v.label}{v.codecs ? ` · ${v.codecs}` : ''}</option>
-            {/each}
-          </select>
+          <CustomSelect
+            value={String(selectedVariantIdx)}
+            ariaLabel="HLS variant"
+            options={inspected.variants.map((v) => ({
+              value: String(v.index),
+              label: `${v.label}${v.codecs ? ` · ${v.codecs}` : ''}`,
+            }))}
+            onChange={(v) => (selectedVariantIdx = Number(v))}
+          />
         </div>
       {/if}
 

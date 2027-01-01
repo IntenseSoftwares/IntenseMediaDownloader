@@ -1,5 +1,6 @@
 <script lang="ts">
   import { open, ask } from '@tauri-apps/plugin-dialog';
+  import CustomSelect from '../components/CustomSelect.svelte';
   import Icon from '../components/Icon.svelte';
   import TrackEditorModal from '../components/TrackEditorModal.svelte';
   import { api } from '../lib/api';
@@ -115,15 +116,21 @@
 
   <div class="row" data-tour="lib-filters">
     <input class="input" style="max-width: 300px;" aria-label="Search music library" bind:value={search} placeholder="Search title, artist, album…" />
-    <select class="select" style="max-width: 140px;" aria-label="Filter by audio format" bind:value={formatFilter}>
-      <option value="all">All formats</option>
-      <option value="mp3">MP3</option>
-      <option value="m4a">M4A</option>
-      <option value="aac">AAC</option>
-      <option value="opus">OPUS</option>
-      <option value="flac">FLAC</option>
-      <option value="wav">WAV</option>
-    </select>
+    <CustomSelect
+      value={formatFilter}
+      width="145px"
+      ariaLabel="Filter by audio format"
+      options={[
+        { value: 'all', label: 'All formats' },
+        { value: 'mp3', label: 'MP3' },
+        { value: 'm4a', label: 'M4A' },
+        { value: 'aac', label: 'AAC' },
+        { value: 'opus', label: 'OPUS' },
+        { value: 'flac', label: 'FLAC' },
+        { value: 'wav', label: 'WAV' },
+      ]}
+      onChange={(v) => (formatFilter = v)}
+    />
     <label class="check-row">
       <input type="checkbox" bind:checked={onlyIssues} />
       <span>Only files with missing tags / artwork</span>

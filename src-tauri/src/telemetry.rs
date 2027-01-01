@@ -883,9 +883,21 @@ pub struct SystemMetricsSnapshot {
     pub main_ram_bytes: u64,
     pub webview_ram_bytes: u64,
     pub total_ram_bytes: u64,
+    #[serde(default)]
+    pub main_private_bytes: u64,
+    #[serde(default)]
+    pub total_private_bytes: u64,
     pub cpu_percent: Option<f64>,
+    #[serde(default)]
+    pub cpu_status: String,
+    #[serde(default)]
+    pub ram_status: String,
     pub download_bytes_per_sec: u64,
     pub upload_bytes_per_sec: u64,
+    #[serde(default)]
+    pub active_transfer_count: usize,
+    #[serde(default)]
+    pub measurement_scope: String,
     pub sampled_at_ms: u64,
 }
 
@@ -898,6 +910,7 @@ struct TransferCounters {
     last_sample: Option<Instant>,
     dl_bps: u64,
     ul_bps: u64,
+    active_transfers: usize,
 }
 
 #[derive(Clone, Default)]
@@ -905,30 +918,72 @@ pub struct AppTransferMeter {
     inner: Arc<Mutex<TransferCounters>>,
 }
 
+/// RAII guard tracking active app-managed network transfers across all subsystems.
+pub struct ActiveTransferGuard {
+    meter: AppTransferMeter,
+}
+
+impl Drop for ActiveTransferGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.meter.inner.lock() {
+            g.active_transfers = g.active_transfers.saturating_sub(1);
+        }
+    }
+}
+
 impl AppTransferMeter {
+    pub fn begin_transfer(&self) -> ActiveTransferGuard {
+        if let Ok(mut g) = self.inner.lock() {
+            g.active_transfers = g.active_transfers.saturating_add(1);
+        }
+        ActiveTransferGuard {
+            meter: self.clone(),
+        }
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.inner.lock().map(|g| g.active_transfers).unwrap_or(0)
+    }
+
     pub fn add_download_bytes(&self, n: u64) {
+        if n == 0 {
+            return;
+        }
         if let Ok(mut g) = self.inner.lock() {
             g.dl_bytes = g.dl_bytes.saturating_add(n);
         }
     }
 
     pub fn add_upload_bytes(&self, n: u64) {
+        if n == 0 {
+            return;
+        }
         if let Ok(mut g) = self.inner.lock() {
             g.ul_bytes = g.ul_bytes.saturating_add(n);
         }
     }
 
-    pub fn sample_rates(&self, now: Instant) -> (u64, u64) {
+    pub fn sample_rates(&self, now: Instant) -> (u64, u64, usize) {
         let Ok(mut g) = self.inner.lock() else {
-            return (0, 0);
+            return (0, 0, 0);
         };
         if let Some(prev) = g.last_sample {
             let dt = now.saturating_duration_since(prev).as_secs_f64();
             if dt >= 0.25 {
                 let d_dl = g.dl_bytes.saturating_sub(g.last_dl);
                 let d_ul = g.ul_bytes.saturating_sub(g.last_ul);
-                g.dl_bps = ((d_dl as f64) / dt).round().max(0.0) as u64;
-                g.ul_bps = ((d_ul as f64) / dt).round().max(0.0) as u64;
+                let dl_rate = (d_dl as f64) / dt;
+                let ul_rate = (d_ul as f64) / dt;
+                g.dl_bps = if dl_rate.is_finite() && dl_rate >= 0.0 {
+                    dl_rate.round() as u64
+                } else {
+                    0
+                };
+                g.ul_bps = if ul_rate.is_finite() && ul_rate >= 0.0 {
+                    ul_rate.round() as u64
+                } else {
+                    0
+                };
                 g.last_dl = g.dl_bytes;
                 g.last_ul = g.ul_bytes;
                 g.last_sample = Some(now);
@@ -938,12 +993,62 @@ impl AppTransferMeter {
             g.last_ul = g.ul_bytes;
             g.last_sample = Some(now);
         }
-        (g.dl_bps, g.ul_bps)
+        (g.dl_bps, g.ul_bps, g.active_transfers)
     }
 }
 
+/// Pure helper computing normalized CPU% from per-PID cumulative CPU time snapshots.
+/// Tracking per-PID prevents permanent disappearance when child processes (yt-dlp/ffmpeg/WebView2) exit.
+pub fn compute_tree_cpu_percent(
+    prev_pid_cpu: &mut HashMap<u32, u64>,
+    current_pid_cpu: &[(u32, u64)],
+    dt_secs: f64,
+    cpu_count: usize,
+) -> Option<f64> {
+    if !dt_secs.is_finite() || dt_secs <= 0.05 || cpu_count == 0 {
+        return None;
+    }
+    let mut delta_100ns: u64 = 0;
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::with_capacity(current_pid_cpu.len());
+    let mut saw_existing = false;
+    for &(pid, cur_cpu) in current_pid_cpu {
+        seen.insert(pid);
+        if let Some(&prev_cpu) = prev_pid_cpu.get(&pid) {
+            saw_existing = true;
+            if cur_cpu >= prev_cpu {
+                delta_100ns = delta_100ns.saturating_add(cur_cpu - prev_cpu);
+            }
+        }
+        prev_pid_cpu.insert(pid, cur_cpu);
+    }
+    // Prune exited PIDs cleanly so memory stays bounded.
+    prev_pid_cpu.retain(|pid, _| seen.contains(pid));
+    if !saw_existing {
+        return None;
+    }
+    let dt_100ns = dt_secs * 10_000_000.0;
+    let pct = (delta_100ns as f64 / (dt_100ns * cpu_count as f64)) * 100.0;
+    if pct.is_finite() {
+        Some(pct.clamp(0.0, 100.0))
+    } else {
+        None
+    }
+}
+
+struct ProcessTreeSample {
+    supported: bool,
+    count: usize,
+    main_ram: u64,
+    child_ram: u64,
+    main_private: u64,
+    total_private: u64,
+    pid_cpu_100ns: Vec<(u32, u64)>,
+    reason: String,
+}
+
 pub struct SystemMetricsSampler {
-    prev_cpu_100ns: u64,
+    prev_pid_cpu: HashMap<u32, u64>,
+    last_cpu_percent: Option<f64>,
     prev_sample: Option<Instant>,
     cpu_count: usize,
     transfer: AppTransferMeter,
@@ -955,7 +1060,8 @@ impl SystemMetricsSampler {
             .map(|n| n.get())
             .unwrap_or(1);
         Self {
-            prev_cpu_100ns: 0,
+            prev_pid_cpu: HashMap::new(),
+            last_cpu_percent: None,
             prev_sample: None,
             cpu_count,
             transfer,
@@ -964,50 +1070,59 @@ impl SystemMetricsSampler {
 
     pub fn sample(&mut self) -> SystemMetricsSnapshot {
         let now = Instant::now();
-        let (dl_bps, ul_bps) = self.transfer.sample_rates(now);
-        let (supported, count, main_ram, child_ram, cpu_100ns) = sample_os_process_tree();
-        let cpu_percent = if supported && cpu_100ns > 0 {
-            if let Some(prev_t) = self.prev_sample {
-                let dt_100ns = now.saturating_duration_since(prev_t).as_secs_f64() * 10_000_000.0;
-                if dt_100ns > 1_000.0 && cpu_100ns >= self.prev_cpu_100ns {
-                    let delta = (cpu_100ns - self.prev_cpu_100ns) as f64;
-                    let pct = (delta / (dt_100ns * self.cpu_count as f64)) * 100.0;
-                    Some(pct.clamp(0.0, 100.0))
-                } else {
-                    None
+        let (dl_bps, ul_bps, active_count) = self.transfer.sample_rates(now);
+        let tree = sample_os_process_tree();
+        let (cpu_percent, cpu_status) = if !tree.supported {
+            (None, tree.reason.clone())
+        } else if let Some(prev_t) = self.prev_sample {
+            let dt = now.saturating_duration_since(prev_t).as_secs_f64();
+            match compute_tree_cpu_percent(&mut self.prev_pid_cpu, &tree.pid_cpu_100ns, dt, self.cpu_count) {
+                Some(pct) => {
+                    self.last_cpu_percent = Some(pct);
+                    (Some(pct), format!("Normalized across {} logical CPU(s) for {} app process(es)", self.cpu_count, tree.count))
                 }
-            } else {
-                None
+                None => (self.last_cpu_percent, "Sampling initial CPU window…".to_string()),
             }
         } else {
-            None
+            for &(pid, cur_cpu) in &tree.pid_cpu_100ns {
+                self.prev_pid_cpu.insert(pid, cur_cpu);
+            }
+            (None, "Initializing CPU baseline…".to_string())
         };
-        if supported && cpu_100ns >= self.prev_cpu_100ns {
-            self.prev_cpu_100ns = cpu_100ns;
-            self.prev_sample = Some(now);
-        } else if self.prev_sample.is_none() {
+        if tree.supported || self.prev_sample.is_none() {
             self.prev_sample = Some(now);
         }
+        let ram_status = if tree.supported {
+            format!("Working set + private bytes across {} app process(es)", tree.count)
+        } else {
+            tree.reason.clone()
+        };
         let sampled_at_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
         SystemMetricsSnapshot {
-            supported,
-            process_count: count,
-            main_ram_bytes: main_ram,
-            webview_ram_bytes: child_ram,
-            total_ram_bytes: main_ram.saturating_add(child_ram),
+            supported: tree.supported,
+            process_count: tree.count,
+            main_ram_bytes: tree.main_ram,
+            webview_ram_bytes: tree.child_ram,
+            total_ram_bytes: tree.main_ram.saturating_add(tree.child_ram),
+            main_private_bytes: tree.main_private,
+            total_private_bytes: tree.total_private,
             cpu_percent,
+            cpu_status,
+            ram_status,
             download_bytes_per_sec: dl_bps,
             upload_bytes_per_sec: ul_bps,
+            active_transfer_count: active_count,
+            measurement_scope: "App downloads (all active IMD transfers) · App process tree CPU/RAM".to_string(),
             sampled_at_ms,
         }
     }
 }
 
 #[cfg(target_os = "windows")]
-fn sample_os_process_tree() -> (bool, usize, u64, u64, u64) {
+fn sample_os_process_tree() -> ProcessTreeSample {
     use std::collections::HashSet;
     use std::mem::size_of;
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
@@ -1016,7 +1131,7 @@ fn sample_os_process_tree() -> (bool, usize, u64, u64, u64) {
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::ProcessStatus::{
-        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcessId, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -1025,7 +1140,16 @@ fn sample_os_process_tree() -> (bool, usize, u64, u64, u64) {
     let root_pid = unsafe { GetCurrentProcessId() };
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap == INVALID_HANDLE_VALUE {
-        return (false, 0, 0, 0, 0);
+        return ProcessTreeSample {
+            supported: false,
+            count: 0,
+            main_ram: 0,
+            child_ram: 0,
+            main_private: 0,
+            total_private: 0,
+            pid_cpu_100ns: Vec::new(),
+            reason: "Windows process snapshot API unavailable.".to_string(),
+        };
     }
 
     let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -1041,7 +1165,7 @@ fn sample_os_process_tree() -> (bool, usize, u64, u64, u64) {
     }
     unsafe { CloseHandle(snap) };
 
-    // BFS from root PID to gather all descendant WebView2/helper processes (bounded).
+    // BFS from root PID to gather all descendant WebView2/helper/yt-dlp/ffmpeg processes (bounded).
     let mut tree_pids: Vec<u32> = Vec::with_capacity(16);
     let mut seen: HashSet<u32> = HashSet::new();
     let mut queue: VecDeque<u32> = VecDeque::new();
@@ -1067,7 +1191,9 @@ fn sample_os_process_tree() -> (bool, usize, u64, u64, u64) {
 
     let mut main_ram = 0u64;
     let mut child_ram = 0u64;
-    let mut total_cpu_100ns = 0u64;
+    let mut main_private = 0u64;
+    let mut total_private = 0u64;
+    let mut pid_cpu_100ns = Vec::with_capacity(tree_pids.len());
     let mut sampled_count = 0usize;
 
     for pid in tree_pids {
@@ -1076,15 +1202,25 @@ fn sample_os_process_tree() -> (bool, usize, u64, u64, u64) {
             continue;
         }
         sampled_count += 1;
-        let mut mem: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
-        mem.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        if unsafe { K32GetProcessMemoryInfo(handle, &mut mem, mem.cb) } != 0 {
+        let mut mem: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+        mem.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        if unsafe {
+            K32GetProcessMemoryInfo(
+                handle,
+                &mut mem as *mut _ as *mut _,
+                mem.cb,
+            )
+        } != 0
+        {
             let ws = mem.WorkingSetSize as u64;
+            let priv_b = mem.PrivateUsage as u64;
             if pid == root_pid {
                 main_ram = main_ram.saturating_add(ws);
+                main_private = main_private.saturating_add(priv_b);
             } else {
                 child_ram = child_ram.saturating_add(ws);
             }
+            total_private = total_private.saturating_add(priv_b);
         }
         let (mut create_t, mut exit_t, mut kernel_t, mut user_t): (
             FILETIME,
@@ -1096,25 +1232,40 @@ fn sample_os_process_tree() -> (bool, usize, u64, u64, u64) {
             GetProcessTimes(handle, &mut create_t, &mut exit_t, &mut kernel_t, &mut user_t)
         } != 0
         {
-            total_cpu_100ns = total_cpu_100ns
-                .saturating_add(filetime_to_u64(kernel_t))
-                .saturating_add(filetime_to_u64(user_t));
+            let total_t = filetime_to_u64(kernel_t).saturating_add(filetime_to_u64(user_t));
+            pid_cpu_100ns.push((pid, total_t));
         }
         unsafe { CloseHandle(handle) };
     }
 
-    (
-        sampled_count > 0,
-        sampled_count,
+    ProcessTreeSample {
+        supported: sampled_count > 0,
+        count: sampled_count,
         main_ram,
         child_ram,
-        total_cpu_100ns,
-    )
+        main_private,
+        total_private,
+        pid_cpu_100ns,
+        reason: if sampled_count > 0 {
+            "OK".to_string()
+        } else {
+            "Process query access denied.".to_string()
+        },
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
-fn sample_os_process_tree() -> (bool, usize, u64, u64, u64) {
-    (false, 0, 0, 0, 0)
+fn sample_os_process_tree() -> ProcessTreeSample {
+    ProcessTreeSample {
+        supported: false,
+        count: 0,
+        main_ram: 0,
+        child_ram: 0,
+        main_private: 0,
+        total_private: 0,
+        pid_cpu_100ns: Vec::new(),
+        reason: "OS process-tree metrics are implemented for Windows.".to_string(),
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1369,5 +1520,41 @@ mod tests {
         let drained = b.drain_all();
         assert_eq!(drained.len(), 10);
         assert!(b.drain_all().is_empty());
+    }
+
+    #[test]
+    fn transfer_meter_aggregates_concurrent_jobs_and_resets_when_idle() {
+        let meter = AppTransferMeter::default();
+        let t0 = Instant::now();
+        assert_eq!(meter.sample_rates(t0), (0, 0, 0));
+
+        let g1 = meter.begin_transfer();
+        let g2 = meter.begin_transfer();
+        meter.add_download_bytes(1_000_000);
+        meter.add_download_bytes(500_000);
+        meter.add_upload_bytes(200_000);
+        let (dl, ul, active) = meter.sample_rates(t0 + Duration::from_secs(1));
+        assert_eq!(dl, 1_500_000);
+        assert_eq!(ul, 200_000);
+        assert_eq!(active, 2);
+
+        drop(g1);
+        drop(g2);
+        let (dl_idle, ul_idle, active_idle) = meter.sample_rates(t0 + Duration::from_secs(2));
+        assert_eq!((dl_idle, ul_idle, active_idle), (0, 0, 0));
+    }
+
+    #[test]
+    fn per_pid_cpu_tracking_survives_child_process_exit() {
+        let mut prev = HashMap::new();
+        // Baseline sample: root (pid 1) at 10s, child yt-dlp (pid 2) at 5s
+        let first = compute_tree_cpu_percent(&mut prev, &[(1, 100_000_000), (2, 50_000_000)], 1.0, 4);
+        assert!(first.is_none());
+
+        // Child exits! Only root remains at 10.4s (delta = 0.4s across 4 cores = 10%)
+        let after_exit = compute_tree_cpu_percent(&mut prev, &[(1, 104_000_000)], 1.0, 4);
+        let pct = after_exit.expect("CPU must NOT disappear when a child process exits");
+        assert!((pct - 10.0).abs() < 0.01, "Expected ~10%, got {pct}");
+        assert!(!prev.contains_key(&2), "Exited child PID should be pruned");
     }
 }

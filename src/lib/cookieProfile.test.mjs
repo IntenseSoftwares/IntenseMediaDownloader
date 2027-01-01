@@ -11,7 +11,7 @@ const moduleMod = await import('node:module');
 const code = moduleMod.stripTypeScriptTypes(src.replace(/export /g, '')).replace(/import .*;\r?\n/g, '');
 const ctx = vm.createContext({});
 vm.runInContext(
-  `${code}\nthis.__exports = { applyYouTubeCookieProfileSelection, applySocialCookieProfileSelection, clearRemovedCookieProfile, isSocialCookieProfile };`,
+  `${code}\nthis.__exports = { applyYouTubeCookieProfileSelection, applySocialCookieProfileSelection, clearRemovedCookieProfile, isSocialCookieProfile, isXCookieProfile };`,
   ctx,
 );
 const {
@@ -19,6 +19,7 @@ const {
   applySocialCookieProfileSelection,
   clearRemovedCookieProfile,
   isSocialCookieProfile,
+  isXCookieProfile,
 } = ctx.__exports;
 
 test('social cookie import never modifies active YouTube cookie profile', () => {
@@ -70,6 +71,26 @@ test('isSocialCookieProfile classifies social profiles accurately', () => {
   );
   assert.equal(
     isSocialCookieProfile({ provider_scope: 'compatible_authorized', domains: ['youtube.com'] }),
+    false,
+  );
+  assert.equal(
+    isSocialCookieProfile({ provider_scope: 'compatible_authorized', domains: ['.x.com'] }),
+    true,
+  );
+  assert.equal(
+    isXCookieProfile({ domains: ['.x.com'] }),
+    true,
+  );
+  assert.equal(
+    isXCookieProfile({ domains: ['.twitter.com'] }),
+    true,
+  );
+  assert.equal(
+    isXCookieProfile({ domains: ['pbs.twimg.com'] }),
+    false,
+  );
+  assert.equal(
+    isXCookieProfile({ domains: ['instagram.com'] }),
     false,
   );
 });

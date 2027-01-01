@@ -1519,6 +1519,16 @@ pub struct CookieProfile {
     pub last_tested_at: Option<String>,
     #[serde(default)]
     pub notes: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default)]
+    pub last_used_at: Option<String>,
+    #[serde(default)]
+    pub last_working_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
 
 fn default_ck_id() -> String {

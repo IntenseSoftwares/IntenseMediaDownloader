@@ -18,7 +18,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 </p>
 
 <p>
-  <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v7.0.0)</strong></a>
+  <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v7.0.1)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/">Product Website</a>
   &nbsp;·&nbsp;
@@ -40,7 +40,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 
 <br>
 
-<img src="docs/assets/imd-readme-hero.svg" alt="Intense Media Downloader v7.0.0 — Abstract Liquid Glass ecosystem illustration" width="100%">
+<img src="docs/assets/imd-readme-hero.svg" alt="Intense Media Downloader v7.0.1 — Abstract Liquid Glass ecosystem illustration" width="100%">
 
 </div>
 
@@ -109,8 +109,8 @@ Starting with `v7.0.0`, MSI packages are no longer generated or published. Each 
 - **Liquid Glass Theme (All Editions):** Translucent layered theme alongside **System**, **Light**, and **Dark**, with accessible high-contrast / non-blur fallbacks (plus 3 accents on Windows).
 - **Clean Edition Branding:** Base dot-free `IMD` mark on Windows, Play Store, and the website; dedicated integrated `IMD+` vector adaptive icon on Android Uncensored +.
 - **Universal One-Input Workflow (Play Store):** Minimal 5-tab layout (**Home**, **Queue**, **Tools**, **Connect**, **Settings**). Paste a link, tap **Download**, and let the app inspect, route, pause/resume, manage history, and save to `Download/IntenseMediaDownloader/` (or app storage) without broad storage permissions.
-- **Music, Video & Social (Windows & Uncensored +):** Spotify public metadata matching, YouTube Music native collection resolution, public Instagram, Facebook, Threads, and X extraction plus additional compatible public media pages (optional DPAPI-encrypted browser/session cookies on Windows only; no raw token input or access-control bypasses), and video output (`MP4`, `MKV`, `WebM`).
-- **Large-Queue Performance & Background Execution (Windows):** Native Rust workers independent of WebView visibility, O(1) SQLite transitions, coalesced progress batches, virtualized large queue lists, truthful discovery counts, monotonic EWMA speed/ETA, native `ITaskbarList3` taskbar progress, close-to-tray + single-instance window restore, and live app-only footer RAM/CPU/speed telemetry.
+- **Music, Video & Social (Windows & Uncensored +):** Spotify public metadata matching, YouTube Music native collection resolution, public Instagram, Facebook, Threads, and X (**All Posts & Reposts**, **Media Tab Only**, and **Single Post** modes with bounded cursor pagination, original-quality media, repost/quote support, and browser-based sign-in) plus additional compatible public media pages, and video output (`MP4`, `MKV`, `WebM`). Cookie profiles support editable labels, enable/disable toggles, priority ordering, and automatic domain-scoped fallback on confirmed expired sessions (never on HTTP 429 or challenges).
+- **Large-Queue Performance & Background Execution (Windows):** Native Rust workers independent of WebView visibility, O(1) SQLite transitions, coalesced progress batches, virtualized large queue lists, truthful discovery counts, monotonic EWMA speed/ETA, native `ITaskbarList3` taskbar progress, close-to-tray + single-instance window restore, and live whole-app footer RAM (working set + private bytes), CPU%, and aggregate transfer speed with a **Metrics details** popover.
 - **One-Click Dependencies, Settings Search & Accessibility:** Post-tutorial download-tools setup panel, inline page update banners (including outdated `yt-dlp` >90 days), quiet per-user GitHub auto-updates relaunching in the foreground, throttled anti-spam notifications with quiet hours, rounded dropdowns across all themes, Settings Search, High Contrast / `forced-colors`, reduced motion, and UI scaling.
 - **Direct HTTPS, Non-DRM HLS & Bulk Import:** SSRF-guarded HTTPS downloads and finite non-DRM HLS across all editions (byte-range + separate non-DRM audio muxing on Play Store); in-memory `.zip`, HTML, JSON, CSV, TXT link import without executing scripts.
 - **Local Converters:** 100% offline conversion — full desktop suite on Windows, bundled FFmpeg + image/archive tools on Uncensored +, and zero-binary Android codec (`M4A`, `WAV`, `MP4`) + image (`PNG`, `JPG`, `WebP`) + archive (`ZIP`, `TAR.GZ`) tools on Play Store.

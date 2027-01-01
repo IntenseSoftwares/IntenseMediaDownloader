@@ -1,5 +1,6 @@
 <script lang="ts">
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
+  import CustomSelect from '../components/CustomSelect.svelte';
   import Icon from '../components/Icon.svelte';
   import VirtualList from '../components/VirtualList.svelte';
   import { api } from '../lib/api';
@@ -565,54 +566,88 @@
     <!-- Filters -->
     <div class="row-wrap" data-tour="downloads-filters">
       <input class="input" style="width: 210px;" aria-label="Search downloads" bind:value={search} placeholder="Search title, URL, path…" />
-      <select class="select" style="width: 138px;" bind:value={categoryFilter} aria-label="Filter by media category">
-        <option value="all">All categories</option>
-        <option value="music">Music</option>
-        <option value="video">Video</option>
-        <option value="image">Image</option>
-        <option value="document">Document</option>
-        <option value="archive">Archive</option>
-        <option value="other">Other</option>
-      </select>
-      <select class="select" style="width: 148px;" bind:value={providerFilter} aria-label="Filter by provider">
-        <option value="all">All providers</option>
-        {#each availableProviders as [key, label]}
-          <option value={key}>{label}</option>
-        {/each}
-      </select>
-      <select class="select" style="width: 158px;" bind:value={statusFilter} aria-label="Filter by status">
-        <option value="all">All statuses</option>
-        {#if viewTab === 'active' || viewTab === 'all'}
-          <option value="pending">Pending</option>
-          <option value="resolving">Resolving</option>
-          <option value="awaiting_approval">Awaiting approval</option>
-          <option value="ready">Ready</option>
-          <option value="downloading">Downloading</option>
-          <option value="converting">Converting</option>
-          <option value="verifying">Verifying</option>
-          <option value="paused">Paused</option>
-        {/if}
-        {#if viewTab === 'completed' || viewTab === 'all'}
-          <option value="completed">Completed</option>
-          <option value="skipped">Skipped (existing)</option>
-        {/if}
-        {#if viewTab === 'all'}
-          <option value="failed">Failed</option>
-          <option value="cancelled">Cancelled</option>
-        {/if}
-      </select>
-      <select class="select" style="width: 152px;" bind:value={operationFilter} aria-label="Filter by operation">
-        <option value="all">All operations</option>
-        <option value="download">Download</option>
-        <option value="convert">Convert</option>
-        <option value="download_convert">Download + Convert</option>
-      </select>
-      <select class="select" style="width: 122px;" bind:value={dateFilter} aria-label="Filter by date">
-        <option value="all">All dates</option>
-        <option value="today">Today</option>
-        <option value="7d">Last 7 days</option>
-        <option value="30d">Last 30 days</option>
-      </select>
+      <CustomSelect
+        value={categoryFilter}
+        width="148px"
+        ariaLabel="Filter by media category"
+        options={[
+          { value: 'all', label: 'All categories' },
+          { value: 'music', label: 'Music' },
+          { value: 'video', label: 'Video' },
+          { value: 'image', label: 'Image' },
+          { value: 'document', label: 'Document' },
+          { value: 'archive', label: 'Archive' },
+          { value: 'other', label: 'Other' },
+        ]}
+        onChange={(v) => (categoryFilter = v)}
+      />
+      <CustomSelect
+        value={providerFilter}
+        width="156px"
+        ariaLabel="Filter by provider"
+        options={[
+          { value: 'all', label: 'All providers' },
+          ...availableProviders.map(([key, label]) => ({ value: key, label })),
+        ]}
+        onChange={(v) => (providerFilter = v)}
+      />
+      <CustomSelect
+        value={statusFilter}
+        width="168px"
+        ariaLabel="Filter by status"
+        options={[
+          { value: 'all', label: 'All statuses' },
+          ...(viewTab === 'active' || viewTab === 'all'
+            ? [
+                { value: 'pending', label: 'Pending' },
+                { value: 'resolving', label: 'Resolving' },
+                { value: 'awaiting_approval', label: 'Awaiting approval' },
+                { value: 'ready', label: 'Ready' },
+                { value: 'downloading', label: 'Downloading' },
+                { value: 'converting', label: 'Converting' },
+                { value: 'verifying', label: 'Verifying' },
+                { value: 'paused', label: 'Paused' },
+              ]
+            : []),
+          ...(viewTab === 'completed' || viewTab === 'all'
+            ? [
+                { value: 'completed', label: 'Completed' },
+                { value: 'skipped', label: 'Skipped (existing)' },
+              ]
+            : []),
+          ...(viewTab === 'all'
+            ? [
+                { value: 'failed', label: 'Failed' },
+                { value: 'cancelled', label: 'Cancelled' },
+              ]
+            : []),
+        ]}
+        onChange={(v) => (statusFilter = v)}
+      />
+      <CustomSelect
+        value={operationFilter}
+        width="162px"
+        ariaLabel="Filter by operation"
+        options={[
+          { value: 'all', label: 'All operations' },
+          { value: 'download', label: 'Download' },
+          { value: 'convert', label: 'Convert' },
+          { value: 'download_convert', label: 'Download + Convert' },
+        ]}
+        onChange={(v) => (operationFilter = v)}
+      />
+      <CustomSelect
+        value={dateFilter}
+        width="132px"
+        ariaLabel="Filter by date"
+        options={[
+          { value: 'all', label: 'All dates' },
+          { value: 'today', label: 'Today' },
+          { value: '7d', label: 'Last 7 days' },
+          { value: '30d', label: 'Last 30 days' },
+        ]}
+        onChange={(v) => (dateFilter = v as typeof dateFilter)}
+      />
     </div>
 
     {#if selectedRemovable.length > 0 || selectedRetryable.length > 0}

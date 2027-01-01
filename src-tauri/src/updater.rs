@@ -28,6 +28,8 @@ pub struct AppUpdaterState {
     status: Arc<Mutex<AppUpdateStatus>>,
     cancel_flag: Arc<AtomicBool>,
     in_flight: Arc<Mutex<bool>>,
+    transfer_meter: Arc<std::sync::RwLock<Option<crate::telemetry::AppTransferMeter>>>,
+    last_reported_bytes: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl AppUpdaterState {
@@ -48,6 +50,14 @@ impl AppUpdaterState {
             })),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             in_flight: Arc::new(Mutex::new(false)),
+            transfer_meter: Arc::new(std::sync::RwLock::new(None)),
+            last_reported_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+
+    pub fn attach_transfer_meter(&self, meter: crate::telemetry::AppTransferMeter) {
+        if let Ok(mut g) = self.transfer_meter.write() {
+            *g = Some(meter);
         }
     }
 
@@ -88,6 +98,14 @@ impl AppUpdaterState {
         let mut g = self.status.try_lock().ok()?;
         if g.state != AppUpdateState::Downloading {
             return None;
+        }
+        let prev = self.last_reported_bytes.swap(downloaded, Ordering::Relaxed);
+        if downloaded > prev {
+            if let Ok(mg) = self.transfer_meter.read() {
+                if let Some(ref m) = *mg {
+                    m.add_download_bytes(downloaded - prev);
+                }
+            }
         }
         g.downloaded_bytes = downloaded;
         g.total_bytes = total;

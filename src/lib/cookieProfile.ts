@@ -68,6 +68,9 @@ export function isSocialCookieProfile(profile: CookieProfile): boolean {
     'fb.watch',
     'fbcdn.net',
     'meta.com',
+    'x.com',
+    'twitter.com',
+    'twimg.com',
   ];
   return (
     profile.provider_scope === 'social_session' ||
@@ -76,4 +79,12 @@ export function isSocialCookieProfile(profile: CookieProfile): boolean {
       return SOCIAL_DOMAINS.some((sd) => low === sd || low.endsWith(`.${sd}`));
     })
   );
+}
+
+export function isXCookieProfile(profile: CookieProfile): boolean {
+  const X_DOMAINS = ['x.com', 'twitter.com'];
+  return profile.domains.some((d) => {
+    const low = d.toLowerCase().replace(/^\./, '');
+    return X_DOMAINS.some((xd) => low === xd || low.endsWith(`.${xd}`));
+  });
 }

@@ -252,6 +252,20 @@ pub struct SocialMediaAsset {
     pub is_poster_only: bool,
     #[serde(default)]
     pub unavailable_reason: Option<String>,
+    /// Refined media classification ("image" | "video" | "gif") when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_kind: Option<String>,
+    /// Relationship to target profile/post ("original" | "repost" | "quote" | "reply").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_relation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_permalink: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
 }
 
 impl SocialMediaAsset {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { open } from '@tauri-apps/plugin-dialog';
+  import CustomSelect from '../components/CustomSelect.svelte';
   import Icon from '../components/Icon.svelte';
   import { api } from '../lib/api';
   import { executeDirectAudioDownload } from '../lib/directDownload';
@@ -391,16 +392,13 @@
         <span class="field-label">Output location</span>
         <div class="row">
           {#if (settings.recent_output_dirs || []).length > 1}
-            <select
-              class="select"
+            <CustomSelect
               value={settings.output_dir}
-              onchange={(e) => selectRecentDir((e.currentTarget as HTMLSelectElement).value)}
-              aria-label="Output directory"
-            >
-              {#each settings.recent_output_dirs as dir}
-                <option value={dir}>{dir}</option>
-              {/each}
-            </select>
+              flex="1"
+              ariaLabel="Output directory"
+              options={settings.recent_output_dirs.map((dir) => ({ value: dir, label: dir }))}
+              onChange={(v) => selectRecentDir(v)}
+            />
           {:else}
             <input class="input" value={settings.output_dir} readonly aria-label="Output directory" />
           {/if}
@@ -412,55 +410,70 @@
       </div>
 
       {#if mode === 'audio'}
-        <label class="field">
+        <div class="field">
           <span class="field-label">Format</span>
-          <select class="select" aria-label="Audio output format" value={settings.audio_format} onchange={(e) => updateAudioFormat((e.currentTarget as HTMLSelectElement).value)}>
-            <option value="mp3">MP3</option>
-            <option value="m4a">M4A</option>
-            <option value="aac">AAC</option>
-            <option value="opus">OPUS</option>
-            <option value="flac">FLAC</option>
-            <option value="wav">WAV</option>
-          </select>
-        </label>
-        <label class="field">
+          <CustomSelect
+            value={settings.audio_format}
+            ariaLabel="Audio output format"
+            options={[
+              { value: 'mp3', label: 'MP3' },
+              { value: 'm4a', label: 'M4A' },
+              { value: 'aac', label: 'AAC' },
+              { value: 'opus', label: 'OPUS' },
+              { value: 'flac', label: 'FLAC' },
+              { value: 'wav', label: 'WAV' },
+            ]}
+            onChange={(v) => updateAudioFormat(v)}
+          />
+        </div>
+        <div class="field">
           <span class="field-label">Bitrate</span>
-          <select
-            class="select"
-            aria-label="Audio bitrate"
+          <CustomSelect
             value={String(settings.bitrate_kbps)}
+            ariaLabel="Audio bitrate"
             disabled={['flac', 'wav'].includes(settings.audio_format)}
-            onchange={(e) => updateBitrate((e.currentTarget as HTMLSelectElement).value)}
-          >
-            <option value="320">320 kbps</option>
-            <option value="256">256 kbps</option>
-            <option value="192">192 kbps</option>
-            <option value="128">128 kbps</option>
-            <option value="96">96 kbps</option>
-            <option value="64">64 kbps</option>
-          </select>
-        </label>
+            options={[
+              { value: '320', label: '320 kbps' },
+              { value: '256', label: '256 kbps' },
+              { value: '192', label: '192 kbps' },
+              { value: '128', label: '128 kbps' },
+              { value: '96', label: '96 kbps' },
+              { value: '64', label: '64 kbps' },
+            ]}
+            onChange={(v) => updateBitrate(v)}
+          />
+        </div>
       {:else}
-        <label class="field">
+        <div class="field">
           <span class="field-label">Max Resolution</span>
-          <select class="select" aria-label="Maximum video resolution" value={settings.video_resolution} onchange={(e) => updateVideoRes((e.currentTarget as HTMLSelectElement).value)}>
-            <option value="best">Best Available</option>
-            <option value="2160">2160p (4K)</option>
-            <option value="1440">1440p (2K)</option>
-            <option value="1080">1080p (Full HD)</option>
-            <option value="720">720p (HD)</option>
-            <option value="480">480p</option>
-            <option value="360">360p</option>
-          </select>
-        </label>
-        <label class="field">
+          <CustomSelect
+            value={settings.video_resolution}
+            ariaLabel="Maximum video resolution"
+            options={[
+              { value: 'best', label: 'Best Available' },
+              { value: '2160', label: '2160p (4K)' },
+              { value: '1440', label: '1440p (2K)' },
+              { value: '1080', label: '1080p (Full HD)' },
+              { value: '720', label: '720p (HD)' },
+              { value: '480', label: '480p' },
+              { value: '360', label: '360p' },
+            ]}
+            onChange={(v) => updateVideoRes(v)}
+          />
+        </div>
+        <div class="field">
           <span class="field-label">Container</span>
-          <select class="select" aria-label="Video container format" value={settings.video_container} onchange={(e) => updateVideoContainer((e.currentTarget as HTMLSelectElement).value)}>
-            <option value="mp4">MP4 (recommended)</option>
-            <option value="mkv">MKV</option>
-            <option value="webm">WebM</option>
-          </select>
-        </label>
+          <CustomSelect
+            value={settings.video_container}
+            ariaLabel="Video container format"
+            options={[
+              { value: 'mp4', label: 'MP4 (recommended)' },
+              { value: 'mkv', label: 'MKV' },
+              { value: 'webm', label: 'WebM' },
+            ]}
+            onChange={(v) => updateVideoContainer(v)}
+          />
+        </div>
       {/if}
     </div>
 
@@ -608,14 +621,22 @@
       {#if mode === 'video' && videoOnlyFormats.length > 0}
         <div class="field">
           <span class="field-label">Format selection (from yt-dlp)</span>
-          <select class="select" bind:value={selectedFormatId}>
-            <option value="">Auto ({settings.video_resolution === 'best' ? 'Best Available' : `up to ${settings.video_resolution}p`} · {settings.video_container.toUpperCase()})</option>
-            {#each videoOnlyFormats as f}
-              <option value={f.format_id}>
-                [{f.format_id}] {f.resolution}{f.fps ? ` ${Math.round(f.fps)}fps` : ''} · {f.ext.toUpperCase()} · {f.vcodec || ''}{f.requires_merge ? ' + best audio (FFmpeg merge)' : ' (muxed)'}{f.filesize_bytes ? ` · ${formatBytes(f.filesize_bytes)}` : ''}
-              </option>
-            {/each}
-          </select>
+          <CustomSelect
+            value={selectedFormatId}
+            ariaLabel="Video format selection"
+            searchable={true}
+            options={[
+              {
+                value: '',
+                label: `Auto (${settings.video_resolution === 'best' ? 'Best Available' : `up to ${settings.video_resolution}p`} · ${settings.video_container.toUpperCase()})`,
+              },
+              ...videoOnlyFormats.map((f) => ({
+                value: f.format_id,
+                label: `[${f.format_id}] ${f.resolution}${f.fps ? ` ${Math.round(f.fps)}fps` : ''} · ${f.ext.toUpperCase()} · ${f.vcodec || ''}${f.requires_merge ? ' + best audio (FFmpeg merge)' : ' (muxed)'}${f.filesize_bytes ? ` · ${formatBytes(f.filesize_bytes)}` : ''}`,
+              })),
+            ]}
+            onChange={(v) => (selectedFormatId = v)}
+          />
         </div>
       {/if}
 

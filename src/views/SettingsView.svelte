@@ -1,16 +1,16 @@
 <script lang="ts">
   import { open } from '@tauri-apps/plugin-dialog';
+  import CustomSelect from '../components/CustomSelect.svelte';
   import Icon from '../components/Icon.svelte';
   import UpdaterPanel from '../components/UpdaterPanel.svelte';
   import DeviceConnectSettingsPanel from '../components/DeviceConnectSettingsPanel.svelte';
   import InstagramCookieTutorial from '../components/InstagramCookieTutorial.svelte';
   import BrowserCookieImportModal from '../components/BrowserCookieImportModal.svelte';
+  import XSignInModal from '../components/XSignInModal.svelte';
   import imdIcon from '../assets/imd-icon.svg';
   import { api } from '../lib/api';
   import { autoLabelSettingRows } from '../lib/a11y';
   import {
-    applySocialCookieProfileSelection,
-    applyYouTubeCookieProfileSelection,
     clearRemovedCookieProfile,
   } from '../lib/cookieProfile';
   import { formatBytes } from '../lib/format';
@@ -133,6 +133,16 @@
   let optionalEngines = $state<OptionalEngineStatus[]>([]);
   let checkingOptional = $state(false);
   let cookies = $state<CookieProfile[]>([]);
+  let editingCookieId = $state<string | null>(null);
+  let editingCookieLabel = $state('');
+  let showXSignInModal = $state(false);
+  let browserCookieScopes = $state<import('../lib/types').SocialScope[]>(['instagram', 'facebook', 'threads', 'x']);
+  const notifChannelOptions = [
+    { value: 'none', label: 'Off' },
+    { value: 'notification', label: 'Notification' },
+    { value: 'sound', label: 'Sound' },
+    { value: 'both', label: 'Notification + Sound' },
+  ];
   let socialCookieLabel = $state('');
   let verifyPostUrl = $state('');
   let verifyingSession = $state(false);
@@ -407,8 +417,7 @@
     try {
       const prof = await api.importCookieFile(selected, '');
       cookies = await api.listCookieProfiles();
-      draft = applyYouTubeCookieProfileSelection(draft, prof.profile_id);
-      setNote(`Imported YouTube cookie profile "${prof.label}" (${prof.notes}). Raw values are never shown or logged.`, 'ok');
+      setNote(`Imported cookie profile "${prof.label}" (enabled automatically). ${prof.notes} Raw values are never shown or logged.`, 'ok');
     } catch (e) {
       setNote(`Cookie import failed: ${e}`, 'err');
     }
@@ -420,18 +429,18 @@
     });
     if (typeof selected !== 'string') return;
     try {
-      const label = socialCookieLabel.trim() || 'Instagram - Chrome';
+      const label = socialCookieLabel.trim() || '';
       const prof = await api.importSocialCookieFile(selected, label, [
         'instagram',
         'facebook',
         'threads',
+        'x',
       ]);
       cookies = await api.listCookieProfiles();
-      draft = applySocialCookieProfileSelection(draft, prof.profile_id);
       socialCookieLabel = '';
       verifyResult = null;
       setNote(
-        `Imported social session "${prof.label}" (${prof.notes}). Enable "Enable optional authenticated fallback" and click Save Settings. Raw values are never shown or logged.`,
+        `Imported social session "${prof.label}" (enabled automatically). ${prof.notes} Raw values are never shown or logged.`,
         'ok',
       );
     } catch (e) {
@@ -442,20 +451,19 @@
   async function handleBrowserSocialImported(prof: CookieProfile) {
     showBrowserCookieModal = false;
     cookies = await api.listCookieProfiles();
-    draft = applySocialCookieProfileSelection(draft, prof.profile_id);
     verifyResult = null;
     setNote(
-      `Imported social session "${prof.label}" (${prof.notes}). Enable "Enable optional authenticated fallback" and click Save Settings.`,
+      `Imported social session "${prof.label}" (enabled automatically). ${prof.notes}`,
       'ok',
     );
   }
 
-  async function verifySocialSession() {
+  async function verifySocialSession(targetProfileId?: string | null) {
     verifyingSession = true;
     verifyResult = null;
     try {
       const res = await api.socialVerifySession(
-        draft.active_social_cookie_profile_id,
+        targetProfileId ?? null,
         verifyPostUrl.trim() || null,
       );
       verifyResult = res;
@@ -471,6 +479,47 @@
       setNote(`Session verification failed: ${e}`, 'err');
     } finally {
       verifyingSession = false;
+    }
+  }
+
+  async function toggleCookieEnabled(profileId: string, enabled: boolean) {
+    try {
+      await api.setCookieProfileEnabled(profileId, enabled);
+      cookies = await api.listCookieProfiles();
+      setNote(enabled ? 'Cookie profile enabled.' : 'Cookie profile disabled (will be skipped).', 'info');
+    } catch (e) {
+      setNote(String(e), 'err');
+    }
+  }
+
+  function startRenameCookie(ck: CookieProfile) {
+    editingCookieId = ck.profile_id;
+    editingCookieLabel = ck.label;
+  }
+
+  async function saveRenameCookie(profileId: string) {
+    try {
+      const updated = await api.renameCookieProfile(profileId, editingCookieLabel);
+      editingCookieId = null;
+      editingCookieLabel = '';
+      cookies = await api.listCookieProfiles();
+      setNote(`Renamed cookie profile to "${updated.label}".`, 'ok');
+    } catch (e) {
+      setNote(String(e), 'err');
+    }
+  }
+
+  async function moveCookieProfile(index: number, delta: -1 | 1) {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= cookies.length) return;
+    const ids = cookies.map((c) => c.profile_id);
+    const [moved] = ids.splice(index, 1);
+    ids.splice(nextIdx, 0, moved);
+    try {
+      cookies = await api.reorderCookieProfiles(ids);
+      setNote('Updated cookie profile priority order.', 'ok');
+    } catch (e) {
+      setNote(String(e), 'err');
     }
   }
 
@@ -579,10 +628,15 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Default Download Mode</div><div class="desc">Mode selected when Intense Media Downloader launches.</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.default_mode}>
-              <option value="audio">Audio (YouTube Music &amp; Spotify)</option>
-              <option value="video">Video (Regular YouTube)</option>
-            </select>
+            <CustomSelect
+              value={draft.default_mode}
+              ariaLabel="Default download mode"
+              options={[
+                { value: 'audio', label: 'Audio (YouTube Music & Spotify)' },
+                { value: 'video', label: 'Video (Regular YouTube)' },
+              ]}
+              onChange={(v) => (draft.default_mode = v as typeof draft.default_mode)}
+            />
           </div>
         </div>
         <div class="setting-row">
@@ -656,39 +710,54 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Output Format</div><div class="desc">Audio container/codec written by FFmpeg and verified by FFprobe.</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.audio_format}>
-              <option value="mp3">MP3</option>
-              <option value="m4a">M4A</option>
-              <option value="aac">AAC</option>
-              <option value="opus">OPUS</option>
-              <option value="flac">FLAC</option>
-              <option value="wav">WAV</option>
-            </select>
+            <CustomSelect
+              value={draft.audio_format}
+              ariaLabel="Audio output format"
+              options={[
+                { value: 'mp3', label: 'MP3' },
+                { value: 'm4a', label: 'M4A' },
+                { value: 'aac', label: 'AAC' },
+                { value: 'opus', label: 'OPUS' },
+                { value: 'flac', label: 'FLAC' },
+                { value: 'wav', label: 'WAV' },
+              ]}
+              onChange={(v) => (draft.audio_format = v)}
+            />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Quality Mode</div><div class="desc">Lossy-to-lossless conversions are always disclosed honestly.</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.quality_mode}>
-              <option value="best_available">Best Available</option>
-              <option value="preserve_original">Preserve Original</option>
-              <option value="fixed_bitrate">Fixed Bitrate</option>
-              <option value="custom_bitrate">Custom Bitrate</option>
-              <option value="prefer_lossless">Prefer Lossless Sources</option>
-            </select>
+            <CustomSelect
+              value={draft.quality_mode}
+              ariaLabel="Audio quality mode"
+              options={[
+                { value: 'best_available', label: 'Best Available' },
+                { value: 'preserve_original', label: 'Preserve Original' },
+                { value: 'fixed_bitrate', label: 'Fixed Bitrate' },
+                { value: 'custom_bitrate', label: 'Custom Bitrate' },
+                { value: 'prefer_lossless', label: 'Prefer Lossless Sources' },
+              ]}
+              onChange={(v) => (draft.quality_mode = v as typeof draft.quality_mode)}
+            />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">MP3 / Fixed Bitrate</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.bitrate_kbps}>
-              <option value={64}>64 kbps</option>
-              <option value={96}>96 kbps</option>
-              <option value={128}>128 kbps</option>
-              <option value={192}>192 kbps</option>
-              <option value={256}>256 kbps</option>
-              <option value={320}>320 kbps</option>
-            </select>
+            <CustomSelect
+              value={String(draft.bitrate_kbps)}
+              ariaLabel="Fixed audio bitrate"
+              options={[
+                { value: '64', label: '64 kbps' },
+                { value: '96', label: '96 kbps' },
+                { value: '128', label: '128 kbps' },
+                { value: '192', label: '192 kbps' },
+                { value: '256', label: '256 kbps' },
+                { value: '320', label: '320 kbps' },
+              ]}
+              onChange={(v) => (draft.bitrate_kbps = Number(v))}
+            />
           </div>
         </div>
         <div class="setting-row">
@@ -717,46 +786,66 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Preferred Resolution</div><div class="desc">YouTube video downloads always route through regular www.youtube.com.</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.video_resolution}>
-              <option value="best">Best Available</option>
-              <option value="2160">2160p / 4K</option>
-              <option value="1440">1440p / 2K</option>
-              <option value="1080">1080p Full HD</option>
-              <option value="720">720p HD</option>
-              <option value="480">480p</option>
-              <option value="360">360p</option>
-            </select>
+            <CustomSelect
+              value={draft.video_resolution}
+              ariaLabel="Preferred video resolution"
+              options={[
+                { value: 'best', label: 'Best Available' },
+                { value: '2160', label: '2160p / 4K' },
+                { value: '1440', label: '1440p / 2K' },
+                { value: '1080', label: '1080p Full HD' },
+                { value: '720', label: '720p HD' },
+                { value: '480', label: '480p' },
+                { value: '360', label: '360p' },
+              ]}
+              onChange={(v) => (draft.video_resolution = v)}
+            />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Output Container</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.video_container}>
-              <option value="mp4">MP4</option>
-              <option value="mkv">MKV</option>
-              <option value="webm">WebM</option>
-            </select>
+            <CustomSelect
+              value={draft.video_container}
+              ariaLabel="Video container"
+              options={[
+                { value: 'mp4', label: 'MP4' },
+                { value: 'mkv', label: 'MKV' },
+                { value: 'webm', label: 'WebM' },
+              ]}
+              onChange={(v) => (draft.video_container = v)}
+            />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Codec Preference</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.video_codec_pref}>
-              <option value="auto">Auto (best compatible)</option>
-              <option value="h264">H.264 / AVC</option>
-              <option value="vp9">VP9</option>
-              <option value="av1">AV1</option>
-            </select>
+            <CustomSelect
+              value={draft.video_codec_pref}
+              ariaLabel="Video codec preference"
+              options={[
+                { value: 'auto', label: 'Auto (best compatible)' },
+                { value: 'h264', label: 'H.264 / AVC' },
+                { value: 'vp9', label: 'VP9' },
+                { value: 'av1', label: 'AV1' },
+              ]}
+              onChange={(v) => (draft.video_codec_pref = v)}
+            />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Audio Stream Preference</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.video_audio_pref}>
-              <option value="m4a">M4A / AAC (best MP4 compat)</option>
-              <option value="opus">Opus (best efficiency)</option>
-              <option value="best">Best Available</option>
-            </select>
+            <CustomSelect
+              value={draft.video_audio_pref}
+              ariaLabel="Video audio stream preference"
+              options={[
+                { value: 'm4a', label: 'M4A / AAC (best MP4 compat)' },
+                { value: 'opus', label: 'Opus (best efficiency)' },
+                { value: 'best', label: 'Best Available' },
+              ]}
+              onChange={(v) => (draft.video_audio_pref = v)}
+            />
           </div>
         </div>
         <div class="setting-row">
@@ -809,11 +898,16 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Duplicate File Policy</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.conflict_policy}>
-              <option value="skip">Skip existing verified file</option>
-              <option value="rename">Keep both (rename with (2), (3)…)</option>
-              <option value="overwrite">Overwrite existing file</option>
-            </select>
+            <CustomSelect
+              value={draft.conflict_policy}
+              ariaLabel="Duplicate file policy"
+              options={[
+                { value: 'skip', label: 'Skip existing verified file' },
+                { value: 'rename', label: 'Keep both (rename with (2), (3)…)' },
+                { value: 'overwrite', label: 'Overwrite existing file' },
+              ]}
+              onChange={(v) => (draft.conflict_policy = v as typeof draft.conflict_policy)}
+            />
           </div>
         </div>
       </div>
@@ -911,21 +1005,31 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Default Audio Channel Tab</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.default_audio_channel_tab}>
-              <option value="releases">Releases (recommended for music)</option>
-              <option value="playlists">Playlists</option>
-            </select>
+            <CustomSelect
+              value={draft.default_audio_channel_tab}
+              ariaLabel="Default audio channel tab"
+              options={[
+                { value: 'releases', label: 'Releases (recommended for music)' },
+                { value: 'playlists', label: 'Playlists' },
+              ]}
+              onChange={(v) => (draft.default_audio_channel_tab = v)}
+            />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Default Video Channel Tab</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.default_video_channel_tab}>
-              <option value="videos">Videos</option>
-              <option value="shorts">Shorts</option>
-              <option value="streams">Streams</option>
-              <option value="playlists">Playlists</option>
-            </select>
+            <CustomSelect
+              value={draft.default_video_channel_tab}
+              ariaLabel="Default video channel tab"
+              options={[
+                { value: 'videos', label: 'Videos' },
+                { value: 'shorts', label: 'Shorts' },
+                { value: 'streams', label: 'Streams' },
+                { value: 'playlists', label: 'Playlists' },
+              ]}
+              onChange={(v) => (draft.default_video_channel_tab = v)}
+            />
           </div>
         </div>
         <div class="setting-row">
@@ -989,10 +1093,15 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Discovery Search Provider</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.search_provider}>
-              <option value="ytmsearch">YouTube Music Songs (ATV catalogue)</option>
-              <option value="ytsearch">YouTube Search (yt-dlp)</option>
-            </select>
+            <CustomSelect
+              value={draft.search_provider}
+              ariaLabel="Discovery search provider"
+              options={[
+                { value: 'ytmsearch', label: 'YouTube Music Songs (ATV catalogue)' },
+                { value: 'ytsearch', label: 'YouTube Search (yt-dlp)' },
+              ]}
+              onChange={(v) => (draft.search_provider = v)}
+            />
           </div>
         </div>
         <div class="setting-row">
@@ -1004,10 +1113,15 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Candidate Authorization Mode</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.authorization_mode}>
-              <option value="confirm_discovery">Auto-download ≥ threshold (review below)</option>
-              <option value="authorized_only">Require manual confirmation / authorized only</option>
-            </select>
+            <CustomSelect
+              value={draft.authorization_mode}
+              ariaLabel="Candidate authorization mode"
+              options={[
+                { value: 'confirm_discovery', label: 'Auto-download ≥ threshold (review below)' },
+                { value: 'authorized_only', label: 'Require manual confirmation / authorized only' },
+              ]}
+              onChange={(v) => (draft.authorization_mode = v as typeof draft.authorization_mode)}
+            />
           </div>
         </div>
       </div>
@@ -1061,13 +1175,18 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Default Image Format</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.social_default_image_format}>
-              <option value="original">Original (no re-encode)</option>
-              <option value="jpg">JPG</option>
-              <option value="png">PNG</option>
-              <option value="webp">WebP</option>
-              <option value="tiff">TIFF</option>
-            </select>
+            <CustomSelect
+              value={draft.social_default_image_format}
+              ariaLabel="Default social image format"
+              options={[
+                { value: 'original', label: 'Original (no re-encode)' },
+                { value: 'jpg', label: 'JPG' },
+                { value: 'png', label: 'PNG' },
+                { value: 'webp', label: 'WebP' },
+                { value: 'tiff', label: 'TIFF' },
+              ]}
+              onChange={(v) => (draft.social_default_image_format = v)}
+            />
           </div>
         </div>
         <div class="setting-row">
@@ -1077,12 +1196,17 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Default Video Container</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.social_default_video_format}>
-              <option value="original">Original (no re-encode)</option>
-              <option value="mp4">MP4</option>
-              <option value="mkv">MKV</option>
-              <option value="webm">WebM</option>
-            </select>
+            <CustomSelect
+              value={draft.social_default_video_format}
+              ariaLabel="Default social video format"
+              options={[
+                { value: 'original', label: 'Original (no re-encode)' },
+                { value: 'mp4', label: 'MP4' },
+                { value: 'mkv', label: 'MKV' },
+                { value: 'webm', label: 'WebM' },
+              ]}
+              onChange={(v) => (draft.social_default_video_format = v)}
+            />
           </div>
         </div>
         <div class="setting-row">
@@ -1101,10 +1225,9 @@
       <div class="panel" id="social-authentication-panel">
         <div class="section-head">
           <div>
-            <h3 class="section-title">Authentication — Optional Social Session</h3>
+            <h3 class="section-title">Authentication — Cookie Profiles &amp; Automatic Fallback</h3>
             <p class="muted" style="margin: 2px 0 0;">
-              Disabled by default. Stored locally encrypted with Windows DPAPI. Passwords are never collected and cookies are never uploaded.
-              Social imports update <code>Active Social Cookie Profile</code> without changing your YouTube cookie profile.
+              All <strong>enabled</strong> profiles that match the target site's domain are tried automatically in priority order — no single global active profile required. Unrelated profiles are skipped, and cookies are never sent to media CDNs or across domains. Rate limits (429) and challenges never rotate profiles. Encrypted at rest with Windows DPAPI.
             </p>
           </div>
         </div>
@@ -1114,13 +1237,13 @@
             class="input"
             style="min-width: 220px; max-width: 280px;"
             bind:value={socialCookieLabel}
-            placeholder="Profile label (e.g. Instagram - Chrome)"
+            placeholder="Optional profile label (e.g. X Primary)"
             aria-label="Social session profile label"
           />
           <button class="btn btn-primary btn-sm" onclick={importSocialCookie}>
             <Icon name="upload" size={13} /> Import Netscape cookies.txt
           </button>
-          <button class="btn btn-sm" onclick={() => (showBrowserCookieModal = true)}>
+          <button class="btn btn-sm" onclick={() => { browserCookieScopes = ['instagram', 'facebook', 'threads', 'x']; showBrowserCookieModal = true; }}>
             <Icon name="globe" size={13} /> Import from Browser
           </button>
           <button class="btn btn-sm" onclick={async () => { const n = await api.socialClearPreviewCache(); setNote(`Cleared ${n} cached preview(s).`, 'ok'); }}>
@@ -1130,6 +1253,7 @@
             const n = await api.socialClearSessions();
             draft.social_auth_enabled = false;
             draft.active_social_cookie_profile_id = null;
+            draft.active_x_cookie_profile_id = null;
             verifyResult = null;
             cookies = await api.listCookieProfiles();
             setNote(`Cleared ${n} social session cookie(s); authentication disabled.`, 'ok');
@@ -1141,40 +1265,26 @@
         <div class="setting-row">
           <div class="setting-meta">
             <div class="name">Enable optional authenticated fallback</div>
-            <div class="desc">Used ONLY after anonymous resolution genuinely hits a login wall or private content error, or when you explicitly click Retry with Authorized Session after browser verification.</div>
+            <div class="desc">When enabled, requests needing login automatically try enabled matching profiles in priority order and move to the next profile only if a session is confirmed expired/invalid.</div>
           </div>
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.social_auth_enabled} /></div>
         </div>
         <div class="setting-row">
           <div class="setting-meta">
-            <div class="name">Active Social Cookie Profile</div>
-            <div class="desc">Values remain masked and encrypted at rest on Windows (DPAPI).</div>
-          </div>
-          <div class="setting-ctrl">
-            <select class="select" bind:value={draft.active_social_cookie_profile_id}>
-              <option value={null}>None (anonymous public only)</option>
-              {#each cookies as ck (ck.profile_id)}
-                <option value={ck.profile_id}>{ck.label} ({ck.cookie_count} cookies · {ck.status})</option>
-              {/each}
-            </select>
-          </div>
-        </div>
-        <div class="setting-row">
-          <div class="setting-meta">
-            <div class="name">Verify Session</div>
-            <div class="desc">Optional post URL to test whether the selected session is accepted by the platform. Cookie existence alone does not confirm access.</div>
+            <div class="name">Verify Enabled Session</div>
+            <div class="desc">Optional post URL (X, Instagram, FB, or Threads) to verify whether a compatible enabled profile is accepted. Cookie existence alone does not confirm access.</div>
           </div>
           <div class="setting-ctrl" style="width: 380px; gap: 6px;">
             <input
               class="input"
               bind:value={verifyPostUrl}
-              placeholder="Optional Instagram / FB / Threads post URL"
+              placeholder="Optional X / Instagram / FB / Threads URL"
               aria-label="Post URL for session verification"
             />
             <button
               class="btn btn-sm"
-              disabled={verifyingSession || !draft.active_social_cookie_profile_id}
-              onclick={verifySocialSession}
+              disabled={verifyingSession || cookies.filter((c) => c.enabled !== false).length === 0}
+              onclick={() => verifySocialSession(null)}
             >
               {verifyingSession ? 'Verifying…' : 'Verify Session'}
             </button>
@@ -1200,24 +1310,56 @@
         {#if cookies.length > 0}
           <div class="table-wrap" style="margin-top: 12px;">
             <table class="data-table">
-              <thead><tr><th>Label</th><th>Source</th><th>Count</th><th>Domains</th><th>Status</th><th>Actions</th></tr></thead>
+              <thead><tr><th>On</th><th>Order</th><th>Label</th><th>Source</th><th>Scope / Domains</th><th>Status &amp; Verified</th><th>Actions</th></tr></thead>
               <tbody>
-                {#each cookies as ck (ck.profile_id)}
-                  <tr>
+                {#each cookies as ck, idx (ck.profile_id)}
+                  <tr style="opacity: {ck.enabled === false ? 0.6 : 1};">
                     <td>
-                      {ck.label}
-                      {#if draft.active_social_cookie_profile_id === ck.profile_id}
-                        <span class="badge badge-ok" style="margin-left: 6px;">Active Social</span>
+                      <input
+                        type="checkbox"
+                        class="row-check"
+                        aria-label={`Enable cookie profile ${ck.label}`}
+                        checked={ck.enabled !== false}
+                        onchange={(e) => toggleCookieEnabled(ck.profile_id, (e.currentTarget as HTMLInputElement).checked)}
+                      />
+                    </td>
+                    <td style="white-space: nowrap;">
+                      <div class="row" style="gap: 2px;">
+                        <button type="button" class="btn btn-ghost btn-sm" style="padding: 2px 4px;" aria-label={`Move ${ck.label} up`} disabled={idx === 0} onclick={() => moveCookieProfile(idx, -1)}>▲</button>
+                        <button type="button" class="btn btn-ghost btn-sm" style="padding: 2px 4px;" aria-label={`Move ${ck.label} down`} disabled={idx === cookies.length - 1} onclick={() => moveCookieProfile(idx, 1)}>▼</button>
+                      </div>
+                    </td>
+                    <td>
+                      {#if editingCookieId === ck.profile_id}
+                        <div class="row" style="gap: 4px;">
+                          <input class="input" style="min-width: 120px; padding: 3px 6px;" bind:value={editingCookieLabel} maxlength="64" aria-label="New profile label" />
+                          <button type="button" class="btn btn-primary btn-sm" onclick={() => saveRenameCookie(ck.profile_id)}>Save</button>
+                          <button type="button" class="btn btn-ghost btn-sm" onclick={() => (editingCookieId = null)}>Cancel</button>
+                        </div>
+                      {:else}
+                        <span style="font-weight: 500;">{ck.label}</span>
                       {/if}
                     </td>
                     <td class="muted">{ck.browser_name ? `${ck.browser_name}${ck.browser_profile ? ` (${ck.browser_profile})` : ''}` : ck.source_type}</td>
-                    <td>{ck.cookie_count}</td>
-                    <td class="muted cell-truncate">{ck.domains.join(', ') || '—'}</td>
-                    <td><span class="badge {ck.status === 'valid' ? 'badge-ok' : 'badge-warn'}">{ck.status}</span></td>
+                    <td class="muted cell-truncate" style="max-width: 210px;" title={ck.domains.join(', ')}>
+                      {ck.domains.join(', ') || '—'} · {ck.cookie_count} cookie(s)
+                    </td>
                     <td>
-                      <div class="row" style="gap: 4px;">
-                        <button class="btn btn-sm" onclick={() => testCookie(ck.profile_id)}>Inspect</button>
-                        <button class="btn btn-danger btn-sm" onclick={() => removeCookie(ck.profile_id)}>Remove</button>
+                      <div>
+                        <span class="badge {ck.status === 'working' || ck.status === 'valid' ? 'badge-ok' : ck.status === 'expired' || ck.status === 'rate_limited' || ck.status === 'blocked' ? 'badge-err' : 'badge-warn'}">{ck.status}</span>
+                        {#if ck.last_tested_at}
+                          <span class="muted" style="font-size: 10.5px; margin-left: 4px;">{ck.last_tested_at.slice(0, 16).replace('T', ' ')}</span>
+                        {/if}
+                      </div>
+                      {#if ck.last_error}
+                        <div class="muted" style="font-size: 10.5px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title={ck.last_error}>{ck.last_error}</div>
+                      {/if}
+                    </td>
+                    <td>
+                      <div class="row" style="gap: 4px; flex-wrap: nowrap;">
+                        <button type="button" class="btn btn-sm" onclick={() => testCookie(ck.profile_id)}>Verify</button>
+                        <button type="button" class="btn btn-sm" onclick={() => startRenameCookie(ck)}>Rename</button>
+                        <button type="button" class="btn btn-danger btn-sm" onclick={() => removeCookie(ck.profile_id)}>Remove</button>
                       </div>
                     </td>
                   </tr>
@@ -1235,8 +1377,8 @@
             <p class="muted" style="margin: 2px 0 0;">Public-first extraction settings with bounded concurrency and host cooldowns. Never asks for raw auth tokens.</p>
           </div>
           <div class="row">
-            <button type="button" class="btn btn-sm" onclick={() => api.socialOpenXLoginWindow().catch((e) => setNote(String(e), 'err'))}>Sign in to X</button>
-            <button type="button" class="btn btn-ghost btn-sm" onclick={async () => { await api.socialClearXSession(); setNote('Cleared stored X session.', 'ok'); }}>Clear X Session</button>
+            <button type="button" class="btn btn-sm" onclick={() => (showXSignInModal = true)}>Sign in to X</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={async () => { const n = await api.socialClearXSession(); cookies = await api.listCookieProfiles(); setNote(`Cleared ${n} stored X cookie profile(s).`, 'ok'); }}>Clear X Session</button>
           </div>
         </div>
         <div class="setting-row">
@@ -1300,12 +1442,7 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Individual download completed</div><div class="desc">Configurable. Default: Off (avoids ringing on every song in a playlist).</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.notify_individual}>
-              <option value="none">Off</option>
-              <option value="notification">Notification</option>
-              <option value="sound">Sound</option>
-              <option value="both">Notification + Sound</option>
-            </select>
+            <CustomSelect value={draft.notify_individual} ariaLabel="Individual download completed notification" options={notifChannelOptions} onChange={(v) => (draft.notify_individual = v as NotificationChannel)} />
           </div>
         </div>
         <div class="setting-row">
@@ -1328,122 +1465,67 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Individual download failed</div><div class="desc">Configurable alert when any download or conversion fails.</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.notify_failure}>
-              <option value="none">Off</option>
-              <option value="notification">Notification</option>
-              <option value="sound">Sound</option>
-              <option value="both">Notification + Sound</option>
-            </select>
+            <CustomSelect value={draft.notify_failure} ariaLabel="Individual download failed notification" options={notifChannelOptions} onChange={(v) => (draft.notify_failure = v as NotificationChannel)} />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Entire queue completed</div><div class="desc">Enabled by default. Fires once after all active downloads settle.</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.notify_queue_complete}>
-              <option value="none">Off</option>
-              <option value="notification">Notification</option>
-              <option value="sound">Sound</option>
-              <option value="both">Notification + Sound</option>
-            </select>
+            <CustomSelect value={draft.notify_queue_complete} ariaLabel="Queue completed notification" options={notifChannelOptions} onChange={(v) => (draft.notify_queue_complete = v as NotificationChannel)} />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Download requires user attention</div><div class="desc">Enabled by default for candidate review or login/authorization holds.</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.notify_attention}>
-              <option value="none">Off</option>
-              <option value="notification">Notification</option>
-              <option value="sound">Sound</option>
-              <option value="both">Notification + Sound</option>
-            </select>
+            <CustomSelect value={draft.notify_attention} ariaLabel="User attention notification" options={notifChannelOptions} onChange={(v) => (draft.notify_attention = v as NotificationChannel)} />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Playlist or release completed</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.notify_playlist}>
-              <option value="none">Off</option>
-              <option value="notification">Notification</option>
-              <option value="sound">Sound</option>
-              <option value="both">Notification + Sound</option>
-            </select>
+            <CustomSelect value={draft.notify_playlist} ariaLabel="Playlist completed notification" options={notifChannelOptions} onChange={(v) => (draft.notify_playlist = v as NotificationChannel)} />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Bulk batch completed</div><div class="desc">Bulk imports and multi-item batches.</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.notify_batch}>
-              <option value="none">Off</option>
-              <option value="notification">Notification</option>
-              <option value="sound">Sound</option>
-              <option value="both">Notification + Sound</option>
-            </select>
+            <CustomSelect value={draft.notify_batch} ariaLabel="Bulk batch notification" options={notifChannelOptions} onChange={(v) => (draft.notify_batch = v as NotificationChannel)} />
           </div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Social media batch completed</div><div class="desc">Instagram, Threads, and Facebook combined packages (ZIP/PDF/video).</div></div>
+          <div class="setting-meta"><div class="name">Social media batch completed</div><div class="desc">Instagram, Threads, Facebook, and X combined packages (ZIP/PDF/video).</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.notify_social_batch}>
-              <option value="none">Off</option>
-              <option value="notification">Notification</option>
-              <option value="sound">Sound</option>
-              <option value="both">Notification + Sound</option>
-            </select>
+            <CustomSelect value={draft.notify_social_batch} ariaLabel="Social batch notification" options={notifChannelOptions} onChange={(v) => (draft.notify_social_batch = v as NotificationChannel)} />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Universal / Direct / M3U8 download completed</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.notify_universal}>
-              <option value="none">Off</option>
-              <option value="notification">Notification</option>
-              <option value="sound">Sound</option>
-              <option value="both">Notification + Sound</option>
-            </select>
+            <CustomSelect value={draft.notify_universal} ariaLabel="Universal download notification" options={notifChannelOptions} onChange={(v) => (draft.notify_universal = v as NotificationChannel)} />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Conversion completed</div><div class="desc">Local file and folder conversions.</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.notify_conversion}>
-              <option value="none">Off</option>
-              <option value="notification">Notification</option>
-              <option value="sound">Sound</option>
-              <option value="both">Notification + Sound</option>
-            </select>
+            <CustomSelect value={draft.notify_conversion} ariaLabel="Conversion completed notification" options={notifChannelOptions} onChange={(v) => (draft.notify_conversion = v as NotificationChannel)} />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Application update available</div><div class="desc">Enabled by default when a newer signed release is found.</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.notify_app_update}>
-              <option value="none">Off</option>
-              <option value="notification">Notification</option>
-              <option value="sound">Sound</option>
-              <option value="both">Notification + Sound</option>
-            </select>
+            <CustomSelect value={draft.notify_app_update} ariaLabel="App update notification" options={notifChannelOptions} onChange={(v) => (draft.notify_app_update = v as NotificationChannel)} />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">External tools update available</div><div class="desc">Configurable alerts for yt-dlp, Deno, FFmpeg, and FFprobe updates.</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.notify_tool_update}>
-              <option value="none">Off</option>
-              <option value="notification">Notification</option>
-              <option value="sound">Sound</option>
-              <option value="both">Notification + Sound</option>
-            </select>
+            <CustomSelect value={draft.notify_tool_update} ariaLabel="Tool update notification" options={notifChannelOptions} onChange={(v) => (draft.notify_tool_update = v as NotificationChannel)} />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Device Connect queue received</div><div class="desc">When a paired device sends downloads for review.</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.notify_device_connect}>
-              <option value="none">Off</option>
-              <option value="notification">Notification</option>
-              <option value="sound">Sound</option>
-              <option value="both">Notification + Sound</option>
-            </select>
+            <CustomSelect value={draft.notify_device_connect} ariaLabel="Device Connect notification" options={notifChannelOptions} onChange={(v) => (draft.notify_device_connect = v as NotificationChannel)} />
           </div>
         </div>
       </div>
@@ -1462,13 +1544,19 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Built-in / custom sound</div></div>
           <div class="setting-ctrl" style="width: 360px; gap: 8px;">
-            <select class="select" bind:value={draft.sound_choice}>
-              <option value="soft_chime">Soft Chime (built-in)</option>
-              <option value="crystal_bell">Crystal Bell (built-in)</option>
-              <option value="warm_tone">Warm Tone (built-in)</option>
-              <option value="subtle_drop">Subtle Drop (built-in)</option>
-              <option value="custom">Custom sound file…</option>
-            </select>
+            <CustomSelect
+              value={draft.sound_choice}
+              flex="1"
+              ariaLabel="Notification sound"
+              options={[
+                { value: 'soft_chime', label: 'Soft Chime (built-in)' },
+                { value: 'crystal_bell', label: 'Crystal Bell (built-in)' },
+                { value: 'warm_tone', label: 'Warm Tone (built-in)' },
+                { value: 'subtle_drop', label: 'Subtle Drop (built-in)' },
+                { value: 'custom', label: 'Custom sound file…' },
+              ]}
+              onChange={(v) => (draft.sound_choice = v)}
+            />
             <button class="btn" onclick={previewSound} title="Preview sound at selected volume">
               <Icon name="volume" size={14} /> Preview
             </button>
@@ -1629,20 +1717,30 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">External Tool Update Policy</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.dep_update_policy}>
-              <option value="notify">Notify when updates are available</option>
-              <option value="auto">Automatically update (when idle)</option>
-              <option value="manual">Manual updates only</option>
-            </select>
+            <CustomSelect
+              value={draft.dep_update_policy}
+              ariaLabel="External tool update policy"
+              options={[
+                { value: 'notify', label: 'Notify when updates are available' },
+                { value: 'auto', label: 'Automatically update (when idle)' },
+                { value: 'manual', label: 'Manual updates only' },
+              ]}
+              onChange={(v) => (draft.dep_update_policy = v as typeof draft.dep_update_policy)}
+            />
           </div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">yt-dlp Update Channel</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.ytdlp_channel}>
-              <option value="stable">Stable (recommended)</option>
-              <option value="nightly">Nightly (bleeding edge)</option>
-            </select>
+            <CustomSelect
+              value={draft.ytdlp_channel}
+              ariaLabel="yt-dlp update channel"
+              options={[
+                { value: 'stable', label: 'Stable (recommended)' },
+                { value: 'nightly', label: 'Nightly (bleeding edge)' },
+              ]}
+              onChange={(v) => (draft.ytdlp_channel = v as typeof draft.ytdlp_channel)}
+            />
           </div>
         </div>
         <div class="setting-row">
@@ -1805,12 +1903,17 @@
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Logging Level</div></div>
           <div class="setting-ctrl">
-            <select class="select" bind:value={draft.log_level}>
-              <option value="DEBUG">DEBUG</option>
-              <option value="INFO">INFO</option>
-              <option value="WARNING">WARNING</option>
-              <option value="ERROR">ERROR</option>
-            </select>
+            <CustomSelect
+              value={draft.log_level}
+              ariaLabel="Logging level"
+              options={[
+                { value: 'DEBUG', label: 'DEBUG' },
+                { value: 'INFO', label: 'INFO' },
+                { value: 'WARNING', label: 'WARNING' },
+                { value: 'ERROR', label: 'ERROR' },
+              ]}
+              onChange={(v) => (draft.log_level = v)}
+            />
           </div>
         </div>
         <div class="setting-row">
@@ -1977,7 +2080,7 @@
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '7.0.0'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '7.0.1'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>
@@ -2064,7 +2167,7 @@
 
 {#if showBrowserCookieModal}
   <BrowserCookieImportModal
-    initialScopes={['instagram']}
+    initialScopes={browserCookieScopes}
     onImported={handleBrowserSocialImported}
     onFallbackToNetscape={() => {
       showBrowserCookieModal = false;
@@ -2073,3 +2176,16 @@
     onClose={() => (showBrowserCookieModal = false)}
   />
 {/if}
+
+<XSignInModal
+  open={showXSignInModal}
+  onClose={() => (showXSignInModal = false)}
+  onImported={async (prof) => {
+    cookies = await api.listCookieProfiles();
+    setNote(`Imported X session "${prof.label}" (enabled automatically).`, 'ok');
+  }}
+  onOpenBrowserImport={() => {
+    browserCookieScopes = ['x'];
+    showBrowserCookieModal = true;
+  }}
+/>

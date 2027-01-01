@@ -2570,15 +2570,80 @@ impl Database {
             return Vec::new();
         };
         let Ok(mut stmt) =
-            conn.prepare("SELECT profile_json FROM cookie_profiles ORDER BY updated_at DESC")
+            conn.prepare("SELECT profile_json FROM cookie_profiles ORDER BY updated_at DESC, profile_id ASC")
         else {
             return Vec::new();
         };
         let rows = stmt.query_map([], |r| r.get::<_, String>(0)).ok();
         let Some(rows) = rows else { return Vec::new() };
-        rows.flatten()
+        let mut profiles: Vec<CookieProfile> = rows
+            .flatten()
             .filter_map(|json| serde_json::from_str::<CookieProfile>(&json).ok())
-            .collect()
+            .collect();
+        profiles.sort_by(|a, b| {
+            a.priority
+                .cmp(&b.priority)
+                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+                .then_with(|| a.profile_id.cmp(&b.profile_id))
+        });
+        profiles
+    }
+
+    pub fn update_cookie_profiles_tx<F>(&self, updater: F) -> Result<Vec<CookieProfile>, String>
+    where
+        F: FnOnce(&mut Vec<CookieProfile>) -> Result<(), String>,
+    {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut profiles: Vec<CookieProfile> = {
+            let mut stmt = tx
+                .prepare("SELECT profile_json FROM cookie_profiles ORDER BY updated_at DESC, profile_id ASC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.flatten()
+                .filter_map(|json| serde_json::from_str::<CookieProfile>(&json).ok())
+                .collect()
+        };
+        profiles.sort_by(|a, b| {
+            a.priority
+                .cmp(&b.priority)
+                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+                .then_with(|| a.profile_id.cmp(&b.profile_id))
+        });
+        updater(&mut profiles)?;
+        let now = utc_now_iso();
+        for profile in &profiles {
+            let json = serde_json::to_string(profile).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO cookie_profiles (profile_id, label, source_type, status, profile_json, updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(profile_id) DO UPDATE SET
+                     label=excluded.label,
+                     source_type=excluded.source_type,
+                     status=excluded.status,
+                     profile_json=excluded.profile_json,
+                     updated_at=excluded.updated_at",
+                params![
+                    profile.profile_id,
+                    profile.label,
+                    profile.source_type,
+                    profile.status,
+                    json,
+                    now
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        profiles.sort_by(|a, b| {
+            a.priority
+                .cmp(&b.priority)
+                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+                .then_with(|| a.profile_id.cmp(&b.profile_id))
+        });
+        Ok(profiles)
     }
 
     pub fn delete_cookie_profile(&self, profile_id: &str) {

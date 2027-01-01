@@ -107,7 +107,21 @@ fn infer_media_type_and_ext(url: &Url, tag_hint: &str) -> Option<(&'static str, 
 }
 
 fn is_ignored_asset_url(u: &Url) -> bool {
+    let h = u.host_str().unwrap_or("").to_ascii_lowercase();
     let p = u.path().to_ascii_lowercase();
+    // Never treat X profile chrome, avatars, banners, emojis, or verification icons as downloadable media.
+    if h == "abs.twimg.com"
+        || h.ends_with(".abs.twimg.com")
+        || p.contains("/profile_images/")
+        || p.contains("/profile_banners/")
+        || p.contains("/default_profile_images/")
+        || p.contains("/sticky/default_profile_images/")
+        || p.contains("/hashflags/")
+        || p.contains("/twemoji/")
+        || p.contains("/emoji/")
+    {
+        return true;
+    }
     p.contains("favicon")
         || p.contains("sprite")
         || p.contains("pixel")
@@ -220,6 +234,12 @@ pub fn extract_generic_media_page(
             content_type_header: None,
             is_poster_only: false,
             unavailable_reason: None,
+            media_kind: Some(mtype.to_string()),
+            source_relation: None,
+            status_id: None,
+            post_permalink: None,
+            author_handle: None,
+            published_at: None,
         });
     };
 
@@ -808,6 +828,17 @@ impl MediaPageAdapter for GenericMediaPageAdapter {
             known_total: exhausted.then_some(total_assets),
             partial_error,
             warnings,
+            pages_fetched: seen_pages.len(),
+            items_discovered: total_assets,
+            skipped_count: 0,
+            cap_reached: total_assets >= max_items && !exhausted,
+            mode: Some("generic_paginated".to_string()),
+            used_profile_id: None,
+            used_profile_label: None,
+            profile_attempts: Vec::new(),
+            status_reason: None,
+            error_kind: None,
+            progress_phase: Some(if exhausted { "complete" } else { "partial" }.to_string()),
         }
     }
 }
@@ -856,5 +887,32 @@ mod tests {
         assert!(recognize_generic_public_page("http://localhost:8080/").is_none());
         assert!(recognize_generic_public_page("http://192.168.1.5/pics").is_none());
         assert!(recognize_generic_public_page("https://example.org/gallery").is_some());
+    }
+
+    #[test]
+    fn ignores_x_profile_avatars_banners_and_chrome_assets() {
+        let html = r#"
+            <html>
+              <head>
+                <title>Example Profile</title>
+                <meta property="og:image" content="https://pbs.twimg.com/profile_images/123456/avatar_400x400.jpg" />
+              </head>
+              <body>
+                <img src="https://pbs.twimg.com/profile_images/123456/avatar_400x400.jpg" width="400" height="400" />
+                <img src="https://pbs.twimg.com/profile_banners/123456/1700000000/1500x500" width="1500" height="500" />
+                <img src="https://abs.twimg.com/sticky/default_profile_images/default_profile_400x400.png" width="400" height="400" />
+                <img src="https://abs.twimg.com/emoji/v2/svg/1f680.svg" width="72" height="72" />
+                <img src="https://abs.twimg.com/hashflags/test/test.png" width="64" height="64" />
+                <img src="https://pbs.twimg.com/media/RealPhotoABC.jpg" width="1200" height="800" />
+              </body>
+            </html>
+        "#;
+        let res = extract_generic_media_page(html, "https://example.org/page", false, 50);
+        let urls: Vec<&str> = res
+            .media_assets
+            .iter()
+            .filter_map(|a| a.media_url.as_deref())
+            .collect();
+        assert_eq!(urls, vec!["https://pbs.twimg.com/media/RealPhotoABC.jpg"]);
     }
 }

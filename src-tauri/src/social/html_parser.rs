@@ -2159,6 +2159,12 @@ fn make_asset(
         content_type_header: None,
         is_poster_only: false,
         unavailable_reason: None,
+        media_kind: Some(media_type.to_string()),
+        source_relation: None,
+        status_id: None,
+        post_permalink: None,
+        author_handle: None,
+        published_at: None,
     }
 }
 

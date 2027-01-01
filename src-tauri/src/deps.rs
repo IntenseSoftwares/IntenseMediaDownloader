@@ -168,6 +168,7 @@ pub struct DependencyManager {
     tool_locks: std::sync::Arc<
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
     >,
+    transfer_meter: std::sync::Arc<std::sync::RwLock<Option<crate::telemetry::AppTransferMeter>>>,
 }
 
 impl DependencyManager {
@@ -183,6 +184,13 @@ impl DependencyManager {
             tool_locks: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
             )),
+            transfer_meter: std::sync::Arc::new(std::sync::RwLock::new(None)),
+        }
+    }
+
+    pub fn attach_transfer_meter(&self, meter: crate::telemetry::AppTransferMeter) {
+        if let Ok(mut g) = self.transfer_meter.write() {
+            *g = Some(meter);
         }
     }
 
@@ -851,9 +859,15 @@ impl DependencyManager {
         let mut file = tokio::fs::File::create(dst)
             .await
             .map_err(|e| format!("Failed to create staging file: {e}"))?;
+        let _tx_guard = self.transfer_meter.read().ok().and_then(|g| g.clone()).map(|m| m.begin_transfer());
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let data = chunk.map_err(|e| format!("Download stream error: {e}"))?;
+            if let Ok(g) = self.transfer_meter.read() {
+                if let Some(ref m) = *g {
+                    m.add_download_bytes(data.len() as u64);
+                }
+            }
             file.write_all(&data)
                 .await
                 .map_err(|e| format!("Write error: {e}"))?;

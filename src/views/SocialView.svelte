@@ -1,16 +1,20 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { open } from '@tauri-apps/plugin-dialog';
+  import CustomSelect from '../components/CustomSelect.svelte';
   import Icon from '../components/Icon.svelte';
   import InstagramCookieTutorial from '../components/InstagramCookieTutorial.svelte';
   import BrowserCookieImportModal from '../components/BrowserCookieImportModal.svelte';
-  import { api } from '../lib/api';
-  import { applySocialCookieProfileSelection, isSocialCookieProfile } from '../lib/cookieProfile';
+  import XSignInModal from '../components/XSignInModal.svelte';
+  import { api, onXDiscoveryProgress } from '../lib/api';
+  import { isSocialCookieProfile, isXCookieProfile } from '../lib/cookieProfile';
   import { formatBytes, formatDuration } from '../lib/format';
   import type {
     AppSettings,
     ConversionCapability,
     ConversionOptions,
     CookieProfile,
+    EnumerationPageResult,
     SocialBatchRecord,
     SocialDetectedUrl,
     SocialDownloadJob,
@@ -23,6 +27,7 @@
     SocialScope,
     SocialSessionVerificationResult,
     TransferQueueItem,
+    XDiscoveryProgress,
   } from '../lib/types';
 
   interface Props {
@@ -71,37 +76,78 @@
   let errorMsg = $state('');
   let feedback = $state('');
   let socialCookieProfileValid = $state(false);
+  let xCookieProfileCount = $state(0);
   let showTutorialModal = $state(false);
   let showBrowserImportModal = $state(false);
+  let showXSignInModal = $state(false);
   let browserImportScopes = $state<SocialScope[]>(['instagram']);
   let activeTutorialPostKeys = $state<Set<string>>(new Set());
   let verifyResultsByUrl = $state<Record<string, SocialSessionVerificationResult>>({});
   let cookieCheckTick = $state(0);
 
+  // X Account Enumeration controls
+  let xDiscoveryMode = $state<'all_posts_and_reposts' | 'media_tab_only' | 'single_post'>('all_posts_and_reposts');
+  let xModeUserPinned = $state(false);
+  let xMediaFilter = $state<'all' | 'images' | 'videos' | 'gifs'>('all');
+  let xIncludeReplies = $state(false);
+  let xIncludeQuotes = $state(true);
+  let xProgress = $state<XDiscoveryProgress | null>(null);
+  let xLastEnumResult = $state<EnumerationPageResult | null>(null);
+  let xActiveHandle = $state('');
+  let xSeenAssetIds = $state<Set<string>>(new Set());
+
+  onMount(() => {
+    let unlisten: (() => void) | null = null;
+    onXDiscoveryProgress((prog) => {
+      xProgress = prog;
+    }).then((fn) => {
+      unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  });
+
   $effect(() => {
-    const profileId = settings.active_social_cookie_profile_id;
     const _tick = cookieCheckTick;
     void _tick;
-    if (!profileId) {
-      socialCookieProfileValid = false;
-      return;
-    }
     api
       .listCookieProfiles()
       .then((profiles) => {
-        const match = profiles.find((p) => p.profile_id === profileId);
-        socialCookieProfileValid = Boolean(
-          match && match.status === 'valid' && isSocialCookieProfile(match),
+        socialCookieProfileValid = profiles.some(
+          (p) => p.enabled !== false && p.status !== 'missing_file' && p.status !== 'empty' && isSocialCookieProfile(p),
         );
+        xCookieProfileCount = profiles.filter(
+          (p) => p.enabled !== false && p.status !== 'missing_file' && p.status !== 'empty' && isXCookieProfile(p),
+        ).length;
       })
       .catch(() => {
         socialCookieProfileValid = false;
+        xCookieProfileCount = 0;
       });
   });
 
   let authorizedSessionReady = $derived(
-    Boolean(settings.social_auth_enabled && socialCookieProfileValid),
+    Boolean(socialCookieProfileValid && (settings.social_auth_enabled || xCookieProfileCount > 0)),
   );
+
+  let detectedXProfiles = $derived(
+    detectedUrls.filter((d) => d.platform === 'x' && d.is_profile_url),
+  );
+  let detectedXPosts = $derived(
+    detectedUrls.filter((d) => d.platform === 'x' && !d.is_profile_url),
+  );
+  let primaryXProfile = $derived(detectedXProfiles[0] ?? null);
+
+  $effect(() => {
+    if (primaryXProfile && !xModeUserPinned) {
+      xDiscoveryMode = primaryXProfile.normalized_url.toLowerCase().endsWith('/media')
+        ? 'media_tab_only'
+        : 'all_posts_and_reposts';
+    } else if (!primaryXProfile && detectedXPosts.length > 0 && !xModeUserPinned) {
+      xDiscoveryMode = 'single_post';
+    }
+  });
 
   // Batch controls
   let batchMode = $state<'individual' | 'original' | 'convert'>('individual');
@@ -324,13 +370,8 @@
     activeTutorialPostKeys = next;
   }
 
-  async function persistSocialCookieProfile(prof: CookieProfile) {
-    const next = applySocialCookieProfileSelection($state.snapshot(settings), prof.profile_id);
-    if (onSettingsChange) {
-      await onSettingsChange(next);
-    } else {
-      await api.saveSettings(next);
-    }
+  async function persistSocialCookieProfile(_prof: CookieProfile) {
+    // Profiles are independently enabled/ordered automatically; no single global active profile required.
     cookieCheckTick++;
   }
 
@@ -451,14 +492,16 @@
     previews = previews.filter((p) => postKey(p) !== pk);
   }
 
-  function setAllSelection(mode: 'all' | 'none' | 'images' | 'videos') {
+  function setAllSelection(mode: 'all' | 'none' | 'images' | 'videos' | 'gifs') {
     const next = { ...assetStates };
     for (const entry of allDownloadableAssets) {
       const cur = next[entry.key] ?? defaultAssetState(entry.asset);
+      const kind = entry.asset.media_kind || entry.asset.media_type;
       let sel = false;
       if (mode === 'all') sel = true;
       else if (mode === 'images') sel = entry.asset.media_type === 'image';
-      else if (mode === 'videos') sel = entry.asset.media_type === 'video';
+      else if (mode === 'videos') sel = entry.asset.media_type === 'video' && kind !== 'gif';
+      else if (mode === 'gifs') sel = kind === 'gif';
       next[entry.key] = { ...cur, selected: sel };
     }
     assetStates = next;
@@ -530,9 +573,9 @@
     const chosenVar =
       asset.variants.find((v) => v.variant_id === st.variantId) || asset.variants[0] || null;
     return {
-      post_permalink: post.permalink,
+      post_permalink: asset.post_permalink ?? post.permalink,
       platform: post.platform,
-      post_id: post.post_id,
+      post_id: asset.status_id ?? post.post_id,
       author_name: post.author_name,
       username: post.username,
       caption: post.caption,
@@ -607,6 +650,85 @@
     return 'https://www.facebook.com/login/';
   }
 
+  async function enumerateXProfile(continueDiscovery = false) {
+    const targetUrl = primaryXProfile?.raw_url || inputText.split(/\r?\n/).map((l) => l.trim()).find((l) => /^https?:\/\//i.test(l));
+    if (!targetUrl) {
+      errorMsg = 'Paste an X profile URL (e.g. https://x.com/handle or https://x.com/handle/media) first.';
+      return;
+    }
+    const handle = primaryXProfile?.username || primaryXProfile?.post_id || '';
+    xActiveHandle = handle;
+    resolving = true;
+    errorMsg = '';
+    xProgress = null;
+    if (!continueDiscovery) {
+      xLastEnumResult = null;
+      xSeenAssetIds = new Set();
+    }
+    feedback = continueDiscovery
+      ? `Continuing X discovery for @${handle}…`
+      : `Discovering X media (${xDiscoveryMode === 'media_tab_only' ? 'Media Tab Only' : 'All Posts & Reposts'})…`;
+    try {
+      const res = await api.socialEnumerateXProfile({
+        url: targetUrl,
+        mode: xDiscoveryMode,
+        mediaFilter: xMediaFilter,
+        includeReplies: xIncludeReplies,
+        includeQuotes: xIncludeQuotes,
+        maxItems: settings.x_max_profile_items ?? 200,
+        resumeFromSaved: continueDiscovery,
+        cursorOverride: continueDiscovery ? (xLastEnumResult?.next_cursor ?? null) : null,
+      });
+      xLastEnumResult = res;
+      const nextSeen = new Set(xSeenAssetIds);
+      const nextStates: Record<string, AssetSelectionState> = { ...assetStates };
+      let addedItems = 0;
+
+      const merged = continueDiscovery ? [...previews] : [];
+      for (const p of res.items) {
+        const freshAssets = p.assets.filter((a) => {
+          const id = `${p.platform}:${p.post_id}:${a.asset_id}`;
+          if (nextSeen.has(id)) return false;
+          nextSeen.add(id);
+          return true;
+        });
+        if (freshAssets.length === 0 && continueDiscovery) continue;
+        const cleanedPost = continueDiscovery ? { ...p, assets: freshAssets } : p;
+        const pk = postKey(cleanedPost);
+        const existingIdx = merged.findIndex((m) => postKey(m) === pk);
+        if (existingIdx >= 0 && continueDiscovery) {
+          merged[existingIdx] = { ...merged[existingIdx], assets: [...merged[existingIdx].assets, ...cleanedPost.assets] };
+        } else {
+          merged.push(cleanedPost);
+        }
+        for (const a of cleanedPost.assets) {
+          const k = assetKey(cleanedPost, a);
+          if (!nextStates[k]) nextStates[k] = defaultAssetState(a);
+          await ensureCapabilities(a.original_format);
+          addedItems++;
+        }
+      }
+      previews = merged;
+      assetStates = nextStates;
+      xSeenAssetIds = nextSeen;
+      if (res.partial_error && addedItems === 0) {
+        errorMsg = res.partial_error;
+        feedback = '';
+      } else {
+        const pageNote = `${res.pages_fetched ?? 0} page(s)`;
+        const capNote = res.cap_reached ? ` · limit ${settings.x_max_profile_items ?? 200} reached (more may exist)` : '';
+        const skipNote = (res.skipped_count ?? 0) > 0 ? ` · ${res.skipped_count} unavailable skipped` : '';
+        feedback = `${continueDiscovery ? 'Added' : 'Discovered'} ${addedItems} media item(s) across ${pageNote}${capNote}${skipNote}.`;
+      }
+    } catch (e) {
+      errorMsg = String(e);
+      feedback = '';
+    } finally {
+      resolving = false;
+      xActiveHandle = '';
+    }
+  }
+
   async function resolveGenericPublicPage(paginate: boolean) {
     const firstUrl = inputText
       .split(/\r?\n/)
@@ -614,6 +736,10 @@
       .find((l) => /^https?:\/\//i.test(l));
     if (!firstUrl) {
       errorMsg = 'Paste a public http:// or https:// media page URL first.';
+      return;
+    }
+    if (/(?:^|\/\/)(?:www\.|mobile\.)?(?:x|twitter)\.com\//i.test(firstUrl)) {
+      await enumerateXProfile(false);
       return;
     }
     resolving = true;
@@ -654,6 +780,11 @@
       case 'gallery_dl_public': return 'gallery-dl (Public)';
       case 'gallery_dl_authenticated': return 'gallery-dl (Session)';
       case 'oembed_preview': return 'oEmbed Preview Only';
+      case 'x_public_syndication': return 'X Public Syndication';
+      case 'x_graphql_timeline': return 'X All Posts & Reposts';
+      case 'x_graphql_media_tab': return 'X Media Tab';
+      case 'x_ytdlp_public': return 'X yt-dlp (Public)';
+      case 'x_ytdlp_authorized': return 'X yt-dlp (Session)';
       default: return method;
     }
   }
@@ -835,13 +966,13 @@
     <div class="row" style="justify-content: space-between; margin-top: 10px; flex-wrap: wrap; gap: 8px;">
       <div class="row" style="gap: 8px; flex-wrap: wrap;">
         <button class="btn" onclick={pasteClipboard}><Icon name="paste" size={14} /> Paste</button>
-        <button class="btn btn-ghost" onclick={() => { inputText = ''; previews = []; errorMsg = ''; feedback = ''; }}>Clear</button>
-        <button class="btn btn-ghost btn-sm" onclick={() => api.socialOpenXLoginWindow().catch((e) => (errorMsg = String(e)))} title="Open isolated X sign-in window (never asks for raw tokens)">
-          <Icon name="lock" size={13} /> Sign in to X
+        <button class="btn btn-ghost" onclick={() => { inputText = ''; previews = []; xLastEnumResult = null; xProgress = null; xModeUserPinned = false; errorMsg = ''; feedback = ''; }}>Clear</button>
+        <button class="btn btn-ghost btn-sm" onclick={() => (showXSignInModal = true)} title="Sign in to X via your default browser and import/verify a session">
+          <Icon name="lock" size={13} /> Sign in to X{xCookieProfileCount > 0 ? ` (${xCookieProfileCount})` : ''}
         </button>
       </div>
       <div class="row" style="gap: 8px; flex-wrap: wrap;">
-        <button class="btn" disabled={resolving || !inputText.trim()} onclick={() => resolveGenericPublicPage(false)} title="Inspect additional compatible public media pages using HTML/OpenGraph/srcset">
+        <button class="btn" disabled={resolving || !inputText.trim()} onclick={() => resolveGenericPublicPage(false)} title="Inspect additional compatible public media pages (X links route automatically to X adapter)">
           <Icon name="globe" size={14} /> Media Page
         </button>
         <button class="btn" disabled={resolving || !inputText.trim()} onclick={() => resolveGenericPublicPage(true)} title="Enumerate paginated public media galleries with bounded limits">
@@ -850,11 +981,94 @@
         <button class="btn" disabled={resolving || !inputText.trim()} onclick={() => resolveAll(true)}>
           <Icon name="refresh" size={14} /> Refresh
         </button>
-        <button class="btn btn-primary" data-tour="social-resolve-btn" disabled={resolving || !inputText.trim()} onclick={() => resolveAll(false)}>
-          <Icon name="search" size={14} /> {resolving ? 'Resolving…' : 'Resolve Previews'}
-        </button>
+        {#if primaryXProfile}
+          <button class="btn btn-primary" data-tour="social-resolve-btn" disabled={resolving} onclick={() => enumerateXProfile(false)}>
+            <Icon name="search" size={14} /> {resolving ? 'Discovering…' : xDiscoveryMode === 'media_tab_only' ? 'Fetch Media Tab' : 'Fetch All Posts & Reposts'}
+          </button>
+        {:else}
+          <button class="btn btn-primary" data-tour="social-resolve-btn" disabled={resolving || !inputText.trim()} onclick={() => resolveAll(false)}>
+            <Icon name="search" size={14} /> {resolving ? 'Resolving…' : 'Resolve Previews'}
+          </button>
+        {/if}
       </div>
     </div>
+
+    {#if primaryXProfile}
+      <div class="panel" data-tour="x-account-modes" style="margin-top: 10px; background: var(--bg-subtle); border-color: var(--accent-border); display: flex; flex-direction: column; gap: 8px;">
+        <div class="row" style="justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+          <div style="font-weight: 600; font-size: 12.5px;">
+            X Account Mode for <span class="mono">@{primaryXProfile.username || primaryXProfile.post_id}</span>
+            <span class="muted" style="font-weight: 400;"> · cap {settings.x_max_profile_items ?? 200} items/run</span>
+          </div>
+          <div class="segmented" role="tablist" aria-label="X discovery mode">
+            <button type="button" role="tab" aria-selected={xDiscoveryMode === 'all_posts_and_reposts'} class:active={xDiscoveryMode === 'all_posts_and_reposts'} onclick={() => { xDiscoveryMode = 'all_posts_and_reposts'; xModeUserPinned = true; }}>
+              All Posts &amp; Reposts
+            </button>
+            <button type="button" role="tab" aria-selected={xDiscoveryMode === 'media_tab_only'} class:active={xDiscoveryMode === 'media_tab_only'} onclick={() => { xDiscoveryMode = 'media_tab_only'; xModeUserPinned = true; }}>
+              Media Tab Only
+            </button>
+          </div>
+        </div>
+        <div class="muted" style="font-size: 11.5px;">
+          {#if xDiscoveryMode === 'media_tab_only'}
+            Enumerates photos, videos, and GIFs from the account's dedicated <code>/media</code> tab. X's Media tab may omit certain reposts or replies. Profile avatars and banners are never included.
+          {:else}
+            Enumerates media from original posts, reposted posts, and quotes across the account timeline (within authorized access and your configured cap). Profile avatars and banners are never included.
+          {/if}
+        </div>
+        <div class="row-wrap" style="gap: 12px; align-items: center;">
+          <div style="min-width: 150px;">
+            <CustomSelect
+              value={xMediaFilter}
+              ariaLabel="X media filter"
+              compact={true}
+              options={[
+                { value: 'all', label: 'All media' },
+                { value: 'images', label: 'Images only' },
+                { value: 'videos', label: 'Videos only' },
+                { value: 'gifs', label: 'GIFs only' },
+              ]}
+              onChange={(v) => (xMediaFilter = v as 'all' | 'images' | 'videos' | 'gifs')}
+            />
+          </div>
+          {#if xDiscoveryMode === 'all_posts_and_reposts'}
+            <label class="check-row" style="font-size: 12px;">
+              <input type="checkbox" bind:checked={xIncludeReplies} />
+              Include replies
+            </label>
+          {/if}
+          <label class="check-row" style="font-size: 12px;">
+            <input type="checkbox" bind:checked={xIncludeQuotes} />
+            Include quoted post media
+          </label>
+          {#if resolving && xActiveHandle}
+            <button type="button" class="btn btn-danger btn-sm" onclick={() => api.socialCancelXDiscovery(xActiveHandle)}>
+              Cancel
+            </button>
+          {/if}
+          {#if !resolving && xLastEnumResult && !xLastEnumResult.exhausted && xLastEnumResult.next_cursor}
+            <button type="button" class="btn btn-primary btn-sm" onclick={() => enumerateXProfile(true)}>
+              Continue discovery
+            </button>
+          {/if}
+          {#if xCookieProfileCount === 0}
+            <span class="badge badge-warn">Sign in to X required for profile enumeration</span>
+          {:else}
+            <span class="badge badge-ok">{xCookieProfileCount} enabled X profile(s)</span>
+          {/if}
+        </div>
+        {#if xProgress && resolving}
+          <div class="muted mono" style="font-size: 11px;">
+            {xProgress.message} ({xProgress.pages_fetched} pages · {xProgress.posts_scanned} posts scanned · {xProgress.items_discovered} media found)
+          </div>
+        {/if}
+        {#if xLastEnumResult && xLastEnumResult.profile_attempts && xLastEnumResult.profile_attempts.length > 0}
+          <div class="muted" style="font-size: 11px;">
+            Session attempts: {xLastEnumResult.profile_attempts.map((a) => `${a.label} (${a.outcome})`).join(' → ')}
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     {#if unsupportedUrls.length > 0}
       <div class="muted" style="margin-top: 8px; font-size: 11.5px;">
@@ -873,21 +1087,32 @@
           <button class="btn btn-sm" onclick={() => setAllSelection('none')}>Deselect All</button>
           <button class="btn btn-sm" onclick={() => setAllSelection('images')}>Images Only</button>
           <button class="btn btn-sm" onclick={() => setAllSelection('videos')}>Videos Only</button>
+          <button class="btn btn-sm" onclick={() => setAllSelection('gifs')}>GIFs Only</button>
         </div>
 
         <div class="row" style="gap: 6px; flex-wrap: wrap;">
           <span class="muted" style="font-size: 12px;">Apply settings to all selected:</span>
-          <select class="select" bind:value={batchMode}>
-            <option value="individual">Use individual item settings</option>
-            <option value="original">Download original files</option>
-            <option value="convert">Apply one format to compatible items</option>
-          </select>
+          <CustomSelect
+            value={batchMode}
+            width="235px"
+            compact={true}
+            ariaLabel="Batch format mode"
+            options={[
+              { value: 'individual', label: 'Use individual item settings' },
+              { value: 'original', label: 'Download original files' },
+              { value: 'convert', label: 'Apply one format to compatible items' },
+            ]}
+            onChange={(v) => (batchMode = v as 'individual' | 'original' | 'convert')}
+          />
           {#if batchMode === 'convert'}
-            <select class="select" bind:value={batchFormat}>
-              {#each batchFormatOptions as opt (opt.format)}
-                <option value={opt.format}>{opt.label}</option>
-              {/each}
-            </select>
+            <CustomSelect
+              value={batchFormat}
+              width="140px"
+              compact={true}
+              ariaLabel="Batch output format"
+              options={batchFormatOptions.map((o) => ({ value: o.format, label: o.label }))}
+              onChange={(v) => (batchFormat = v)}
+            />
           {/if}
           {#if batchMode !== 'individual'}
             <button class="btn btn-sm" onclick={applyBatchSettings}>Apply</button>
@@ -938,16 +1163,22 @@
       {#if outputStrategy !== 'separate'}
         <div class="row" style="gap: 12px; flex-wrap: wrap; align-items: center; padding-top: 4px;">
           {#if outputStrategy !== 'zip_package'}
-            <select
-              class="select"
-              bind:value={combineSubMode}
-              onchange={() => (outputStrategy = combineSubMode)}
-            >
-              <option value="combine_pdf" disabled={!selectedAllImages}>Images → PDF</option>
-              <option value="combine_contact_sheet" disabled={!selectedAllImages}>Images → Contact Sheet (PNG)</option>
-              <option value="combine_animated_gif" disabled={!selectedAllImages || selectedItems.length < 2}>Images (2+) → Animated GIF</option>
-              <option value="combine_video" disabled={!selectedAllVideos || selectedItems.length < 2}>Videos (2+) → Combined MP4 (FFmpeg)</option>
-            </select>
+            <CustomSelect
+              value={combineSubMode}
+              width="255px"
+              compact={true}
+              ariaLabel="Combine media mode"
+              options={[
+                { value: 'combine_pdf', label: 'Images → PDF', disabled: !selectedAllImages },
+                { value: 'combine_contact_sheet', label: 'Images → Contact Sheet (PNG)', disabled: !selectedAllImages },
+                { value: 'combine_animated_gif', label: 'Images (2+) → Animated GIF', disabled: !selectedAllImages || selectedItems.length < 2 },
+                { value: 'combine_video', label: 'Videos (2+) → Combined MP4 (FFmpeg)', disabled: !selectedAllVideos || selectedItems.length < 2 },
+              ]}
+              onChange={(v) => {
+                combineSubMode = v as 'combine_pdf' | 'combine_contact_sheet' | 'combine_video' | 'combine_animated_gif';
+                outputStrategy = combineSubMode;
+              }}
+            />
             {#if combineSubMode === 'combine_video'}
               <label class="row muted" style="gap: 6px; font-size: 12px;">
                 <input type="checkbox" bind:checked={allowReencodeCombine} />
@@ -1334,8 +1565,13 @@
                   <span class="badge" style="background: rgba(0,0,0,0.65); color: #fff;">#{asset.index}</span>
                 </div>
                 <div style="position: absolute; top: 6px; right: 6px; display: flex; gap: 4px;">
+                  {#if asset.source_relation && asset.source_relation !== 'original'}
+                    <span class="badge" style="background: rgba(0,0,0,0.65); color: #fff; text-transform: uppercase;">
+                      {asset.source_relation}
+                    </span>
+                  {/if}
                   <span class="badge" style="background: rgba(0,0,0,0.65); color: #fff;">
-                    {asset.media_type.toUpperCase()}
+                    {(asset.media_kind || asset.media_type).toUpperCase()}
                   </span>
                 </div>
                 {#if asset.duration_seconds}
@@ -1361,30 +1597,31 @@
                 {/if}
 
                 {#if asset.variants.length > 1}
-                  <select
-                    class="select"
-                    style="width: 100%; font-size: 11.5px; padding: 4px 6px;"
+                  <CustomSelect
                     value={st.variantId}
-                    onchange={(e) => updateAssetState(key, { variantId: (e.currentTarget as HTMLSelectElement).value }, asset)}
-                  >
-                    {#each asset.variants as v (v.variant_id)}
-                      <option value={v.variant_id}>{v.label}{v.filesize_bytes ? ` · ${formatBytes(v.filesize_bytes)}` : ''}</option>
-                    {/each}
-                  </select>
+                    width="100%"
+                    compact={true}
+                    ariaLabel="Media quality variant"
+                    options={asset.variants.map((v) => ({
+                      value: v.variant_id,
+                      label: `${v.label}${v.filesize_bytes ? ` · ${formatBytes(v.filesize_bytes)}` : ''}`,
+                    }))}
+                    onChange={(v) => updateAssetState(key, { variantId: v }, asset)}
+                  />
                 {/if}
 
                 <div class="row" style="gap: 4px;">
-                  <select
-                    class="select"
-                    style="flex: 1; font-size: 11.5px; padding: 4px 6px;"
+                  <CustomSelect
                     value={st.targetFormat}
-                    onchange={(e) => updateAssetState(key, { targetFormat: (e.currentTarget as HTMLSelectElement).value, customOverride: true }, asset)}
-                  >
-                    <option value="original">Original ({asset.original_format.toUpperCase()})</option>
-                    {#each caps as cap (cap.output_format)}
-                      <option value={cap.output_format}>→ {cap.output_display_name}</option>
-                    {/each}
-                  </select>
+                    flex="1"
+                    compact={true}
+                    ariaLabel="Target output format"
+                    options={[
+                      { value: 'original', label: `Original (${asset.original_format.toUpperCase()})` },
+                      ...caps.map((cap) => ({ value: cap.output_format, label: `→ ${cap.output_display_name}` })),
+                    ]}
+                    onChange={(v) => updateAssetState(key, { targetFormat: v, customOverride: true }, asset)}
+                  />
                   <button
                     class="btn btn-sm"
                     style="padding: 4px 6px;"
@@ -1454,52 +1691,58 @@
                         </label>
                       {/if}
                     {:else}
-                      <label class="row" style="justify-content: space-between;">
+                      <div class="row" style="justify-content: space-between; gap: 6px;">
                         <span>Video codec</span>
-                        <select
-                          class="select"
-                          style="padding: 2px 4px;"
+                        <CustomSelect
                           value={st.videoCodec}
-                          onchange={(e) => updateAssetState(key, { videoCodec: (e.currentTarget as HTMLSelectElement).value, customOverride: true }, asset)}
-                        >
-                          <option value="auto">Auto</option>
-                          <option value="copy">Copy (lossless)</option>
-                          <option value="h264">H.264</option>
-                          <option value="h265">H.265</option>
-                          <option value="vp9">VP9</option>
-                          <option value="av1">AV1</option>
-                        </select>
-                      </label>
-                      <label class="row" style="justify-content: space-between;">
+                          width="126px"
+                          compact={true}
+                          ariaLabel="Video codec"
+                          options={[
+                            { value: 'auto', label: 'Auto' },
+                            { value: 'copy', label: 'Copy (lossless)' },
+                            { value: 'h264', label: 'H.264' },
+                            { value: 'h265', label: 'H.265' },
+                            { value: 'vp9', label: 'VP9' },
+                            { value: 'av1', label: 'AV1' },
+                          ]}
+                          onChange={(v) => updateAssetState(key, { videoCodec: v, customOverride: true }, asset)}
+                        />
+                      </div>
+                      <div class="row" style="justify-content: space-between; gap: 6px;">
                         <span>Audio</span>
-                        <select
-                          class="select"
-                          style="padding: 2px 4px;"
+                        <CustomSelect
                           value={st.audioCodec}
-                          onchange={(e) => updateAssetState(key, { audioCodec: (e.currentTarget as HTMLSelectElement).value, customOverride: true }, asset)}
-                        >
-                          <option value="auto">Keep / Auto</option>
-                          <option value="copy">Copy</option>
-                          <option value="aac">AAC</option>
-                          <option value="opus">Opus</option>
-                          <option value="mp3">MP3</option>
-                          <option value="none">Mute / Strip</option>
-                        </select>
-                      </label>
-                      <label class="row" style="justify-content: space-between;">
+                          width="126px"
+                          compact={true}
+                          ariaLabel="Audio codec"
+                          options={[
+                            { value: 'auto', label: 'Keep / Auto' },
+                            { value: 'copy', label: 'Copy' },
+                            { value: 'aac', label: 'AAC' },
+                            { value: 'opus', label: 'Opus' },
+                            { value: 'mp3', label: 'MP3' },
+                            { value: 'none', label: 'Mute / Strip' },
+                          ]}
+                          onChange={(v) => updateAssetState(key, { audioCodec: v, customOverride: true }, asset)}
+                        />
+                      </div>
+                      <div class="row" style="justify-content: space-between; gap: 6px;">
                         <span>Resolution</span>
-                        <select
-                          class="select"
-                          style="padding: 2px 4px;"
+                        <CustomSelect
                           value={st.videoResolution}
-                          onchange={(e) => updateAssetState(key, { videoResolution: (e.currentTarget as HTMLSelectElement).value, customOverride: true }, asset)}
-                        >
-                          <option value="original">Original</option>
-                          <option value="1080">1080p max</option>
-                          <option value="720">720p max</option>
-                          <option value="480">480p max</option>
-                        </select>
-                      </label>
+                          width="126px"
+                          compact={true}
+                          ariaLabel="Video resolution"
+                          options={[
+                            { value: 'original', label: 'Original' },
+                            { value: '1080', label: '1080p max' },
+                            { value: '720', label: '720p max' },
+                            { value: '480', label: '480p max' },
+                          ]}
+                          onChange={(v) => updateAssetState(key, { videoResolution: v, customOverride: true }, asset)}
+                        />
+                      </div>
                       <label class="row" style="justify-content: space-between;">
                         <span>CRF ({st.videoCrf})</span>
                         <input
@@ -1656,3 +1899,13 @@
     onClose={() => (showBrowserImportModal = false)}
   />
 {/if}
+
+<XSignInModal
+  open={showXSignInModal}
+  onClose={() => (showXSignInModal = false)}
+  onImported={async (prof) => {
+    await persistSocialCookieProfile(prof);
+    feedback = `Imported X session profile "${prof.label}" (${prof.cookie_count} cookie(s), enabled automatically).`;
+  }}
+  onOpenBrowserImport={() => openBrowserImport('x')}
+/>

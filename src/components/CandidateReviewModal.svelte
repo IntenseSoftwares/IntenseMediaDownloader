@@ -10,9 +10,10 @@
     allowAutoApprove: boolean;
     onClose: () => void;
     onApprove: (candidate: MatchCandidate, authorized: boolean, remember: boolean) => Promise<void>;
+    onApproveExactSource?: (jobId: string) => Promise<void>;
   }
 
-  let { job, autoThreshold, allowAutoApprove, onClose, onApprove }: Props = $props();
+  let { job, autoThreshold, allowAutoApprove, onClose, onApprove, onApproveExactSource }: Props = $props();
 
   let selectedIdx = $state(0);
   let customUrl = $state('');
@@ -28,6 +29,22 @@
           job.origin_provider === 'youtube_music' ||
           job.provider === 'youtube' ||
           job.provider === 'youtube_music')),
+  );
+
+  let exactOriginalUrl = $derived(
+    job.track.source_url?.trim() ||
+      (job.track.source_ids?.youtube
+        ? `https://www.youtube.com/watch?v=${job.track.source_ids.youtube}`
+        : ''),
+  );
+
+  let canUseExactOriginalUrl = $derived(
+    Boolean(
+      onApproveExactSource &&
+        exactOriginalUrl &&
+        /^https?:\/\//i.test(exactOriginalUrl) &&
+        !exactOriginalUrl.toLowerCase().includes('spotify.com'),
+    ),
   );
 
   let visibleCandidates = $derived(
@@ -165,6 +182,20 @@
     errorMsg = '';
     try {
       await onApprove(cand, true, remember);
+      onClose();
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function handleExactOriginalUrl() {
+    if (!onApproveExactSource || !canUseExactOriginalUrl) return;
+    saving = true;
+    errorMsg = '';
+    try {
+      await onApproveExactSource(job.job_id);
       onClose();
     } catch (e) {
       errorMsg = String(e);
@@ -319,8 +350,33 @@
         </div>
       {/if}
 
+      {#if canUseExactOriginalUrl}
+        <div class="panel" style="border-color: var(--accent-border); background: var(--accent-soft); display: flex; flex-direction: column; gap: 8px;">
+          <div class="row" style="justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap;">
+            <div style="flex: 1; min-width: 240px;">
+              <div style="font-weight: 600; font-size: 13px;">Download exact original URL (no matching)</div>
+              <div class="muted" style="font-size: 11.5px; margin-top: 2px;">
+                Download from the original YouTube URL exactly as supplied. Do not search YouTube Music, use Aeri, substitute a catalogue track, or rewrite to another video. Uses <code>--no-playlist</code> and preserves the full original duration.
+              </div>
+              <div class="mono muted" style="font-size: 11px; margin-top: 4px; word-break: break-all;">{exactOriginalUrl}</div>
+            </div>
+            <button
+              type="button"
+              class="btn btn-primary"
+              disabled={saving}
+              onclick={handleExactOriginalUrl}
+            >
+              Download exact original URL
+            </button>
+          </div>
+          <div class="muted" style="font-size: 11px;">
+            Unlike choosing a candidate or pasting a custom matched link below, exact-source mode bypasses matching, approved-source overrides, and duplicate reuse permanently for this job (survives retries and restarts).
+          </div>
+        </div>
+      {/if}
+
       <div class="field">
-        <span class="field-label">Or supply a custom authorized URL</span>
+        <span class="field-label">Or supply a custom authorized URL (manual match)</span>
         <div class="row">
           <input
             class="input"

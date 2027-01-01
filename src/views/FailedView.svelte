@@ -1,5 +1,6 @@
 <script lang="ts">
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
+  import CustomSelect from '../components/CustomSelect.svelte';
   import Icon from '../components/Icon.svelte';
   import { api } from '../lib/api';
   import {
@@ -241,12 +242,16 @@
       </button>
     </div>
     <input class="input" style="width: 220px;" aria-label="Search failed items" bind:value={search} placeholder="Search errors or items…" />
-    <select class="select" style="width: 150px;" bind:value={providerFilter} aria-label="Filter by provider">
-      <option value="all">All providers</option>
-      {#each availableProviders as [key, label]}
-        <option value={key}>{label}</option>
-      {/each}
-    </select>
+    <CustomSelect
+      value={providerFilter}
+      width="165px"
+      ariaLabel="Filter by provider"
+      options={[
+        { value: 'all', label: 'All providers' },
+        ...availableProviders.map(([key, label]) => ({ value: key, label })),
+      ]}
+      onChange={(v) => (providerFilter = v)}
+    />
   </div>
 
   {#if selectedIds.size > 0}

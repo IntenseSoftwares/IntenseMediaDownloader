@@ -124,6 +124,7 @@
   let depReport = $state<DependencyReport | null>(null);
   let updateStatus = $state<AppUpdateStatus | null>(null);
   let systemMetrics = $state<SystemMetricsSnapshot | null>(null);
+  let showMetricsPopover = $state(false);
   let depSetupInstalling = $state(false);
   let depSetupBusyTool = $state<string | null>(null);
   let depSetupError = $state('');
@@ -526,7 +527,7 @@
       ...tutorialState,
       first_run_completed: true,
       initial_tutorial_choice: 'started',
-      last_tutorial_version: appInfo?.version ?? '7.0.0',
+      last_tutorial_version: appInfo?.version ?? '7.0.1',
     });
     startFullTour();
   }
@@ -537,7 +538,7 @@
       ...tutorialState,
       first_run_completed: true,
       initial_tutorial_choice: 'skipped',
-      last_tutorial_version: appInfo?.version ?? '7.0.0',
+      last_tutorial_version: appInfo?.version ?? '7.0.1',
     });
   }
 
@@ -585,7 +586,7 @@
         ...tutorialState,
         first_run_completed: true,
         full_tutorial_completed: true,
-        last_tutorial_version: appInfo?.version ?? '7.0.0',
+        last_tutorial_version: appInfo?.version ?? '7.0.1',
       });
       pushToast('Tour complete', 'You can replay the tour or any page tutorial from Settings → Tutorials & Help.', 'ok');
     } else if (tut.page) {
@@ -593,7 +594,7 @@
       await persistTutorial({
         ...tutorialState,
         completed_tutorials: done,
-        last_tutorial_version: appInfo?.version ?? '7.0.0',
+        last_tutorial_version: appInfo?.version ?? '7.0.1',
       });
     }
   }
@@ -684,6 +685,12 @@
     if (!reviewJob) return;
     await api.approveCandidate(reviewJob.job_id, candidate, authorized, remember);
     statusText = `Approved source for "${reviewJob.track.title}"`;
+  }
+
+  async function handleApproveExactSource(jobId: string) {
+    await api.approveExactSourceAudio(jobId);
+    statusText = 'Switched job to exact original URL download (no matching)';
+    await refreshAll();
   }
 
   function handleReviewActivity(item: ActivityJob) {
@@ -1195,7 +1202,7 @@
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '7.0.0'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '7.0.1'}</div>
     </div>
   </aside>
 
@@ -1393,24 +1400,26 @@
       <span aria-live="polite" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{statusText}</span>
       <div class="row" style="gap: 10px;">
         {#if (settings?.show_footer_metrics ?? true) && systemMetrics}
-          <span
-            class="footer-metrics"
-            role="status"
-            aria-label="App resource usage"
-            title={`App transfer speed (not whole-ISP) · RAM: main ${formatCompactRam(systemMetrics.main_ram_bytes)} + WebView2 ${formatCompactRam(systemMetrics.webview_ram_bytes)} (${systemMetrics.process_count} process(es)) · App CPU%`}
+          <button
+            type="button"
+            class="footer-metrics-btn"
+            aria-label="App resource usage — click for metrics details"
+            aria-expanded={showMetricsPopover}
+            onclick={() => (showMetricsPopover = !showMetricsPopover)}
+            title={systemMetrics.measurement_scope || 'App downloads (all active transfers) · App process tree CPU/RAM'}
           >
             {#if settings?.show_footer_speed ?? true}
               <span>↓ {formatCompactBps(systemMetrics.download_bytes_per_sec)}{#if systemMetrics.upload_bytes_per_sec > 0} ↑ {formatCompactBps(systemMetrics.upload_bytes_per_sec)}{/if}</span>
             {/if}
-            {#if systemMetrics.supported && (settings?.show_footer_ram ?? true)}
+            {#if settings?.show_footer_ram ?? true}
               <span class="footer-metrics-sep hide-narrow">·</span>
-              <span class="hide-narrow">RAM {formatCompactRam(systemMetrics.total_ram_bytes)}</span>
+              <span class="hide-narrow" title={systemMetrics.ram_status || ''}>RAM {systemMetrics.supported ? formatCompactRam(systemMetrics.total_ram_bytes) : '—'}</span>
             {/if}
-            {#if systemMetrics.supported && systemMetrics.cpu_percent !== null && (settings?.show_footer_cpu ?? true)}
+            {#if settings?.show_footer_cpu ?? true}
               <span class="footer-metrics-sep hide-narrow">·</span>
-              <span class="hide-narrow">CPU {systemMetrics.cpu_percent.toFixed(1)}%</span>
+              <span class="hide-narrow" title={systemMetrics.cpu_status || ''}>CPU {systemMetrics.supported && systemMetrics.cpu_percent !== null ? `${systemMetrics.cpu_percent.toFixed(1)}%` : '—'}</span>
             {/if}
-          </span>
+          </button>
         {/if}
         {#if dcStatus?.running}
           <button
@@ -1487,6 +1496,40 @@
   />
 {/if}
 
+{#if showMetricsPopover && systemMetrics}
+  <div class="metrics-popover" role="dialog" aria-label="Metrics details">
+    <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
+      <strong style="font-size: 12.5px;">App Metrics Details</strong>
+      <button type="button" class="btn btn-ghost btn-sm" aria-label="Close metrics details" onclick={() => (showMetricsPopover = false)}>
+        <Icon name="x" size={12} />
+      </button>
+    </div>
+    <div style="display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 11.5px;">
+      <span class="muted">CPU (whole app):</span>
+      <span class="mono">{systemMetrics.supported && systemMetrics.cpu_percent !== null ? `${systemMetrics.cpu_percent.toFixed(1)}%` : '—'}</span>
+      <span class="muted">CPU status:</span>
+      <span>{systemMetrics.cpu_status || (systemMetrics.supported ? 'OK' : 'Unavailable')}</span>
+      <span class="muted">RAM (working set):</span>
+      <span class="mono">{systemMetrics.supported ? `${formatCompactRam(systemMetrics.total_ram_bytes)} (main ${formatCompactRam(systemMetrics.main_ram_bytes)} + child ${formatCompactRam(systemMetrics.webview_ram_bytes)})` : '—'}</span>
+      <span class="muted">RAM (private):</span>
+      <span class="mono">{systemMetrics.supported && (systemMetrics.total_private_bytes ?? 0) > 0 ? formatCompactRam(systemMetrics.total_private_bytes ?? 0) : '—'}</span>
+      <span class="muted">Processes sampled:</span>
+      <span class="mono">{systemMetrics.process_count}</span>
+      <span class="muted">App downloads RX:</span>
+      <span class="mono">{formatCompactBps(systemMetrics.download_bytes_per_sec)}</span>
+      <span class="muted">App uploads TX:</span>
+      <span class="mono">{formatCompactBps(systemMetrics.upload_bytes_per_sec)}</span>
+      <span class="muted">Active transfers:</span>
+      <span class="mono">{systemMetrics.active_transfer_count ?? 0}</span>
+      <span class="muted">Sampled at:</span>
+      <span class="mono">{systemMetrics.sampled_at_ms > 0 ? new Date(systemMetrics.sampled_at_ms).toLocaleTimeString() : '—'}</span>
+    </div>
+    <div class="muted" style="font-size: 10.5px; margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px;">
+      Scope: {systemMetrics.measurement_scope || 'App downloads across all IMD subsystems (not whole-machine ISP traffic). Independent of selected job.'}
+    </div>
+  </div>
+{/if}
+
 {#if reviewJob && settings}
   <CandidateReviewModal
     job={reviewJob}
@@ -1494,6 +1537,7 @@
     allowAutoApprove={settings.authorization_mode !== 'authorized_only'}
     onClose={() => (reviewJob = null)}
     onApprove={handleApproveCandidate}
+    onApproveExactSource={handleApproveExactSource}
   />
 {/if}
 

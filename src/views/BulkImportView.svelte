@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { open } from '@tauri-apps/plugin-dialog';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
+  import CustomSelect from '../components/CustomSelect.svelte';
   import Icon from '../components/Icon.svelte';
   import { api, onBulkImportUpdated } from '../lib/api';
   import { formatDuration, formatTimeShort, providerLabel } from '../lib/format';
@@ -780,53 +781,66 @@
         {#if mode === 'audio'}
           <div class="field">
             <span class="field-label">Audio format</span>
-            <select
-              class="select"
+            <CustomSelect
               value={settings.audio_format}
-              onchange={(e) => onSettingsChange({ ...settings, audio_format: (e.currentTarget as HTMLSelectElement).value })}
-            >
-              <option value="mp3">MP3 ({settings.bitrate_kbps} kbps)</option>
-              <option value="m4a">M4A ({settings.bitrate_kbps} kbps)</option>
-              <option value="aac">AAC ({settings.bitrate_kbps} kbps)</option>
-              <option value="opus">OPUS ({settings.bitrate_kbps} kbps)</option>
-              <option value="flac">FLAC (Lossless container)</option>
-              <option value="wav">WAV</option>
-            </select>
+              ariaLabel="Audio format"
+              options={[
+                { value: 'mp3', label: `MP3 (${settings.bitrate_kbps} kbps)` },
+                { value: 'm4a', label: `M4A (${settings.bitrate_kbps} kbps)` },
+                { value: 'aac', label: `AAC (${settings.bitrate_kbps} kbps)` },
+                { value: 'opus', label: `OPUS (${settings.bitrate_kbps} kbps)` },
+                { value: 'flac', label: 'FLAC (Lossless container)' },
+                { value: 'wav', label: 'WAV' },
+              ]}
+              onChange={(v) => onSettingsChange({ ...settings, audio_format: v })}
+            />
           </div>
         {:else}
           <div class="field">
             <span class="field-label">Video output</span>
-            <select
-              class="select"
+            <CustomSelect
               value={settings.video_container}
-              onchange={(e) => onSettingsChange({ ...settings, video_container: (e.currentTarget as HTMLSelectElement).value })}
-            >
-              <option value="mp4">MP4 ({settings.video_resolution === 'best' ? 'Best' : `${settings.video_resolution}p`})</option>
-              <option value="mkv">MKV ({settings.video_resolution === 'best' ? 'Best' : `${settings.video_resolution}p`})</option>
-              <option value="webm">WebM ({settings.video_resolution === 'best' ? 'Best' : `${settings.video_resolution}p`})</option>
-            </select>
+              ariaLabel="Video container"
+              options={[
+                { value: 'mp4', label: `MP4 (${settings.video_resolution === 'best' ? 'Best' : `${settings.video_resolution}p`})` },
+                { value: 'mkv', label: `MKV (${settings.video_resolution === 'best' ? 'Best' : `${settings.video_resolution}p`})` },
+                { value: 'webm', label: `WebM (${settings.video_resolution === 'best' ? 'Best' : `${settings.video_resolution}p`})` },
+              ]}
+              onChange={(v) => onSettingsChange({ ...settings, video_container: v })}
+            />
           </div>
         {/if}
         <div class="field">
           <span class="field-label">Duplicate handling</span>
-          <select class="select" bind:value={duplicateMode} aria-label="Duplicate handling mode">
-            <option value="skip_duplicates">Skip duplicates</option>
-            <option value="only_new">Import only new</option>
-            <option value="include_duplicates">Include duplicates</option>
-          </select>
+          <CustomSelect
+            value={duplicateMode}
+            ariaLabel="Duplicate handling mode"
+            options={[
+              { value: 'skip_duplicates', label: 'Skip duplicates' },
+              { value: 'only_new', label: 'Import only new' },
+              { value: 'include_duplicates', label: 'Include duplicates' },
+            ]}
+            onChange={(v) => (duplicateMode = v as typeof duplicateMode)}
+          />
         </div>
       </div>
 
       <!-- Preview Toolbar -->
       <div class="row-wrap" style="justify-content: space-between; gap: 8px;" data-tour="bulk-preview-toolbar">
         <div class="row-wrap" style="gap: 6px;">
-          <select class="select" style="width: 145px;" bind:value={statusFilter} aria-label="Filter extracted entries">
-            <option value="all">All supported ({supportedItems.length})</option>
-            <option value="valid">Valid ({validCount})</option>
-            <option value="duplicate">Duplicates ({duplicateCount})</option>
-            <option value="queued">Queued / Done</option>
-            <option value="failed">Failed / Review</option>
-          </select>
+          <CustomSelect
+            value={statusFilter}
+            width="165px"
+            ariaLabel="Filter extracted entries"
+            options={[
+              { value: 'all', label: `All supported (${supportedItems.length})` },
+              { value: 'valid', label: `Valid (${validCount})` },
+              { value: 'duplicate', label: `Duplicates (${duplicateCount})` },
+              { value: 'queued', label: 'Queued / Done' },
+              { value: 'failed', label: 'Failed / Review' },
+            ]}
+            onChange={(v) => (statusFilter = v as typeof statusFilter)}
+          />
           <button class="btn btn-sm" onclick={selectAllSupported} disabled={supportedItems.length === 0}>Select All</button>
           <button class="btn btn-sm" onclick={deselectAll} disabled={selectedSupportedCount === 0}>Deselect All</button>
           <button class="btn btn-sm" onclick={selectAllValidOnly} disabled={validCount === 0}>Valid Only</button>

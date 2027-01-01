@@ -1635,6 +1635,11 @@ select optgroup {
 .custom-select {
   position: relative;
   display: inline-block;
+  min-width: 0;
+}
+.custom-select.compact .custom-select-trigger {
+  padding: 4px 8px;
+  font-size: 11.5px;
 }
 .custom-select-trigger {
   width: 100%;
@@ -1645,34 +1650,38 @@ select optgroup {
   cursor: pointer;
   text-align: left;
   border-radius: var(--radius-md);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+}
+.custom-select-trigger.open {
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
 }
 .custom-select-caret {
   display: inline-flex;
   opacity: 0.72;
   flex-shrink: 0;
+  transition: transform 0.14s ease;
+}
+.custom-select-caret.rotated {
+  transform: rotate(180deg);
 }
 .custom-select-menu {
-  position: absolute;
-  top: calc(100% + 5px);
-  left: 0;
-  right: 0;
-  z-index: 950;
+  position: fixed;
+  z-index: 1400;
   list-style: none;
   margin: 0;
   padding: 5px;
-  max-height: 260px;
+  max-height: 264px;
   overflow-y: auto;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-modal);
 }
-.custom-select-menu.open-up {
-  top: auto;
-  bottom: calc(100% + 5px);
-}
 :root[data-theme='liquid-glass'] .custom-select-menu {
-  background: rgba(20, 28, 46, 0.90);
+  background: rgba(20, 28, 46, 0.94);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
 }
@@ -1688,8 +1697,14 @@ select optgroup {
   background: transparent;
   color: var(--text-primary);
   font: inherit;
+  font-size: 12.5px;
   text-align: left;
   cursor: pointer;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+.custom-select-option:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 .custom-select-option.focused,
 .custom-select-option:hover:not(:disabled) {
@@ -1699,6 +1714,64 @@ select optgroup {
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
+}
+.custom-select-option:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: -2px;
+}
+@media (forced-colors: active) {
+  .custom-select-trigger,
+  .custom-select-menu {
+    border: 1px solid CanvasText !important;
+    background: Canvas !important;
+    color: CanvasText !important;
+  }
+  .custom-select-option.selected,
+  .custom-select-option.focused,
+  .custom-select-option:hover:not(:disabled) {
+    background: Highlight !important;
+    color: HighlightText !important;
+  }
+}
+
+/* Metrics popover in status bar */
+.footer-metrics-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.footer-metrics-btn:hover,
+.footer-metrics-btn:focus-visible {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.metrics-popover {
+  position: fixed;
+  right: 16px;
+  bottom: 34px;
+  width: min(360px, calc(100vw - 32px));
+  z-index: 1300;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  padding: 12px 14px;
+  font-size: 12px;
+}
+:root[data-theme='liquid-glass'] .metrics-popover {
+  background: rgba(20, 28, 46, 0.94);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
 }
 
 /* Dependency setup panel & contextual banner */

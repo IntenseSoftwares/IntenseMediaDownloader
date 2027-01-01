@@ -69,6 +69,8 @@ pub struct SocialService {
     pub providers: SocialProviderContext,
     settings_snapshot: Arc<RwLock<AppSettings>>,
     emitter: Arc<RwLock<Option<SocialEmitter>>>,
+    transfer_meter: Arc<RwLock<Option<crate::telemetry::AppTransferMeter>>>,
+    x_cancel_flags: Arc<tokio::sync::Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
     /// In-memory ONLY cache of ephemeral CDN URLs — never written permanently to SQLite!
     ephemeral_urls: Arc<tokio::sync::Mutex<HashMap<String, EphemeralMediaRef>>>,
 }
@@ -92,8 +94,20 @@ impl SocialService {
             providers,
             settings_snapshot: Arc::new(RwLock::new(AppSettings::default())),
             emitter: Arc::new(RwLock::new(None)),
+            transfer_meter: Arc::new(RwLock::new(None)),
+            x_cancel_flags: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             ephemeral_urls: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn attach_transfer_meter(&self, meter: crate::telemetry::AppTransferMeter) {
+        if let Ok(mut g) = self.transfer_meter.write() {
+            *g = Some(meter);
+        }
+    }
+
+    fn meter(&self) -> Option<crate::telemetry::AppTransferMeter> {
+        self.transfer_meter.read().ok().and_then(|g| g.clone())
     }
 
     pub fn runner(&self) -> Arc<dyn JobRunner> {
@@ -214,12 +228,33 @@ impl SocialService {
     /// Explicit user-requested retry for a single post using the configured authorized session profile.
     /// Never invoked automatically on challenges; never modifies auth settings.
     /// Explicit user-requested generic public media-page / paginated gallery inspection.
+    /// Automatically routes any X / Twitter URL straight to `XMediaAdapter` (never scrapes X HTML avatars).
     pub async fn resolve_generic_page(
         &self,
         url: &str,
         paginate: bool,
         settings: &AppSettings,
     ) -> Result<crate::social::adapter::EnumerationPageResult, String> {
+        if let Some(x_det) = crate::social::x_provider::parse_x_url(url) {
+            let mode = crate::social::x_provider::XDiscoveryMode::from_input(
+                None,
+                &x_det.normalized_url,
+                x_det.is_profile_url,
+            );
+            return self
+                .enumerate_x_profile(
+                    &x_det.raw_url,
+                    Some(mode.as_str().to_string()),
+                    None,
+                    false,
+                    true,
+                    Some(settings.x_max_profile_items),
+                    false,
+                    None,
+                    settings,
+                )
+                .await;
+        }
         let det = crate::social::generic_adapter::recognize_generic_public_page(url)
             .ok_or_else(|| "Enter a valid public http:// or https:// media page URL.".to_string())?;
         let adapter = crate::social::generic_adapter::GenericMediaPageAdapter::new(
@@ -253,9 +288,112 @@ impl SocialService {
                 next_cursor: None,
                 exhausted: true,
                 known_total: Some(count),
-                partial_error: err,
+                partial_error: err.clone(),
                 warnings: warns,
+                pages_fetched: 1,
+                items_discovered: count,
+                skipped_count: 0,
+                cap_reached: false,
+                mode: Some("generic_public_html".to_string()),
+                used_profile_id: None,
+                used_profile_label: None,
+                profile_attempts: Vec::new(),
+                status_reason: err,
+                error_kind: None,
+                progress_phase: Some("complete".to_string()),
             })
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn enumerate_x_profile(
+        &self,
+        url: &str,
+        mode_raw: Option<String>,
+        media_filter_raw: Option<String>,
+        include_replies: bool,
+        include_quotes: bool,
+        max_items: Option<usize>,
+        resume_from_saved: bool,
+        cursor_override: Option<String>,
+        settings: &AppSettings,
+    ) -> Result<crate::social::adapter::EnumerationPageResult, String> {
+        let det = crate::social::x_provider::parse_x_url(url)
+            .ok_or_else(|| "Enter a valid X / Twitter profile or post URL.".to_string())?;
+        let mode = crate::social::x_provider::XDiscoveryMode::from_input(
+            mode_raw.as_deref(),
+            &det.normalized_url,
+            det.is_profile_url,
+        );
+        let filter = crate::social::x_provider::XMediaFilter::from_str_opt(
+            media_filter_raw
+                .as_deref()
+                .or(Some(settings.x_default_media_filter.as_str())),
+        );
+        let handle = det
+            .username
+            .as_deref()
+            .unwrap_or(&det.post_id)
+            .to_ascii_lowercase();
+        let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let mut flags = self.x_cancel_flags.lock().await;
+            flags.insert(handle.clone(), cancel_flag.clone());
+        }
+        let emitter_opt = self.emitter.read().ok().and_then(|g| g.clone());
+        let progress_cb: Option<
+            Arc<dyn Fn(crate::social::x_provider::XDiscoveryProgress) + Send + Sync>,
+        > = emitter_opt.map(|emit_fn| {
+            Arc::new(move |prog: crate::social::x_provider::XDiscoveryProgress| {
+                if let Ok(v) = serde_json::to_value(prog) {
+                    emit_fn("x-discovery-progress", v);
+                }
+            })
+                as Arc<dyn Fn(crate::social::x_provider::XDiscoveryProgress) + Send + Sync>
+        });
+
+        let adapter = crate::social::x_provider::XMediaAdapter::new(
+            self.db.clone(),
+            self.deps.clone(),
+            self.cookies.clone(),
+            self.logs.clone(),
+            self.providers.limiter.clone(),
+        );
+        let res = adapter
+            .enumerate_profile(
+                &det,
+                crate::social::x_provider::XEnumerateOptions {
+                    mode,
+                    media_filter: filter,
+                    include_replies,
+                    include_quotes,
+                    max_items: max_items.unwrap_or(settings.x_max_profile_items).clamp(1, 5000),
+                    resume_from_saved,
+                    cursor_override,
+                    cancel_flag: Some(cancel_flag),
+                    progress_cb,
+                },
+                settings,
+            )
+            .await;
+        {
+            let mut flags = self.x_cancel_flags.lock().await;
+            flags.remove(&handle);
+        }
+        for p in &res.items {
+            self.cache_ephemeral_from_preview(p).await;
+        }
+        Ok(res)
+    }
+
+    pub async fn cancel_x_discovery(&self, handle: &str) -> bool {
+        let key = handle.trim().trim_start_matches('@').to_ascii_lowercase();
+        let flags = self.x_cancel_flags.lock().await;
+        if let Some(flag) = flags.get(&key) {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            true
+        } else {
+            false
         }
     }
 
@@ -1043,6 +1181,7 @@ impl SocialService {
         if let Some(parent) = target.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        let _tx_guard = self.meter().map(|m| m.begin_transfer());
         let mut f = tokio::fs::File::create(&part)
             .await
             .map_err(|e| e.to_string())?;
@@ -1067,7 +1206,11 @@ impl SocialService {
                     match chunk {
                         Some(Ok(bytes)) => {
                             f.write_all(&bytes).await.map_err(|e| e.to_string())?;
-                            downloaded += bytes.len() as u64;
+                            let n = bytes.len() as u64;
+                            downloaded += n;
+                            if let Some(m) = self.meter() {
+                                m.add_download_bytes(n);
+                            }
                             if last_emit.elapsed() >= Duration::from_millis(200) {
                                 let elapsed = start.elapsed().as_secs_f64().max(0.05);
                                 let bps = downloaded as f64 / elapsed;
@@ -1123,9 +1266,17 @@ impl SocialService {
         let tpl = parent.join(format!("{stem}.%(ext)s"));
 
         // Keep ephemeral DPAPI-decrypted cookie alive only for this single process call!
-        let _eph = if job.use_authenticated_session && settings.social_auth_enabled {
+        let _eph = if job.use_authenticated_session && (settings.social_auth_enabled || job.platform == SocialPlatform::X) {
+            let preferred = if job.platform == SocialPlatform::X {
+                settings.active_x_cookie_profile_id.as_deref()
+            } else {
+                settings.active_social_cookie_profile_id.as_deref()
+            };
             self.cookies
-                .materialize_ephemeral(settings.active_social_cookie_profile_id.as_deref())
+                .list_candidate_profiles_for_platform(job.platform, preferred)
+                .into_iter()
+                .next()
+                .and_then(|p| self.cookies.materialize_ephemeral(Some(&p.profile_id)))
         } else {
             None
         };
@@ -1183,8 +1334,13 @@ impl SocialService {
         if !settings.proxy_url.trim().is_empty() {
             cmd.args(["--proxy", &settings.proxy_url]);
         }
+        let _tx_guard = self.meter().map(|m| m.begin_transfer());
+        let meter_cb = self.meter();
+        let last_dl = Arc::new(std::sync::atomic::AtomicU64::new(0));
         cmd.arg("-o")
             .arg(&tpl)
+            .arg("--progress-template")
+            .arg("download:IMD_SPROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s")
             .arg("--print")
             .arg("after_move:filepath")
             .arg("--")
@@ -1208,7 +1364,31 @@ impl SocialService {
                 let mut lines = BufReader::new(so).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     let t = line.trim();
-                    if t.starts_with("[download]") && t.contains('%') {
+                    if let Some(rest) = t.strip_prefix("IMD_SPROG|") {
+                        let mut parts = rest.split('|');
+                        let dl = parts.next().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0).max(0.0) as u64;
+                        let tot = parts.next().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0).max(0.0) as u64;
+                        let prev = last_dl.swap(dl, std::sync::atomic::Ordering::Relaxed);
+                        let delta = if dl >= prev {
+                            dl - prev
+                        } else if dl < prev / 2 && prev > 100_000 {
+                            dl
+                        } else {
+                            0
+                        };
+                        if delta > 0 {
+                            if let Some(ref m) = meter_cb {
+                                m.add_download_bytes(delta);
+                            }
+                        }
+                        if tot > 0 {
+                            j_cb.progress_percent = (dl as f64 / tot as f64 * 100.0).clamp(0.0, 99.5);
+                            j_cb.downloaded_bytes = dl;
+                            j_cb.total_bytes = Some(tot);
+                            j_cb.updated_at = utc_now_iso();
+                            svc_cb.emit_job(&j_cb);
+                        }
+                    } else if t.starts_with("[download]") && t.contains('%') {
                         if let Some(pct) = t
                             .split_whitespace()
                             .find_map(|tok| tok.strip_suffix('%')?.parse::<f64>().ok())

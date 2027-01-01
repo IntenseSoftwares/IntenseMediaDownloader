@@ -2,6 +2,7 @@
   import { open } from '@tauri-apps/plugin-dialog';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import ConversionOptionsPanel from '../components/ConversionOptionsPanel.svelte';
+  import CustomSelect from '../components/CustomSelect.svelte';
   import Icon from '../components/Icon.svelte';
   import { api } from '../lib/api';
   import { formatBytes, statusLabel } from '../lib/format';
@@ -440,24 +441,35 @@
           </div>
           {#if convertMode === 'convert'}
             {#if dlValidOutputs.length > 0}
-              <select class="select" style="width: 170px;" bind:value={dlTargetFormat} aria-label="Output format">
-                {#each dlValidOutputs as cap}
-                  <option value={cap.output_format}>{cap.output_format.toUpperCase()} — {cap.support_level === 'full' ? 'Full' : 'Best-effort'}</option>
-                {/each}
-              </select>
+              <CustomSelect
+                value={dlTargetFormat}
+                width="185px"
+                ariaLabel="Output format"
+                options={dlValidOutputs.map((cap) => ({
+                  value: cap.output_format,
+                  label: `${cap.output_format.toUpperCase()} — ${cap.support_level === 'full' ? 'Full' : 'Best-effort'}`,
+                }))}
+                onChange={(v) => (dlTargetFormat = v)}
+              />
             {:else}
-              <select class="select" style="width: 170px;" bind:value={dlTargetFormat} aria-label="Output format">
-                <option value="">Auto (inspect first)</option>
-                <option value="png">PNG (Image)</option>
-                <option value="webp">WebP (Image)</option>
-                <option value="jpg">JPG (Image)</option>
-                <option value="mp4">MP4 (Video)</option>
-                <option value="mp3">MP3 (Audio)</option>
-                <option value="flac">FLAC (Audio)</option>
-                <option value="pdf">PDF (SVG/Doc)</option>
-                <option value="html">HTML (Markdown)</option>
-                <option value="tar.gz">TAR.GZ (Archive)</option>
-              </select>
+              <CustomSelect
+                value={dlTargetFormat}
+                width="185px"
+                ariaLabel="Output format"
+                options={[
+                  { value: '', label: 'Auto (inspect first)' },
+                  { value: 'png', label: 'PNG (Image)' },
+                  { value: 'webp', label: 'WebP (Image)' },
+                  { value: 'jpg', label: 'JPG (Image)' },
+                  { value: 'mp4', label: 'MP4 (Video)' },
+                  { value: 'mp3', label: 'MP3 (Audio)' },
+                  { value: 'flac', label: 'FLAC (Audio)' },
+                  { value: 'pdf', label: 'PDF (SVG/Doc)' },
+                  { value: 'html', label: 'HTML (Markdown)' },
+                  { value: 'tar.gz', label: 'TAR.GZ (Archive)' },
+                ]}
+                onChange={(v) => (dlTargetFormat = v)}
+              />
             {/if}
             <label class="check-row" style="font-size: 12px;">
               <input type="checkbox" bind:checked={keepOriginal} /> Keep original
@@ -554,11 +566,15 @@
         {#if inspected.variants.length > 0}
           <div class="field">
             <span class="field-label">HLS Variant / Quality</span>
-            <select class="select" bind:value={selectedVariantIdx}>
-              {#each inspected.variants as v}
-                <option value={v.index}>{v.label}{v.codecs ? ` · ${v.codecs}` : ''}</option>
-              {/each}
-            </select>
+            <CustomSelect
+              value={String(selectedVariantIdx)}
+              ariaLabel="HLS variant"
+              options={inspected.variants.map((v) => ({
+                value: String(v.index),
+                label: `${v.label}${v.codecs ? ` · ${v.codecs}` : ''}`,
+              }))}
+              onChange={(v) => (selectedVariantIdx = Number(v))}
+            />
           </div>
         {/if}
 

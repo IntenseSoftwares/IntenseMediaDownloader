@@ -32,20 +32,163 @@ const SOCIAL_DOMAINS: &[&str] = &[
     "twitter.com",
     "twimg.com",
 ];
+const X_AUTH_DOMAINS: &[&str] = &["x.com", "twitter.com"];
+const INSTAGRAM_DOMAINS: &[&str] = &["instagram.com", "cdninstagram.com"];
+const THREADS_DOMAINS: &[&str] = &["threads.net", "threads.com", "instagram.com"];
+const FACEBOOK_DOMAINS: &[&str] = &["facebook.com", "fb.com", "fb.watch", "fbcdn.net", "meta.com"];
+const MAX_PROFILE_LABEL_LEN: usize = 64;
 const DPAPI_PREFIX: &str = "IMDDPAPI1:";
 
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    let h = host.trim().trim_start_matches('.').to_ascii_lowercase();
+    let d = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    !h.is_empty() && !d.is_empty() && (h == d || h.ends_with(&format!(".{d}")))
+}
+
 fn is_blocked_domain(domain: &str) -> bool {
-    let low = domain.trim().trim_start_matches('.').to_lowercase();
-    BLOCKED_DOMAINS
-        .iter()
-        .any(|bd| low == *bd || low.ends_with(&format!(".{bd}")))
+    BLOCKED_DOMAINS.iter().any(|bd| host_matches_domain(domain, bd))
 }
 
 pub fn is_social_domain(domain: &str) -> bool {
-    let low = domain.trim().trim_start_matches('.').to_lowercase();
-    SOCIAL_DOMAINS
-        .iter()
-        .any(|sd| low == *sd || low.ends_with(&format!(".{sd}")))
+    SOCIAL_DOMAINS.iter().any(|sd| host_matches_domain(domain, sd))
+}
+
+/// Returns true strictly for X session domains (`x.com`, `twitter.com`).
+/// Intentionally excludes media CDNs (`pbs.twimg.com`, `video.twimg.com`) to prevent credential forwarding.
+pub fn is_x_auth_domain(domain: &str) -> bool {
+    X_AUTH_DOMAINS.iter().any(|xd| host_matches_domain(domain, xd))
+}
+
+pub fn is_x_domain(domain: &str) -> bool {
+    is_x_auth_domain(domain) || host_matches_domain(domain, "twimg.com") || host_matches_domain(domain, "t.co")
+}
+
+/// Returns true if a stored cookie profile contains cookies scoped to the given platform.
+pub fn profile_matches_social_platform(
+    profile: &CookieProfile,
+    platform: crate::social::SocialPlatform,
+) -> bool {
+    use crate::social::SocialPlatform;
+    match platform {
+        SocialPlatform::X => profile.domains.iter().any(|d| is_x_auth_domain(d)),
+        SocialPlatform::Instagram => profile
+            .domains
+            .iter()
+            .any(|d| INSTAGRAM_DOMAINS.iter().any(|id| host_matches_domain(d, id))),
+        SocialPlatform::Threads => profile
+            .domains
+            .iter()
+            .any(|d| THREADS_DOMAINS.iter().any(|td| host_matches_domain(d, td))),
+        SocialPlatform::Facebook => profile
+            .domains
+            .iter()
+            .any(|d| FACEBOOK_DOMAINS.iter().any(|fd| host_matches_domain(d, fd))),
+        SocialPlatform::GenericWeb => false,
+    }
+}
+
+/// Returns true ONLY when an error genuinely indicates that the selected cookie profile
+/// is expired, revoked, invalid, or unauthorized for that host.
+///
+/// Strictly returns false for:
+/// - Rate limiting (HTTP 429 / cooldown)
+/// - CAPTCHA, MFA, Arkose, account lock, verification challenges
+/// - Network errors, timeouts, DNS, 5xx server errors
+/// - Parser errors or missing media
+/// - Generic HTTP 403 without explicit session-rejection evidence
+pub fn should_rotate_cookie_profile(
+    kind: crate::social::SocialErrorKind,
+    http_status: Option<u16>,
+    error_message: &str,
+) -> bool {
+    use crate::social::SocialErrorKind;
+    if matches!(
+        kind,
+        SocialErrorKind::RateLimited
+            | SocialErrorKind::ChallengeOrAntiBot
+            | SocialErrorKind::NetworkError
+            | SocialErrorKind::ParserFailure
+            | SocialErrorKind::DeletedOrNotFound
+            | SocialErrorKind::UnsupportedContent
+            | SocialErrorKind::GeoRestricted
+            | SocialErrorKind::MediaUnavailable
+    ) {
+        return false;
+    }
+    if http_status == Some(429) || http_status.is_some_and(|s| s >= 500) {
+        return false;
+    }
+    let low = error_message.to_ascii_lowercase();
+    for stop_word in [
+        "rate limit",
+        "429",
+        "captcha",
+        "arkose",
+        "verification",
+        "verify your",
+        "two-factor",
+        "2fa",
+        "mfa",
+        "temporarily locked",
+        "suspended",
+        "challenge",
+        "network error",
+        "timed out",
+        "timeout",
+    ] {
+        if low.contains(stop_word) {
+            return false;
+        }
+    }
+    if http_status == Some(401) {
+        return true;
+    }
+    if http_status == Some(403) {
+        return low.contains("expired")
+            || low.contains("invalid session")
+            || low.contains("could not authenticate")
+            || low.contains("bad authentication")
+            || low.contains("invalid or expired token")
+            || low.contains("code 32")
+            || low.contains("code 89")
+            || low.contains("code 215")
+            || low.contains("code 239");
+    }
+    if kind == SocialErrorKind::LoginRequired {
+        return low.contains("expired")
+            || low.contains("invalid")
+            || low.contains("unauthorized")
+            || low.contains("could not authenticate")
+            || low.contains("logged out")
+            || low.contains("sign in again")
+            || low.contains("login required")
+            || low.contains("requires sign-in")
+            || low.contains("requires an authorized session")
+            || low.contains("bad authentication")
+            || low.contains("code 32")
+            || low.contains("code 89")
+            || low.contains("code 215")
+            || low.contains("code 239");
+    }
+    false
+}
+
+fn validate_profile_label(raw: &str) -> Result<String, String> {
+    let cleaned = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        return Err("Profile label cannot be empty.".to_string());
+    }
+    if cleaned.chars().count() > MAX_PROFILE_LABEL_LEN {
+        return Err(format!(
+            "Profile label must be {MAX_PROFILE_LABEL_LEN} characters or fewer."
+        ));
+    }
+    Ok(cleaned)
 }
 
 pub fn parse_and_filter_netscape(text: &str) -> (usize, HashSet<String>, usize, Vec<String>) {
@@ -270,6 +413,14 @@ impl CookieManager {
         } else {
             format!("Imported {count} cookie(s).{protection_note}")
         };
+        let next_priority = self
+            .db
+            .list_cookie_profiles()
+            .iter()
+            .map(|p| p.priority)
+            .max()
+            .map(|m| m.saturating_add(1))
+            .unwrap_or(0);
         let profile = CookieProfile {
             profile_id,
             label: if label.trim().is_empty() {
@@ -278,7 +429,7 @@ impl CookieManager {
                     .unwrap_or("Cookies")
                     .to_string()
             } else {
-                label.trim().to_string()
+                label.trim().chars().take(MAX_PROFILE_LABEL_LEN).collect()
             },
             source_type: if cfg!(target_os = "windows") {
                 "netscape_dpapi".to_string()
@@ -294,6 +445,11 @@ impl CookieManager {
             status: "valid".to_string(),
             last_tested_at: Some(utc_now_iso()),
             notes,
+            enabled: true,
+            priority: next_priority,
+            last_used_at: None,
+            last_working_at: None,
+            last_error: None,
         };
         self.db.save_cookie_profile(&profile)?;
         Ok(profile)
@@ -326,7 +482,7 @@ impl CookieManager {
                 String::new()
             };
             return Err(format!(
-                "No valid, non-expired social cookies found in Netscape cookies.txt file.{extra} Make sure you selected Netscape format while on instagram.com, facebook.com, or threads.com."
+                "No valid, non-expired social cookies found in Netscape cookies.txt file.{extra} Make sure you selected Netscape format while on x.com, instagram.com, facebook.com, or threads.com."
             ));
         }
 
@@ -368,7 +524,9 @@ impl CookieManager {
         }
         let notes = format!("{}{protection_note}", detail_parts.join(" "));
         let final_label = if label.trim().is_empty() {
-            if sorted_domains.iter().any(|d| d.contains("instagram")) {
+            if sorted_domains.iter().any(|d| is_x_auth_domain(d)) {
+                "X - Browser Export".to_string()
+            } else if sorted_domains.iter().any(|d| d.contains("instagram")) {
                 "Instagram - Browser Export".to_string()
             } else {
                 src.file_stem()
@@ -377,9 +535,17 @@ impl CookieManager {
                     .to_string()
             }
         } else {
-            label.trim().to_string()
+            label.trim().chars().take(MAX_PROFILE_LABEL_LEN).collect()
         };
 
+        let next_priority = self
+            .db
+            .list_cookie_profiles()
+            .iter()
+            .map(|p| p.priority)
+            .max()
+            .map(|m| m.saturating_add(1))
+            .unwrap_or(0);
         let profile = CookieProfile {
             profile_id,
             label: final_label,
@@ -397,6 +563,11 @@ impl CookieManager {
             status: "valid".to_string(),
             last_tested_at: Some(utc_now_iso()),
             notes,
+            enabled: true,
+            priority: next_priority,
+            last_used_at: None,
+            last_working_at: None,
+            last_error: None,
         };
         self.db.save_cookie_profile(&profile)?;
         Ok(profile)
@@ -507,12 +678,27 @@ impl CookieManager {
         } else {
             ""
         };
+        let next_priority = self
+            .db
+            .list_cookie_profiles()
+            .iter()
+            .map(|p| p.priority)
+            .max()
+            .map(|m| m.saturating_add(1))
+            .unwrap_or(0);
+        let default_json_label = if sorted_domains.iter().any(|d| is_x_auth_domain(d)) {
+            "X - JSON Export"
+        } else if sorted_domains.iter().any(|d| d.contains("instagram")) {
+            "Instagram - JSON Export"
+        } else {
+            "Social - JSON Export"
+        };
         let profile = CookieProfile {
             profile_id,
             label: if label.trim().is_empty() {
-                "Instagram - JSON Export".to_string()
+                default_json_label.to_string()
             } else {
-                label.trim().to_string()
+                label.trim().chars().take(MAX_PROFILE_LABEL_LEN).collect()
             },
             source_type: if cfg!(target_os = "windows") {
                 "social_json_dpapi".to_string()
@@ -533,6 +719,11 @@ impl CookieManager {
                 filtered.discarded_unselected,
                 filtered.discarded_expired
             ),
+            enabled: true,
+            priority: next_priority,
+            last_used_at: None,
+            last_working_at: None,
+            last_error: None,
         };
         self.db.save_cookie_profile(&profile)?;
         Ok(profile)
@@ -588,12 +779,20 @@ impl CookieManager {
             note_parts.push(format!("Excluded {total_unselected} unrelated cookie(s)."));
         }
 
+        let next_priority = self
+            .db
+            .list_cookie_profiles()
+            .iter()
+            .map(|p| p.priority)
+            .max()
+            .map(|m| m.saturating_add(1))
+            .unwrap_or(0);
         let profile = CookieProfile {
             profile_id,
             label: if label.trim().is_empty() {
                 format!("Social - {} ({})", browser.display_name(), browser_profile)
             } else {
-                label.trim().to_string()
+                label.trim().chars().take(MAX_PROFILE_LABEL_LEN).collect()
             },
             source_type: if cfg!(target_os = "windows") {
                 "browser_dpapi".to_string()
@@ -609,6 +808,11 @@ impl CookieManager {
             status: "valid".to_string(),
             last_tested_at: Some(utc_now_iso()),
             notes: format!("{}{protection_note}", note_parts.join(" ")),
+            enabled: true,
+            priority: next_priority,
+            last_used_at: None,
+            last_working_at: None,
+            last_error: None,
         };
         self.db.save_cookie_profile(&profile)?;
         Ok(profile)
@@ -740,6 +944,14 @@ impl CookieManager {
         } else {
             ""
         };
+        let next_priority = self
+            .db
+            .list_cookie_profiles()
+            .iter()
+            .map(|p| p.priority)
+            .max()
+            .map(|m| m.saturating_add(1))
+            .unwrap_or(0);
         let profile = CookieProfile {
             profile_id,
             label: if label.trim().is_empty() {
@@ -748,7 +960,7 @@ impl CookieManager {
                     .unwrap_or("Cookies")
                     .to_string()
             } else {
-                label.trim().to_string()
+                label.trim().chars().take(MAX_PROFILE_LABEL_LEN).collect()
             },
             source_type: if cfg!(target_os = "windows") {
                 "json_dpapi".to_string()
@@ -770,6 +982,11 @@ impl CookieManager {
             } else {
                 format!("Converted {kept} cookie(s).{protection_note}")
             },
+            enabled: true,
+            priority: next_priority,
+            last_used_at: None,
+            last_working_at: None,
+            last_error: None,
         };
         self.db.save_cookie_profile(&profile)?;
         Ok(profile)
@@ -900,6 +1117,216 @@ impl CookieManager {
         Ok(removed_cookies)
     }
 
+    pub fn rename_profile(&self, profile_id: &str, raw_label: &str) -> Result<CookieProfile, String> {
+        let pid = profile_id.trim();
+        if pid.is_empty() {
+            return Err("Invalid cookie profile ID.".to_string());
+        }
+        let next_label = validate_profile_label(raw_label)?;
+        let mut updated: Option<CookieProfile> = None;
+        self.db.update_cookie_profiles_tx(|profiles| {
+            let duplicate = profiles.iter().any(|p| {
+                p.profile_id != pid && p.label.trim().eq_ignore_ascii_case(&next_label)
+            });
+            if duplicate {
+                return Err(format!(
+                    "Another cookie profile is already named \"{next_label}\". Choose a unique label."
+                ));
+            }
+            let target = profiles
+                .iter_mut()
+                .find(|p| p.profile_id == pid)
+                .ok_or_else(|| "Cookie profile not found.".to_string())?;
+            target.label = next_label.clone();
+            updated = Some(target.clone());
+            Ok(())
+        })?;
+        updated.ok_or_else(|| "Cookie profile not found.".to_string())
+    }
+
+    pub fn set_profile_enabled(&self, profile_id: &str, enabled: bool) -> Result<CookieProfile, String> {
+        let pid = profile_id.trim();
+        if pid.is_empty() {
+            return Err("Invalid cookie profile ID.".to_string());
+        }
+        let mut updated: Option<CookieProfile> = None;
+        self.db.update_cookie_profiles_tx(|profiles| {
+            let target = profiles
+                .iter_mut()
+                .find(|p| p.profile_id == pid)
+                .ok_or_else(|| "Cookie profile not found.".to_string())?;
+            target.enabled = enabled;
+            updated = Some(target.clone());
+            Ok(())
+        })?;
+        updated.ok_or_else(|| "Cookie profile not found.".to_string())
+    }
+
+    pub fn reorder_profiles(&self, ordered_ids: &[String]) -> Result<Vec<CookieProfile>, String> {
+        let mut seen = HashSet::new();
+        for id in ordered_ids {
+            let t = id.trim();
+            if t.is_empty() || !seen.insert(t.to_string()) {
+                return Err("Invalid or duplicate profile ID in reorder list.".to_string());
+            }
+        }
+        self.db.update_cookie_profiles_tx(|profiles| {
+            let mut next_prio: i32 = 0;
+            for id in ordered_ids {
+                if let Some(p) = profiles.iter_mut().find(|p| p.profile_id == id.trim()) {
+                    p.priority = next_prio;
+                    next_prio = next_prio.saturating_add(1);
+                }
+            }
+            for p in profiles.iter_mut() {
+                if !seen.contains(&p.profile_id) {
+                    p.priority = next_prio;
+                    next_prio = next_prio.saturating_add(1);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Updates sanitized runtime outcome metadata for a profile without exposing any cookie values.
+    pub fn mark_profile_outcome(
+        &self,
+        profile_id: &str,
+        status: &str,
+        worked: bool,
+        error: Option<&str>,
+    ) {
+        let pid = profile_id.trim().to_string();
+        let now = utc_now_iso();
+        let safe_err = error.map(|e| {
+            let redacted = crate::logging::redact_secrets(e);
+            redacted.chars().take(240).collect::<String>()
+        });
+        let status_owned = status.to_string();
+        let _ = self.db.update_cookie_profiles_tx(|profiles| {
+            if let Some(p) = profiles.iter_mut().find(|p| p.profile_id == pid) {
+                p.last_used_at = Some(now.clone());
+                p.last_tested_at = Some(now.clone());
+                p.status = status_owned;
+                if worked {
+                    p.last_working_at = Some(now.clone());
+                    p.last_error = None;
+                } else {
+                    p.last_error = safe_err;
+                }
+            }
+            Ok(())
+        });
+    }
+
+    /// Returns enabled, compatible cookie profiles for a social platform in deterministic priority order.
+    /// `legacy_preferred_id` only breaks ties when profiles share the default priority `0`.
+    pub fn list_candidate_profiles_for_platform(
+        &self,
+        platform: crate::social::SocialPlatform,
+        legacy_preferred_id: Option<&str>,
+    ) -> Vec<CookieProfile> {
+        let mut candidates: Vec<CookieProfile> = self
+            .db
+            .list_cookie_profiles()
+            .into_iter()
+            .filter(|p| {
+                p.enabled
+                    && p.status != "missing_file"
+                    && p.status != "empty"
+                    && p.file_path.as_deref().is_some_and(|fp| Path::new(fp).is_file())
+                    && profile_matches_social_platform(p, platform)
+            })
+            .collect();
+        candidates.sort_by(|a, b| {
+            a.priority
+                .cmp(&b.priority)
+                .then_with(|| {
+                    let a_pref = legacy_preferred_id.is_some_and(|id| a.profile_id == id);
+                    let b_pref = legacy_preferred_id.is_some_and(|id| b.profile_id == id);
+                    b_pref.cmp(&a_pref)
+                })
+                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+                .then_with(|| a.profile_id.cmp(&b.profile_id))
+        });
+        candidates
+    }
+
+    /// Returns enabled cookie profiles containing cookies compatible with `target_host`
+    /// (excluding Spotify domains and unrelated hosts) in deterministic priority order.
+    pub fn list_candidate_profiles_for_host(
+        &self,
+        target_host: &str,
+        legacy_preferred_id: Option<&str>,
+    ) -> Vec<CookieProfile> {
+        let host = target_host.trim().to_ascii_lowercase();
+        if host.is_empty() || is_blocked_domain(&host) {
+            return Vec::new();
+        }
+        let mut candidates: Vec<CookieProfile> = self
+            .db
+            .list_cookie_profiles()
+            .into_iter()
+            .filter(|p| {
+                p.enabled
+                    && p.status != "missing_file"
+                    && p.status != "empty"
+                    && p.file_path.as_deref().is_some_and(|fp| Path::new(fp).is_file())
+                    && p.domains.iter().any(|d| host_matches_domain(&host, d))
+            })
+            .collect();
+        candidates.sort_by(|a, b| {
+            a.priority
+                .cmp(&b.priority)
+                .then_with(|| {
+                    let a_pref = legacy_preferred_id.is_some_and(|id| a.profile_id == id);
+                    let b_pref = legacy_preferred_id.is_some_and(|id| b.profile_id == id);
+                    b_pref.cmp(&a_pref)
+                })
+                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+                .then_with(|| a.profile_id.cmp(&b.profile_id))
+        });
+        candidates
+    }
+
+    /// Reads one cookie's value for an exact host strictly for internal request headers
+    /// (for example `ct0` → `x-csrf-token` on `x.com`). Never logged or exposed to UI.
+    pub fn read_cookie_value_for_host(
+        &self,
+        profile_id: &str,
+        target_host: &str,
+        cookie_name: &str,
+    ) -> Option<String> {
+        let host = target_host.trim().to_ascii_lowercase();
+        if is_blocked_domain(&host) || !is_social_domain(&host) {
+            return None;
+        }
+        if host_matches_domain(&host, "twimg.com") {
+            return None;
+        }
+        let path = self.active_cookiefile(Some(profile_id))?;
+        let raw = read_protected_cookie_file(&path).ok()?;
+        let now_ts = chrono::Utc::now().timestamp();
+        for rec in parse_netscape_records(&raw) {
+            if is_blocked_domain(&rec.domain) || !is_social_domain(&rec.domain) {
+                continue;
+            }
+            let bare = normalize_domain_bare(&rec.domain);
+            let matches = if rec.include_subdomains {
+                host == bare || host.ends_with(&format!(".{bare}"))
+            } else {
+                host == bare
+            };
+            if !matches || (rec.expiry > 0 && rec.expiry <= now_ts) {
+                continue;
+            }
+            if rec.name == cookie_name && !rec.value.is_empty() {
+                return Some(rec.value);
+            }
+        }
+        None
+    }
+
     pub fn active_cookiefile(&self, profile_id: Option<&str>) -> Option<PathBuf> {
         let id = profile_id?;
         self.db
@@ -934,8 +1361,9 @@ impl CookieManager {
         })
     }
 
-    /// Build a safe HTTP `Cookie` header strictly for matching Meta domains when user explicitly opted in.
-    /// Returns `None` if no matching cookies exist. Values are NEVER logged.
+    /// Build a safe HTTP `Cookie` header strictly for matching social domains when user explicitly opted in.
+    /// Returns `None` if no matching cookies exist. Respects `include_subdomains`, `expiry`, and refuses
+    /// forwarding session cookies to `twimg.com` media CDNs or unrelated hosts. Values are NEVER logged.
     pub fn build_cookie_header_for_host(
         &self,
         profile_id: Option<&str>,
@@ -943,40 +1371,49 @@ impl CookieManager {
     ) -> Option<String> {
         let path = self.active_cookiefile(profile_id)?;
         let raw = read_protected_cookie_file(&path).ok()?;
-        let host = target_host.trim().to_lowercase();
-        if !is_social_domain(&host) {
+        let host = target_host.trim().to_ascii_lowercase();
+        if !is_social_domain(&host) || is_blocked_domain(&host) {
+            return None;
+        }
+        // Never forward X session cookies to media CDN hosts (pbs.twimg.com / video.twimg.com).
+        if host_matches_domain(&host, "twimg.com") {
             return None;
         }
         let now_ts = chrono::Utc::now().timestamp();
         let mut pairs = Vec::new();
-        for line in raw.lines() {
-            let s = line.trim();
-            if s.is_empty() || (s.starts_with('#') && !s.starts_with("#HttpOnly_")) {
+        for rec in parse_netscape_records(&raw) {
+            if is_blocked_domain(&rec.domain) || !is_social_domain(&rec.domain) {
                 continue;
             }
-            let check = s.strip_prefix("#HttpOnly_").unwrap_or(s);
-            let parts: Vec<&str> = check.split('\t').collect();
-            if parts.len() < 7 {
+            let bare = normalize_domain_bare(&rec.domain);
+            let matches = if rec.include_subdomains {
+                host == bare || host.ends_with(&format!(".{bare}"))
+            } else {
+                host == bare
+            };
+            if !matches {
                 continue;
             }
-            let domain = parts[0].trim().trim_start_matches('.').to_lowercase();
-            if is_blocked_domain(&domain) || !is_social_domain(&domain) {
+            if rec.expiry > 0 && rec.expiry <= now_ts {
                 continue;
             }
-            if host != domain && !host.ends_with(&format!(".{domain}")) {
-                continue;
-            }
-            let expiry = parts[4].trim().parse::<i64>().unwrap_or(0);
-            if expiry > 0 && expiry < now_ts {
-                continue;
-            }
-            let name = parts[5].trim();
-            let val = parts[6].trim();
+            let name = rec.name.trim();
             if !name.is_empty() {
-                pairs.push(format!("{name}={val}"));
+                pairs.push(format!("{name}={}", rec.value));
             }
         }
         (!pairs.is_empty()).then(|| pairs.join("; "))
+    }
+
+    /// Returns true if any enabled profile holds cookies for social platforms (or a specific profile ID does).
+    pub fn has_enabled_social_profile_for(
+        &self,
+        platform: crate::social::SocialPlatform,
+        legacy_preferred_id: Option<&str>,
+    ) -> bool {
+        !self
+            .list_candidate_profiles_for_platform(platform, legacy_preferred_id)
+            .is_empty()
     }
 
     pub fn profile_has_social_cookies(&self, profile_id: Option<&str>) -> bool {
@@ -988,7 +1425,7 @@ impl CookieManager {
         }) else {
             return false;
         };
-        prof.domains.iter().any(|d| is_social_domain(d))
+        prof.enabled && prof.domains.iter().any(|d| is_social_domain(d))
     }
 }
 
@@ -1138,5 +1575,120 @@ mod tests {
             .build_cookie_header_for_host(Some(&bprof.profile_id), "www.instagram.com")
             .unwrap();
         assert_eq!(hdr, "sessionid=browser_ig_secret");
+    }
+
+    #[test]
+    fn legacy_cookie_profile_migrates_enabled_rename_reorder_and_domain_scoping() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open(Some(tmp.path().join("mig_ck.db"))).unwrap();
+        let mgr = CookieManager::new(db.clone(), Some(tmp.path().join("cookies")));
+
+        // Legacy serialized profile missing v7.0.1 fields (`enabled`, `priority`, etc.)
+        let legacy_json = serde_json::json!({
+            "profile_id": "ck_legacy1",
+            "label": "Legacy Profile",
+            "source_type": "social_netscape_file",
+            "provider_scope": "social_session",
+            "file_path": null,
+            "browser_name": null,
+            "browser_profile": null,
+            "cookie_count": 1,
+            "domains": ["x.com"],
+            "status": "valid",
+            "last_tested_at": null,
+            "notes": ""
+        });
+        let migrated: CookieProfile = serde_json::from_value(legacy_json).unwrap();
+        assert!(migrated.enabled, "Legacy cookie profile must migrate to enabled=true");
+        assert_eq!(migrated.priority, 0);
+
+        let f_x1 = tmp.path().join("x1.txt");
+        let f_x2 = tmp.path().join("x2.txt");
+        let f_ig = tmp.path().join("ig.txt");
+        std::fs::write(
+            &f_x1,
+            "# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t2147483647\tauth_token\tsecret_x1\n.x.com\tTRUE\t/\tTRUE\t2147483647\tct0\tcsrf_x1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &f_x2,
+            "# Netscape HTTP Cookie File\n.twitter.com\tTRUE\t/\tTRUE\t2147483647\tauth_token\tsecret_x2\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &f_ig,
+            "# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\tsecret_ig\n",
+        )
+        .unwrap();
+
+        let p_x1 = mgr
+            .import_social_netscape_file(&f_x1, "X Main", &[SocialScope::X])
+            .unwrap();
+        let p_x2 = mgr
+            .import_social_netscape_file(&f_x2, "X Backup", &[SocialScope::X])
+            .unwrap();
+        let p_ig = mgr
+            .import_social_netscape_file(&f_ig, "IG Only", &[SocialScope::Instagram])
+            .unwrap();
+
+        // Rename validation: trim, reject empty, reject duplicate, reject > 64 chars
+        let renamed = mgr.rename_profile(&p_x1.profile_id, "  X Primary  ").unwrap();
+        assert_eq!(renamed.label, "X Primary");
+        assert!(mgr.rename_profile(&p_x1.profile_id, "   ").is_err());
+        assert!(mgr.rename_profile(&p_x1.profile_id, "x backup").is_err());
+        assert!(mgr.rename_profile(&p_x1.profile_id, &"a".repeat(65)).is_err());
+
+        // Candidate selection filters strictly by domain and respects enabled + order
+        let x_cands = mgr.list_candidate_profiles_for_platform(crate::social::SocialPlatform::X, None);
+        assert_eq!(
+            x_cands.iter().map(|p| p.profile_id.as_str()).collect::<Vec<_>>(),
+            vec![p_x1.profile_id.as_str(), p_x2.profile_id.as_str()]
+        );
+
+        // Reorder puts X Backup first
+        mgr.reorder_profiles(&[
+            p_x2.profile_id.clone(),
+            p_x1.profile_id.clone(),
+            p_ig.profile_id.clone(),
+        ])
+        .unwrap();
+        let x_reordered = mgr.list_candidate_profiles_for_platform(crate::social::SocialPlatform::X, None);
+        assert_eq!(x_reordered[0].profile_id, p_x2.profile_id);
+        assert_eq!(x_reordered[1].profile_id, p_x1.profile_id);
+
+        // Disable first profile — only second profile remains candidate
+        mgr.set_profile_enabled(&p_x2.profile_id, false).unwrap();
+        let x_enabled = mgr.list_candidate_profiles_for_platform(crate::social::SocialPlatform::X, None);
+        assert_eq!(x_enabled.len(), 1);
+        assert_eq!(x_enabled[0].profile_id, p_x1.profile_id);
+
+        // Never forward X cookies to pbs.twimg.com or unrelated domains
+        assert!(mgr
+            .build_cookie_header_for_host(Some(&p_x1.profile_id), "x.com")
+            .is_some());
+        assert!(mgr
+            .build_cookie_header_for_host(Some(&p_x1.profile_id), "pbs.twimg.com")
+            .is_none());
+        assert!(mgr
+            .build_cookie_header_for_host(Some(&p_x1.profile_id), "video.twimg.com")
+            .is_none());
+        assert!(mgr
+            .build_cookie_header_for_host(Some(&p_x1.profile_id), "www.instagram.com")
+            .is_none());
+
+        // Redact secrets when recording outcome
+        mgr.mark_profile_outcome(&p_x1.profile_id, "expired", false, Some("failed with auth_token=secret_x1"));
+        let after = db.list_cookie_profiles().into_iter().find(|p| p.profile_id == p_x1.profile_id).unwrap();
+        assert!(!after.last_error.unwrap_or_default().contains("secret_x1"));
+
+        // Fallback decision matrix
+        use crate::social::SocialErrorKind;
+        assert!(should_rotate_cookie_profile(SocialErrorKind::LoginRequired, Some(401), "Unauthorized"));
+        assert!(should_rotate_cookie_profile(SocialErrorKind::LoginRequired, None, "Session expired, sign in again"));
+        assert!(!should_rotate_cookie_profile(SocialErrorKind::RateLimited, Some(429), "HTTP 429 rate limit"));
+        assert!(!should_rotate_cookie_profile(SocialErrorKind::ChallengeOrAntiBot, Some(403), "Arkose verification challenge"));
+        assert!(!should_rotate_cookie_profile(SocialErrorKind::NetworkError, None, "Connection timed out"));
+        assert!(!should_rotate_cookie_profile(SocialErrorKind::ParserFailure, Some(200), "Invalid JSON"));
+        assert!(!should_rotate_cookie_profile(SocialErrorKind::LoginRequired, Some(403), "Forbidden"));
     }
 }

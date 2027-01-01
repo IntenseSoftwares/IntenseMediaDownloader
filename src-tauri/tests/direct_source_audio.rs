@@ -867,3 +867,161 @@ async fn direct_download_missing_or_invalid_thumbnail_warns_and_duplicate_titles
         Some("Shared Title")
     );
 }
+
+#[tokio::test]
+async fn exact_source_decision_persists_url_bypasses_override_and_preserves_long_duration() {
+    let dir = tempfile::tempdir().unwrap();
+    let out_dir = dir.path().join("downloads");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let (pipeline, db, settings) = build_test_pipeline(dir.path(), &out_dir);
+
+    let orig_url = "https://www.youtube.com/watch?v=Mashup19Min&t=42&si=PreserveMe";
+    let wrong_short_url = "https://music.youtube.com/watch?v=WrongShort3";
+
+    // Seed a Needs Review job carrying the exact original YouTube URL.
+    let track = TrackMetadata {
+        title: "19-Minute Creator Mashup".to_string(),
+        primary_artist: "Mashup Artist".to_string(),
+        duration_seconds: Some(1140.0),
+        source_url: Some(orig_url.to_string()),
+        media_mode: DownloadMode::Audio,
+        ..Default::default()
+    };
+    let track_key = track.canonical_identity();
+
+    // Seed an existing approved-source override pointing to a shorter track.
+    let wrong_cand = MatchCandidate {
+        url: wrong_short_url.to_string(),
+        title: "Wrong Short Track".to_string(),
+        duration_seconds: Some(185.0),
+        provider: "youtube_music".to_string(),
+        confidence: 0.99,
+        ..Default::default()
+    };
+    db.save_approved_source(&track_key, &wrong_cand, "Previous manual match")
+        .unwrap();
+
+    let mut job = TrackJob::new("ses_exact_test".to_string(), track.clone());
+    job.job_id = "job_exact_1".to_string();
+    job.match_decision = MatchDecision::Ambiguous;
+    job.candidates = vec![wrong_cand];
+    job.stages.matching = StageStatus::NeedsReview;
+    job.current_stage = "needs_review".to_string();
+
+    let manifest = SessionManifest {
+        session_id: "ses_exact_test".to_string(),
+        collection: CollectionMetadata {
+            name: "19-Minute Creator Mashup".to_string(),
+            resource_type: ResourceType::Track,
+            source_provider: "youtube".to_string(),
+            source_url: Some(orig_url.to_string()),
+            tracks: vec![track],
+            freshness: MetadataFreshness::Current,
+            is_complete: true,
+            media_mode: DownloadMode::Audio,
+            ..Default::default()
+        },
+        jobs: vec![job.clone()],
+        created_at: "2027-01-01T00:00:00+00:00".to_string(),
+        updated_at: "2027-01-01T00:00:00+00:00".to_string(),
+        status: "needs_review".to_string(),
+        output_dir: out_dir.to_string_lossy().to_string(),
+        audio_format: "mp3".to_string(),
+        bitrate_kbps: 128,
+        quality_mode: "fixed_bitrate".to_string(),
+        media_mode: DownloadMode::Audio,
+    };
+    db.save_session_with_queue(&manifest).unwrap();
+
+    let updated = pipeline
+        .apply_exact_source_audio_decision(&job.job_id, settings.clone())
+        .await
+        .expect("exact source decision succeeds");
+    assert_eq!(
+        updated.resolution_strategy,
+        Some(AudioResolutionStrategy::DirectSourceAudio)
+    );
+    assert_eq!(
+        updated.selected_candidate.as_ref().unwrap().url,
+        orig_url,
+        "exact query parameters and video ID must be preserved"
+    );
+
+    // Reload from DB to verify persistence across restarts.
+    let reloaded = db.get_job(&job.job_id).expect("job persisted");
+    assert_eq!(
+        reloaded.resolution_strategy,
+        Some(AudioResolutionStrategy::DirectSourceAudio)
+    );
+    assert_eq!(reloaded.track.source_url.as_deref(), Some(orig_url));
+    assert_eq!(reloaded.selected_candidate.as_ref().unwrap().url, orig_url);
+    assert_eq!(reloaded.match_decision, MatchDecision::UserApproved);
+
+    // Approved-source override must NOT have been overwritten by exact-source mode.
+    let (saved_override, _) = db
+        .get_approved_source(&track_key)
+        .expect("override unchanged");
+    assert_eq!(saved_override.url, wrong_short_url);
+
+    // Verify execution invokes yt-dlp with exact original URL and preserves 19-minute (1140s) duration.
+    let (ffmpeg_path, ffprobe_path) = find_ffmpeg_pair();
+    if let (Some(ffmpeg_bin), Some(ffprobe_bin)) = (ffmpeg_path, ffprobe_path) {
+        let long_fixture = dir.path().join("mashup_1140s.mp3");
+        let gen = Command::new(&ffmpeg_bin)
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=8000:cl=mono",
+                "-t",
+                "1140",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "8k",
+            ])
+            .arg(&long_fixture)
+            .status()
+            .unwrap();
+        assert!(gen.success());
+
+        let mut run_settings = settings;
+        run_settings.ffmpeg_dir = ffmpeg_bin
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        let mut dl_mock = MockMediaExtractor::new();
+        dl_mock.fixture_audio = Some(long_fixture);
+        let (_tx, rx) = watch::channel(ControlSignal::Running);
+        let done = pipeline
+            .execute_job_with_extractor(reloaded, &run_settings, &dl_mock, rx)
+            .await;
+
+        assert!(
+            done.is_complete,
+            "exact source job failed: {:?}",
+            done.error_message
+        );
+        assert_eq!(
+            *dl_mock.download_audio_urls.lock().unwrap(),
+            vec![orig_url.to_string()],
+            "must download exact original URL without substituting override"
+        );
+        assert!(dl_mock.search_calls.lock().unwrap().is_empty());
+
+        let out_path = PathBuf::from(done.output_path.as_deref().unwrap());
+        let ff_tools = FFmpegTools::new(Some(ffmpeg_bin), Some(ffprobe_bin));
+        let probed = ff_tools.probe_file(&out_path).await;
+        verify_duration_preserved(Some(1140.0), probed.duration_seconds, "mp3")
+            .expect("19-minute duration must be preserved");
+        assert_eq!(
+            done.resolution_strategy,
+            Some(AudioResolutionStrategy::DirectSourceAudio)
+        );
+    }
+}

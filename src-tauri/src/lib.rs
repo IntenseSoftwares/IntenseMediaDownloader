@@ -177,12 +177,19 @@ async fn social_resolve_generic_page(
 
 #[tauri::command]
 async fn social_clear_x_session(state: State<'_, AppState>) -> Result<usize, String> {
-    let cfg = state.settings.get();
     let mut cleared = 0usize;
-    if let Some(ref pid) = cfg.active_x_cookie_profile_id {
-        state.cookies.remove_profile(pid);
-        cleared += 1;
-        let mut next = cfg.clone();
+    for prof in state.db.list_cookie_profiles() {
+        if crate::cookies::profile_matches_social_platform(
+            &prof,
+            crate::social::SocialPlatform::X,
+        ) {
+            state.cookies.remove_profile(&prof.profile_id);
+            cleared += 1;
+        }
+    }
+    let cfg = state.settings.get();
+    if cfg.active_x_cookie_profile_id.is_some() {
+        let mut next = cfg;
         next.active_x_cookie_profile_id = None;
         let _ = state.settings.save(next);
     }
@@ -190,21 +197,45 @@ async fn social_clear_x_session(state: State<'_, AppState>) -> Result<usize, Str
 }
 
 #[tauri::command]
-fn social_open_x_login_window(app: AppHandle) -> Result<(), String> {
-    if let Some(existing) = app.get_webview_window("x-login") {
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return Ok(());
-    }
-    let parsed = url::Url::parse("https://x.com/i/flow/login").map_err(|e| e.to_string())?;
-    tauri::WebviewWindowBuilder::new(&app, "x-login", tauri::WebviewUrl::External(parsed))
-        .title("Sign in to X — Intense Media Downloader")
-        .inner_size(520.0, 720.0)
-        .center()
-        .build()
-        .map_err(|e| format!("Could not open isolated X sign-in window: {e}"))?;
-    Ok(())
+fn social_open_x_login_window(_app: AppHandle) -> Result<(), String> {
+    // Open X sign-in in the user's system default browser instead of an embedded WebView2 window
+    // (X breaks/blocks embedded WebView2 windows with blank white rendering and redirect loops).
+    open_external_url("https://x.com/i/flow/login".to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn social_enumerate_x_profile(
+    state: State<'_, AppState>,
+    url: String,
+    mode: Option<String>,
+    media_filter: Option<String>,
+    include_replies: Option<bool>,
+    include_quotes: Option<bool>,
+    max_items: Option<usize>,
+    resume_from_saved: Option<bool>,
+    cursor_override: Option<String>,
+) -> Result<crate::social::adapter::EnumerationPageResult, String> {
+    let cfg = state.settings.get();
+    state
+        .social
+        .enumerate_x_profile(
+            &url,
+            mode,
+            media_filter,
+            include_replies.unwrap_or(false),
+            include_quotes.unwrap_or(true),
+            max_items,
+            resume_from_saved.unwrap_or(false),
+            cursor_override,
+            &cfg,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn social_cancel_x_discovery(state: State<'_, AppState>, handle: String) -> Result<bool, String> {
+    Ok(state.social.cancel_x_discovery(&handle).await)
 }
 
 #[tauri::command]
@@ -1328,6 +1359,17 @@ async fn approve_candidate(
             remember,
             state.settings.get(),
         )
+        .await
+}
+
+#[tauri::command]
+async fn approve_exact_source_audio(
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<TrackJob, String> {
+    state
+        .pipeline
+        .apply_exact_source_audio_decision(&job_id, state.settings.get())
         .await
 }
 
@@ -2482,6 +2524,39 @@ fn remove_cookie_profile(state: State<'_, AppState>, profile_id: String) {
 }
 
 #[tauri::command]
+fn rename_cookie_profile(
+    state: State<'_, AppState>,
+    profile_id: String,
+    label: String,
+) -> Result<CookieProfile, String> {
+    let prof = state.cookies.rename_profile(&profile_id, &label)?;
+    state.logs.info(
+        "auth",
+        format!("Renamed cookie profile to '{}'", prof.label),
+        "",
+        None,
+    );
+    Ok(prof)
+}
+
+#[tauri::command]
+fn set_cookie_profile_enabled(
+    state: State<'_, AppState>,
+    profile_id: String,
+    enabled: bool,
+) -> Result<CookieProfile, String> {
+    state.cookies.set_profile_enabled(&profile_id, enabled)
+}
+
+#[tauri::command]
+fn reorder_cookie_profiles(
+    state: State<'_, AppState>,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<CookieProfile>, String> {
+    state.cookies.reorder_profiles(&ordered_ids)
+}
+
+#[tauri::command]
 fn browser_cookie_list_profiles() -> Vec<crate::browser_cookies::BrowserProfileInfo> {
     crate::browser_cookies::import::list_detected_profiles()
 }
@@ -2584,7 +2659,41 @@ async fn social_verify_session(
     let settings = state.settings.get();
     let target_id = profile_id
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| settings.active_social_cookie_profile_id.clone());
+        .or_else(|| {
+            let inferred_platform = post_url
+                .as_deref()
+                .and_then(crate::social::url::parse_social_url)
+                .map(|d| d.platform);
+            match inferred_platform {
+                Some(p) => state
+                    .cookies
+                    .list_candidate_profiles_for_platform(
+                        p,
+                        if p == crate::social::SocialPlatform::X {
+                            settings.active_x_cookie_profile_id.as_deref()
+                        } else {
+                            settings.active_social_cookie_profile_id.as_deref()
+                        },
+                    )
+                    .into_iter()
+                    .next()
+                    .map(|p| p.profile_id),
+                None => settings
+                    .active_social_cookie_profile_id
+                    .clone()
+                    .or_else(|| {
+                        state
+                            .db
+                            .list_cookie_profiles()
+                            .into_iter()
+                            .find(|p| {
+                                p.enabled
+                                    && p.domains.iter().any(|d| crate::cookies::is_social_domain(d))
+                            })
+                            .map(|p| p.profile_id)
+                    }),
+            }
+        });
 
     let Some(pid) = target_id else {
         return Ok(SocialSessionVerificationResult {
@@ -3282,6 +3391,7 @@ pub fn run() {
     let deps = DependencyManager::new(db.clone());
     let cookies = CookieManager::new(db.clone(), None);
     let transfer_meter = crate::telemetry::AppTransferMeter::default();
+    deps.attach_transfer_meter(transfer_meter.clone());
     let windows_taskbar = crate::windows_taskbar::WindowsTaskbar::new();
     let progress_batcher = crate::telemetry::ProgressBatcher::default();
     let pipeline = PipelineService::new(db.clone(), deps.clone(), cookies.clone(), logs.clone());
@@ -3296,6 +3406,7 @@ pub fn run() {
         );
     }
     let direct_dl = DirectDownloadService::new(db.clone(), deps.clone(), logs.clone());
+    direct_dl.attach_transfer_meter(transfer_meter.clone());
     if let Err(e) = direct_dl.reconcile_on_startup() {
         logs.warn(
             "system",
@@ -3305,6 +3416,7 @@ pub fn run() {
         );
     }
     let universal = UniversalService::new(db.clone(), deps.clone(), logs.clone());
+    universal.attach_transfer_meter(transfer_meter.clone());
     if let Err(e) = universal.reconcile_on_startup() {
         logs.warn(
             "system",
@@ -3320,6 +3432,7 @@ pub fn run() {
         logs.clone(),
         pipeline.scheduler.clone(),
     );
+    social.attach_transfer_meter(transfer_meter.clone());
     social.sync_settings(&initial_cfg);
     pipeline.attach_social_runner(social.runner());
     if let Err(e) = social.reconcile_on_startup() {
@@ -3331,6 +3444,7 @@ pub fn run() {
         );
     }
     let updater = AppUpdaterState::new(is_pubkey_configured(UPDATER_CONFIGURED_PUBKEY));
+    updater.attach_transfer_meter(transfer_meter.clone());
     let device_connect = crate::device_connect::DeviceConnectService::new(
         get_device_connect_dir(),
         initial_cfg.device_connect_name.clone(),
@@ -3914,9 +4028,16 @@ pub fn run() {
             let tb_met = windows_taskbar.clone();
             tauri::async_runtime::spawn(async move {
                 let mut sampler = crate::telemetry::SystemMetricsSampler::new(tm_met);
-                let mut tick = tokio::time::interval(std::time::Duration::from_millis(1500));
+                // Prime baseline immediately so the first emitted snapshot already has a valid CPU% reading.
+                let _ = sampler.sample();
                 loop {
-                    tick.tick().await;
+                    let interval_ms = h_met
+                        .state::<AppState>()
+                        .settings
+                        .get()
+                        .metrics_sample_interval_ms
+                        .clamp(1000, 10_000);
+                    tokio::time::sleep(std::time::Duration::from_millis(interval_ms)).await;
                     let st = h_met.state::<AppState>();
                     if st.pipeline.scheduler.is_shutting_down() {
                         break;
@@ -4086,6 +4207,8 @@ pub fn run() {
             social_resolve_generic_page,
             social_clear_x_session,
             social_open_x_login_window,
+            social_enumerate_x_profile,
+            social_cancel_x_discovery,
             cancel_dependency_install,
             install_recommended_dependencies,
             get_app_info,
@@ -4142,6 +4265,7 @@ pub fn run() {
             delete_downloaded_file,
             resume_interrupted_queue,
             approve_candidate,
+            approve_exact_source_audio,
             list_sessions,
             get_session,
             list_recent_jobs,
@@ -4213,6 +4337,9 @@ pub fn run() {
             import_cookie_file,
             test_cookie_profile,
             remove_cookie_profile,
+            rename_cookie_profile,
+            set_cookie_profile_enabled,
+            reorder_cookie_profiles,
             browser_cookie_list_profiles,
             browser_cookie_check_running,
             import_social_cookie_file,

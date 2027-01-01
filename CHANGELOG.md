@@ -2,6 +2,40 @@
 
 All notable changes to **Intense Media Downloader** are documented here.
 
+## [7.0.1] — X / Social Media Reliability, Cookie Profile Fallback, Exact YouTube Retry, Dropdown Consistency & Whole-App Metrics
+
+### Added
+- **X account media enumeration & explicit modes (`src-tauri/src/social/x_provider.rs`, `src/views/SocialView.svelte`):**
+  - Supports three distinct X modes: **All Posts & Reposts** (default for profile roots, with optional **Include replies** and **Include quoted post media** toggles), **Media Tab Only** (default for `/media` URLs), and **Single Post** (`/status/<id>`).
+  - Clean-room independent Rust implementation using `reqwest`, `serde_json`, and runtime-discovered web client metadata (zero hardcoded bearer tokens or GraphQL query IDs committed; zero GPL code copied; no Selenium/ChromeDriver dependency).
+  - Supports original posts, repost wrappers (`retweeted_status_result`), quote posts (deduplicated), multi-image carousels (`?name=orig`), video MP4 variants, animated GIFs, media filters (`All / Images / Videos / GIFs`), bounded cursor pagination keyed by opaque `profile_id`, `Retry-After` / `x-rate-limit-reset` cooldowns, skip-on-tombstone resilience, **Continue discovery**, **Cancel**, live `x-discovery-progress` updates, and one-click bulk download into the shared `sjob_*` queue.
+  - Records `media_kind`, `source_relation`, `status_id`, `post_permalink`, `author_handle`, and `published_at` per asset; quote-post items use their canonical `post_permalink` when refreshing expired ephemeral URLs.
+- **Browser-based X sign-in modal (`src/components/XSignInModal.svelte`):**
+  - Replaces the blank white embedded WebView2 popup (`social_open_x_login_window`) with a default-browser sign-in flow and actionable modal (**Open X in default browser**, **Import session**, **Import from browser**, **Verify session**, stored X profile status summary, and **Close**).
+- **Cookie profile rename, enable/disable, priority ordering & automatic fallback (`src-tauri/src/cookies.rs`, `src-tauri/src/db.rs`, `src/views/SettingsView.svelte`):**
+  - Adds backward-compatible `enabled` (existing profiles migrate to `true`), `priority`, `last_used_at`, `last_working_at`, and `last_error` fields, deterministic ordering (`priority ASC, label ASC, profile_id ASC`), transactional Tauri commands (`rename_cookie_profile`, `set_cookie_profile_enabled`, `reorder_cookie_profiles`), domain/source/status UI summary, and inline label validation.
+  - Removes the single global active-profile requirement: requests automatically try all enabled compatible profiles for the target domain/provider in priority order, rotating **only** on confirmed expired/rejected/unauthorized sessions — never on HTTP 429, challenges, MFA, network errors, 5xx, or generic HTTP 403s without session-rejection evidence. X cookies are strictly never sent to `pbs.twimg.com` or `video.twimg.com`.
+- **Exact original YouTube URL option in Failed / Needs Review (`src/components/CandidateReviewModal.svelte`, `src-tauri/src/pipeline.rs`, `src-tauri/src/lib.rs`):**
+  - Adds **"Download exact original URL (no matching)"** (`approve_exact_source_audio` / `apply_exact_source_audio_decision`), switching the job persistently to `DirectSourceAudio` with its exact retained original URL (preserving query parameters and full duration), bypassing Aeri, SpotifyLegacy, catalogue matching, preview candidates, duplicate reuse, and saved approved-source overrides without writing a new override.
+- **Footer Metrics details popover & expanded telemetry (`src-tauri/src/telemetry.rs`, `src/App.svelte`, `src/app.css`):**
+  - Reports whole-app CPU%, RAM (working set + private bytes), and aggregate RX/TX transfer speed across all app-managed active transfers (`pipeline`, `direct_dl`, `universal_service`, `social/service`, `deps`, `updater`) independent of selected job, with `active_transfer_count`, `cpu_status`, `ram_status`, `measurement_scope`, and a clickable **Metrics details** popover.
+- **Updated contextual tutorials & Settings Search (`src/lib/tutorials.ts`, `src/lib/settingsIndex.ts`):** Covers X account modes, cookie profile enable/order/fallback, exact original URL retry, footer metrics, and updated search keywords.
+
+### Fixed
+- **X profile routing & avatar exclusion (`src/views/SocialView.svelte`, `src-tauri/src/social/service.rs`, `src-tauri/src/social/generic_adapter.rs`):** X profile URLs now always route to `XMediaAdapter` instead of generic HTML scraping; `profile_images`, `profile_banners`, `default_profile_images`, `abs.twimg.com`, emojis, and hashflags are excluded from downloadable media assets.
+- **X sign-in blank white window:** Eliminated the unconfigured `x-login` child WebView2 window that hung white and had to be killed from Task Manager.
+- **Footer CPU disappearance & 0 B/s speed during active downloads (`src-tauri/src/telemetry.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/pipeline.rs`, `src-tauri/src/social/service.rs`, `src-tauri/src/direct_dl.rs`, `src-tauri/src/universal_service.rs`, `src-tauri/src/deps.rs`, `src-tauri/src/updater.rs`):**
+  - Fixed permanent CPU disappearance after child processes (`yt-dlp`, `ffmpeg`, WebView2) exited by tracking per-PID CPU counters instead of comparing the sum against a monotonic peak; missing CPU now shows `—` with an explanatory tooltip instead of silently disappearing.
+  - Wired `AppTransferMeter` + `begin_transfer()` RAII guards across all download subsystems, handled `yt-dlp` multi-stream byte counter resets, primed CPU baseline at startup, and honored `metrics_sample_interval_ms` (default `1000 ms`).
+- **Generic HTTP 403 cookie rotation safety (`src-tauri/src/social/x_provider.rs`):** Classified generic HTTP 403 responses without explicit session-expiry evidence as `SocialErrorKind::PrivateContent` so backup cookie profiles are not rotated unnecessarily.
+- **Dropdown / select visual consistency across the entire UI (`src/components/CustomSelect.svelte`, `src/app.css`, all views & dialogs):** Replaced every remaining native `<select>` element in `src/` with the rounded, theme-aware, portal-positioned `CustomSelect` supporting Light, Dark, Liquid Glass, all accent palettes, `forced-colors` high contrast, reduced motion, keyboard navigation, type-to-search, and ARIA roles.
+
+### Changed
+- **Version synchronized to `7.0.1`** across all Windows and Android project files (`versionCode 70001` for both Android editions).
+
+### Security
+- Reinforced cookie profile domain scoping, single ephemeral RAII-wiped cookie files per child process, secret redaction in profile attempt diagnostics, and zero credential persistence in logs/SQLite/source.
+
 ## [7.0.0] — Performance Architecture, One-Click Tools, Windows UX, X & Generic Media Pages, MSIX Capture
 
 ### Added

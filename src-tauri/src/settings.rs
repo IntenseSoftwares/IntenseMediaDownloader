@@ -377,7 +377,7 @@ impl Default for AppSettings {
             show_footer_speed: true,
             show_footer_ram: true,
             show_footer_cpu: true,
-            metrics_sample_interval_ms: 2000,
+            metrics_sample_interval_ms: 1000,
             thumbnail_cache_mb: 64,
             ui_refresh_interval_ms: 250,
 
@@ -526,7 +526,7 @@ impl AppSettings {
         self.ui_refresh_interval_ms = self.ui_refresh_interval_ms.clamp(100, 2000);
         self.ui_scale_percent = self.ui_scale_percent.clamp(90, 150);
         self.x_max_profile_items = self.x_max_profile_items.clamp(10, 5000);
-        if !["all", "images", "videos"].contains(&self.x_default_media_filter.as_str()) {
+        if !["all", "images", "videos", "gifs"].contains(&self.x_default_media_filter.as_str()) {
             self.x_default_media_filter = "all".to_string();
         }
         if self.x_folder_template.trim().is_empty() {

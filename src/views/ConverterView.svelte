@@ -2,6 +2,7 @@
   import { open } from '@tauri-apps/plugin-dialog';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import ConversionOptionsPanel from '../components/ConversionOptionsPanel.svelte';
+  import CustomSelect from '../components/CustomSelect.svelte';
   import Icon from '../components/Icon.svelte';
   import { api } from '../lib/api';
   import { formatBytes, statusLabel } from '../lib/format';
@@ -422,10 +423,16 @@
       <div class="field" style="grid-column: span 2;">
         <span class="field-label">Output Location</span>
         <div class="row">
-          <select class="select" style="width: 170px;" bind:value={convDestMode}>
-            <option value="source">Same as source</option>
-            <option value="custom">Custom folder</option>
-          </select>
+          <CustomSelect
+            value={convDestMode}
+            width="170px"
+            ariaLabel="Output location mode"
+            options={[
+              { value: 'source', label: 'Same as source' },
+              { value: 'custom', label: 'Custom folder' },
+            ]}
+            onChange={(v) => (convDestMode = v as typeof convDestMode)}
+          />
           {#if convDestMode === 'custom'}
             <input class="input" value={convDestDir} readonly />
             <button class="btn" onclick={pickConvDest}><Icon name="folder" size={14} /> Browse</button>
@@ -438,11 +445,16 @@
       </div>
       <div class="field">
         <span class="field-label">If Output Exists</span>
-        <select class="select" bind:value={conflictPolicy}>
-          <option value="rename">Rename (keep both)</option>
-          <option value="skip">Skip</option>
-          <option value="overwrite">Overwrite</option>
-        </select>
+        <CustomSelect
+          value={conflictPolicy}
+          ariaLabel="Conflict policy"
+          options={[
+            { value: 'rename', label: 'Rename (keep both)' },
+            { value: 'skip', label: 'Skip' },
+            { value: 'overwrite', label: 'Overwrite' },
+          ]}
+          onChange={(v) => (conflictPolicy = v as typeof conflictPolicy)}
+        />
       </div>
     </div>
 
@@ -455,12 +467,19 @@
       <div class="row-wrap" style="justify-content: space-between;">
         <div class="row">
           {#if commonBatchFormats.length > 0}
-            <select class="select" style="width: 190px;" bind:value={batchApplyFormat}>
-              <option value="">Set format for selected…</option>
-              {#each commonBatchFormats as bf}
-                <option value={bf.format}>{bf.label} ({bf.format.toUpperCase()})</option>
-              {/each}
-            </select>
+            <CustomSelect
+              value={batchApplyFormat}
+              width="205px"
+              ariaLabel="Batch output format"
+              options={[
+                { value: '', label: 'Set format for selected…' },
+                ...commonBatchFormats.map((bf) => ({
+                  value: bf.format,
+                  label: `${bf.label} (${bf.format.toUpperCase()})`,
+                })),
+              ]}
+              onChange={(v) => (batchApplyFormat = v)}
+            />
             <button class="btn btn-sm" onclick={applyBatchFormat} disabled={!batchApplyFormat}>Apply</button>
           {/if}
           <button class="btn btn-ghost btn-sm" onclick={() => (showAdvanced = !showAdvanced)}>
@@ -524,21 +543,19 @@
                 <td class="muted" style="white-space: nowrap;">{formatBytes(f.size_bytes)}</td>
                 <td>
                   {#if f.valid_outputs.length > 0}
-                    <select
-                      class="select"
-                      style="width: 150px;"
+                    <CustomSelect
                       value={f.targetFormat}
-                      onchange={(e) => {
-                        const val = (e.currentTarget as HTMLSelectElement).value;
+                      width="160px"
+                      compact={true}
+                      ariaLabel={`Convert ${f.filename} to`}
+                      options={f.valid_outputs.map((out) => ({
+                        value: out.output_format,
+                        label: `${out.output_format.toUpperCase()}${out.support_level === 'best_effort' ? ' (best-effort)' : ''}`,
+                      }))}
+                      onChange={(val) => {
                         localFiles = localFiles.map((x) => (x.path === f.path ? { ...x, targetFormat: val } : x));
                       }}
-                    >
-                      {#each f.valid_outputs as out}
-                        <option value={out.output_format}>
-                          {out.output_format.toUpperCase()}{out.support_level === 'best_effort' ? ' (best-effort)' : ''}
-                        </option>
-                      {/each}
-                    </select>
+                    />
                   {:else}
                     <span class="muted">No converter available</span>
                   {/if}
