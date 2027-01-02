@@ -738,7 +738,7 @@
       errorMsg = 'Paste a public http:// or https:// media page URL first.';
       return;
     }
-    if (/(?:^|\/\/)(?:www\.|mobile\.)?(?:x|twitter)\.com\//i.test(firstUrl)) {
+    if (/^https?:\/\/(?:(?:www|mobile)\.)?(?:x|twitter|fxtwitter|vxtwitter)\.com(?:\/|$|\?)|^https?:\/\/t\.co\//i.test(firstUrl)) {
       await enumerateXProfile(false);
       return;
     }

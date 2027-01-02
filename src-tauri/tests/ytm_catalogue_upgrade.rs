@@ -150,7 +150,7 @@ fn qualifier_and_notification_settings_invariants() {
     assert!(!qualifiers_agree("One Last Dance (Clean)", "One Last Dance (Explicit)"));
 
     let mut cfg = AppSettings::default();
-    assert_eq!(cfg.sound_volume_percent, 60);
+    assert_eq!(cfg.sound_volume_percent, 70);
     cfg.sound_volume_percent = 250;
     cfg.validate();
     assert_eq!(cfg.sound_volume_percent, 100);

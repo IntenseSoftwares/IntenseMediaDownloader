@@ -50,3 +50,15 @@ Remove `dist/` and `src-tauri/target/` afterward if keeping a clean source-only 
 5. Inspect the saved output file's duration (in Windows Explorer properties, media player, or `ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "<file>"`) and confirm it approximately matches the full original video duration (not truncated to ~4 minutes).
 6. Repeat the same URL check on **Android Uncensored +** and **Android Play Store** in Audio mode using **Direct Download** and confirm the saved audio plays for the full duration.
 7. Paste a Spotify track URL in Audio mode and click **Direct Download**; verify it shows the unsupported-source message rather than matching through Spotify, while normal **Add to Queue** / **Download** continues to work.
+
+## Manual Live X Account Verification Checklist
+
+Use **only** a fresh session explicitly imported through the app by the account owner (never use previously exposed credentials or commit cookies/exports).
+
+1. **X Sign-In modal:** Click **Sign in to X** → verify **Open X in default browser** opens `https://x.com/i/flow/login` in the system browser (no blank embedded WebView2 popup). After signing in personally, export Netscape `cookies.txt` for `x.com`, import via **Import session**, and click **Verify session**.
+2. **All Posts & Reposts mode:** Paste a profile root (`https://x.com/<handle>`). Confirm it defaults to **All Posts & Reposts** (never generic HTML). Test with **Include replies** off/on and **Include quoted post media** on/off. Confirm original posts, reposts, quote posts, multi-image carousels, videos, and GIFs appear without profile avatars, banners, emojis, or UI chrome.
+3. **Media Tab Only mode:** Paste `https://x.com/<handle>/media`. Confirm it defaults to **Media Tab Only**, returns photos/videos/GIFs with pagination, and honors **All / Images / Videos / GIFs** filtering.
+4. **Single Post mode:** Paste `https://x.com/<handle>/status/<id>` and verify only that post's attachments resolve without profile chrome.
+5. **Pagination, caps & queue:** Verify **Media Page** and **Paginated Gallery** buttons also route X links to the X adapter. Verify discovered/queued/skipped counts, configured item cap readout, **Continue discovery**, **Cancel**, and one-click bulk download into unified **Downloads** (`sjob_*`).
+6. **Cookie profile management:** In **Settings → Social Media**, rename a profile, disable/enable it, reorder priorities with **Up / Down**, restart the app, and confirm persistence. Verify unrelated domains are skipped and rate limits (`HTTP 429` / `Retry-After`) stop cleanly without rotating profiles.
+7. **Whole-app metrics & tray:** Run two concurrent downloads (e.g., YouTube + Social or Direct HTTPS), click the footer metrics strip to inspect **Metrics details**, verify non-zero aggregate speed/RAM/CPU% even with no job selected, close via `X` to confirm tray minimize + ongoing transfers, and launch a second instance to confirm foreground restore.

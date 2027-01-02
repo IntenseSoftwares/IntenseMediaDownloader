@@ -461,22 +461,36 @@ pub fn build_x_cursor_key(
         "x_profile:{}:{}:{}:{}:{}",
         handle.trim().to_ascii_lowercase(),
         mode.as_str(),
-        if include_replies { "replies" } else { "noreplies" },
+        if include_replies {
+            "replies"
+        } else {
+            "noreplies"
+        },
         filter.as_str(),
         pid
     )
 }
 
+struct TweetMediaCtx<'a> {
+    post_id: &'a str,
+    author_handle: Option<&'a str>,
+    published_at: Option<&'a str>,
+    permalink: &'a str,
+    source_relation: &'a str,
+    media_filter: XMediaFilter,
+}
+
 fn extract_media_items_from_tweet(
     media_items: &[Value],
-    post_id: &str,
-    author_handle: Option<&str>,
-    published_at: Option<&str>,
-    permalink: &str,
-    source_relation: &str,
-    media_filter: XMediaFilter,
+    ctx: &TweetMediaCtx<'_>,
     seen_identities: &mut HashSet<String>,
 ) -> Vec<SocialMediaAsset> {
+    let post_id = ctx.post_id;
+    let author_handle = ctx.author_handle;
+    let published_at = ctx.published_at;
+    let permalink = ctx.permalink;
+    let source_relation = ctx.source_relation;
+    let media_filter = ctx.media_filter;
     let mut assets = Vec::new();
     let author_slug = author_handle.unwrap_or("x");
 
@@ -531,10 +545,7 @@ fn extract_media_items_from_tweet(
             {
                 let mut mp4_vars: Vec<(u64, String, Option<String>)> = Vec::new();
                 for v in var_arr {
-                    let ct = v
-                        .get("content_type")
-                        .and_then(|c| c.as_str())
-                        .unwrap_or("");
+                    let ct = v.get("content_type").and_then(|c| c.as_str()).unwrap_or("");
                     let Some(u) = v.get("url").and_then(|x| x.as_str()) else {
                         continue;
                     };
@@ -546,7 +557,7 @@ fn extract_media_items_from_tweet(
                         mp4_vars.push((br, u.to_string(), Some("mp4".to_string())));
                     }
                 }
-                mp4_vars.sort_by(|a, b| b.0.cmp(&a.0));
+                mp4_vars.sort_by_key(|a| std::cmp::Reverse(a.0));
                 for (vi_idx, (br, u, fmt)) in mp4_vars.into_iter().enumerate() {
                     let label = if mtype == "animated_gif" {
                         "GIF (MP4 original)".to_string()
@@ -575,12 +586,15 @@ fn extract_media_items_from_tweet(
             if let Some(best) = variants.first() {
                 if let Some(ref bu) = best.url {
                     let url_id = canonical_media_identity(bu);
-                    if !seen_identities.insert(dedup_key.clone())
-                        || !seen_identities.insert(url_id)
+                    if !seen_identities.insert(dedup_key.clone()) || !seen_identities.insert(url_id)
                     {
                         continue;
                     }
-                    let suffix = if mtype == "animated_gif" { "gif" } else { "vid" };
+                    let suffix = if mtype == "animated_gif" {
+                        "gif"
+                    } else {
+                        "vid"
+                    };
                     let next_idx = assets.len() + 1;
                     assets.push(SocialMediaAsset {
                         index: next_idx,
@@ -711,7 +725,10 @@ fn extract_media_items_from_tweet(
 
 fn unwrap_tweet_node(mut node: &Value) -> Option<&Value> {
     for _ in 0..4 {
-        let ty = node.get("__typename").and_then(|v| v.as_str()).unwrap_or("");
+        let ty = node
+            .get("__typename")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if ty == "TweetTombstone" || ty == "TweetUnavailable" {
             return None;
         }
@@ -728,9 +745,7 @@ fn unwrap_tweet_node(mut node: &Value) -> Option<&Value> {
         }
         break;
     }
-    if node.get("legacy").is_some()
-        || node.get("id_str").is_some()
-        || node.get("rest_id").is_some()
+    if node.get("legacy").is_some() || node.get("id_str").is_some() || node.get("rest_id").is_some()
     {
         Some(node)
     } else {
@@ -747,7 +762,11 @@ fn tweet_user_info(node: &Value) -> (Option<String>, Option<String>, Option<Stri
     let u_legacy = gql_user.and_then(|u| u.get("legacy")).or(legacy_user);
     let name = u_legacy
         .and_then(|u| u.get("name"))
-        .or_else(|| gql_user.and_then(|u| u.get("core")).and_then(|c| c.get("name")))
+        .or_else(|| {
+            gql_user
+                .and_then(|u| u.get("core"))
+                .and_then(|c| c.get("name"))
+        })
         .and_then(|v| v.as_str())
         .map(str::to_string);
     let screen_name = u_legacy
@@ -806,17 +825,28 @@ fn tweet_id_of(node: &Value, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-fn parse_single_tweet_node(
-    raw_node: &Value,
-    original_url: &str,
-    fallback_post_id: &str,
+struct TweetParseCtx<'a> {
+    original_url: &'a str,
+    fallback_post_id: &'a str,
     include_quotes: bool,
     media_filter: XMediaFilter,
-    seen_identities: &mut HashSet<String>,
-    resolution_method: &str,
+    resolution_method: &'a str,
     used_auth: bool,
-    force_relation: Option<&str>,
+    force_relation: Option<&'a str>,
+}
+
+fn parse_single_tweet_node(
+    raw_node: &Value,
+    ctx: &TweetParseCtx<'_>,
+    seen_identities: &mut HashSet<String>,
 ) -> Option<SocialPostPreview> {
+    let original_url = ctx.original_url;
+    let fallback_post_id = ctx.fallback_post_id;
+    let include_quotes = ctx.include_quotes;
+    let media_filter = ctx.media_filter;
+    let resolution_method = ctx.resolution_method;
+    let used_auth = ctx.used_auth;
+    let force_relation = ctx.force_relation;
     let node = unwrap_tweet_node(raw_node)?;
     let legacy = node.get("legacy").unwrap_or(node);
 
@@ -826,17 +856,16 @@ fn parse_single_tweet_node(
         .or_else(|| node.get("retweeted_status"))
     {
         if let Some(rt_node) = unwrap_tweet_node(rt_raw) {
-            return parse_single_tweet_node(
-                rt_node,
+            let rt_ctx = TweetParseCtx {
                 original_url,
                 fallback_post_id,
                 include_quotes,
                 media_filter,
-                seen_identities,
                 resolution_method,
                 used_auth,
-                Some("repost"),
-            );
+                force_relation: Some("repost"),
+            };
+            return parse_single_tweet_node(rt_node, &rt_ctx, seen_identities);
         }
         return None;
     }
@@ -878,16 +907,15 @@ fn parse_single_tweet_node(
     };
 
     let own_media = tweet_media_array(node);
-    let mut assets = extract_media_items_from_tweet(
-        &own_media,
-        &post_id,
-        username.as_deref(),
-        published_at.as_deref(),
-        &permalink,
-        relation,
+    let own_ctx = TweetMediaCtx {
+        post_id: &post_id,
+        author_handle: username.as_deref(),
+        published_at: published_at.as_deref(),
+        permalink: &permalink,
+        source_relation: relation,
         media_filter,
-        seen_identities,
-    );
+    };
+    let mut assets = extract_media_items_from_tweet(&own_media, &own_ctx, seen_identities);
 
     // For quote posts, inspect the quoted post's attachments too without double-counting identical media.
     if include_quotes {
@@ -908,16 +936,16 @@ fn parse_single_tweet_node(
                     None => format!("https://x.com/i/status/{qt_id}"),
                 };
                 let qt_media = tweet_media_array(qt_node);
-                let mut qt_assets = extract_media_items_from_tweet(
-                    &qt_media,
-                    &qt_id,
-                    qt_user.as_deref(),
-                    qt_pub,
-                    &qt_perm,
-                    "quote",
+                let qt_ctx = TweetMediaCtx {
+                    post_id: &qt_id,
+                    author_handle: qt_user.as_deref(),
+                    published_at: qt_pub,
+                    permalink: &qt_perm,
+                    source_relation: "quote",
                     media_filter,
-                    seen_identities,
-                );
+                };
+                let mut qt_assets =
+                    extract_media_items_from_tweet(&qt_media, &qt_ctx, seen_identities);
                 let base_idx = assets.len();
                 for (i, a) in qt_assets.iter_mut().enumerate() {
                     a.index = base_idx + i + 1;
@@ -997,23 +1025,20 @@ pub fn parse_x_syndication_json(
     fallback_post_id: &str,
 ) -> Option<SocialPostPreview> {
     let mut seen = HashSet::new();
-    parse_single_tweet_node(
-        data,
+    let ctx = TweetParseCtx {
         original_url,
         fallback_post_id,
-        true,
-        XMediaFilter::All,
-        &mut seen,
-        "x_public_syndication",
-        false,
-        None,
-    )
+        include_quotes: true,
+        media_filter: XMediaFilter::All,
+        resolution_method: "x_public_syndication",
+        used_auth: false,
+        force_relation: None,
+    };
+    parse_single_tweet_node(data, &ctx, &mut seen)
 }
 
 /// Inspect GraphQL JSON `errors` array and map known X error codes truthfully.
-pub fn classify_x_graphql_errors(
-    data: &Value,
-) -> Option<(SocialErrorKind, Option<u16>, String)> {
+pub fn classify_x_graphql_errors(data: &Value) -> Option<(SocialErrorKind, Option<u16>, String)> {
     let errs = data.get("errors")?.as_array()?;
     if errs.is_empty() {
         return None;
@@ -1071,10 +1096,11 @@ pub fn classify_x_graphql_errors(
     None
 }
 
+type XUserLookupResult =
+    Result<(String, Option<String>, bool), (SocialErrorKind, Option<u16>, String)>;
+
 /// Parses `UserByScreenName` GraphQL response into `(rest_id, screen_name, protected)`.
-pub fn parse_x_user_by_screen_name_json(
-    val: &Value,
-) -> Result<(String, Option<String>, bool), (SocialErrorKind, Option<u16>, String)> {
+pub fn parse_x_user_by_screen_name_json(val: &Value) -> XUserLookupResult {
     if let Some(err) = classify_x_graphql_errors(val) {
         if val.pointer("/data/user/result").is_none() {
             return Err(err);
@@ -1129,11 +1155,12 @@ pub fn parse_x_user_by_screen_name_json(
     Ok((rest_id, screen_name, protected))
 }
 
-fn collect_tweet_items_from_entry(entry: &Value, out_tweets: &mut Vec<Value>, next_cursor: &mut Option<String>) {
-    let entry_id = entry
-        .get("entryId")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+fn collect_tweet_items_from_entry(
+    entry: &Value,
+    out_tweets: &mut Vec<Value>,
+    next_cursor: &mut Option<String>,
+) {
+    let entry_id = entry.get("entryId").and_then(|v| v.as_str()).unwrap_or("");
     let content = entry.get("content").unwrap_or(entry);
     let ctype = content
         .get("entryType")
@@ -1186,19 +1213,29 @@ fn collect_tweet_items_from_entry(entry: &Value, out_tweets: &mut Vec<Value>, ne
     }
 }
 
+pub struct XTimelineParseOpts<'a> {
+    pub mode: XDiscoveryMode,
+    pub include_replies: bool,
+    pub include_quotes: bool,
+    pub media_filter: XMediaFilter,
+    pub resolution_method: &'a str,
+    pub used_auth: bool,
+}
+
 /// Parses an X GraphQL timeline page (`UserMedia`, `UserTweets`, or `UserTweetsAndReplies`).
 /// Preserves chronological page order, filters out avatars/banners/UI chrome, skips deleted/protected
 /// entries cleanly, deduplicates by canonical media identity, and extracts the `Bottom` cursor.
 pub fn parse_x_timeline_page_json(
     val: &Value,
-    mode: XDiscoveryMode,
-    include_replies: bool,
-    include_quotes: bool,
-    media_filter: XMediaFilter,
+    opts: &XTimelineParseOpts<'_>,
     seen_identities: &mut HashSet<String>,
-    resolution_method: &str,
-    used_auth: bool,
 ) -> ParsedXTimelinePage {
+    let mode = opts.mode;
+    let include_replies = opts.include_replies;
+    let include_quotes = opts.include_quotes;
+    let media_filter = opts.media_filter;
+    let resolution_method = opts.resolution_method;
+    let used_auth = opts.used_auth;
     let api_err = classify_x_graphql_errors(val);
     let instructions = val
         .pointer("/data/user/result/timeline/timeline/instructions")
@@ -1271,17 +1308,16 @@ pub fn parse_x_timeline_page_json(
             skipped_count += 1;
             continue;
         }
-        if let Some(prev) = parse_single_tweet_node(
-            node,
-            "",
-            &pid,
+        let tctx = TweetParseCtx {
+            original_url: "",
+            fallback_post_id: &pid,
             include_quotes,
             media_filter,
-            seen_identities,
             resolution_method,
             used_auth,
-            None,
-        ) {
+            force_relation: None,
+        };
+        if let Some(prev) = parse_single_tweet_node(node, &tctx, seen_identities) {
             if prev.media_downloadable && !prev.assets.is_empty() {
                 posts.push(prev);
             }
@@ -1549,10 +1585,13 @@ impl XMediaAdapter {
                 format!("X returned HTTP {status} loading the profile page."),
             ));
         }
-        let html_bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| (SocialErrorKind::NetworkError, None, format!("Failed reading X page: {e}")))?;
+        let html_bytes = resp.bytes().await.map_err(|e| {
+            (
+                SocialErrorKind::NetworkError,
+                None,
+                format!("Failed reading X page: {e}"),
+            )
+        })?;
         let html = String::from_utf8_lossy(&html_bytes[..html_bytes.len().min(MAX_HTML_BYTES)]);
         let Some(js_url) = MAIN_JS_URL_RE.find(&html).map(|m| m.as_str().to_string()) else {
             return Err((
@@ -1570,17 +1609,13 @@ impl XMediaAdapter {
                 2,
             )
             .await;
-        let js_resp = client
-            .get(&js_url)
-            .send()
-            .await
-            .map_err(|e| {
-                (
-                    SocialErrorKind::NetworkError,
-                    None,
-                    format!("Failed fetching X client bundle: {e}"),
-                )
-            })?;
+        let js_resp = client.get(&js_url).send().await.map_err(|e| {
+            (
+                SocialErrorKind::NetworkError,
+                None,
+                format!("Failed fetching X client bundle: {e}"),
+            )
+        })?;
         if !js_resp.status().is_success() {
             return Err((
                 SocialErrorKind::ParserFailure,
@@ -1591,13 +1626,19 @@ impl XMediaAdapter {
                 ),
             ));
         }
-        let js_bytes = js_resp
-            .bytes()
-            .await
-            .map_err(|e| (SocialErrorKind::NetworkError, None, format!("Failed reading X bundle: {e}")))?;
+        let js_bytes = js_resp.bytes().await.map_err(|e| {
+            (
+                SocialErrorKind::NetworkError,
+                None,
+                format!("Failed reading X bundle: {e}"),
+            )
+        })?;
         let js = String::from_utf8_lossy(&js_bytes[..js_bytes.len().min(MAX_JS_BUNDLE_BYTES)]);
 
-        let Some(tok) = WEB_CLIENT_TOKEN_RE.find(&js).map(|m| m.as_str().to_string()) else {
+        let Some(tok) = WEB_CLIENT_TOKEN_RE
+            .find(&js)
+            .map(|m| m.as_str().to_string())
+        else {
             return Err((
                 SocialErrorKind::ParserFailure,
                 None,
@@ -1709,14 +1750,19 @@ impl XMediaAdapter {
         if status == 403 {
             let body = resp.text().await.unwrap_or_default();
             let low = body.to_ascii_lowercase();
-            if low.contains("code\":326") || low.contains("locked") || low.contains("verification") {
+            if low.contains("code\":326") || low.contains("locked") || low.contains("verification")
+            {
                 return Err((
                     SocialErrorKind::ChallengeOrAntiBot,
                     Some(403),
                     "X requires verification in your browser before continuing.".to_string(),
                 ));
             }
-            if low.contains("could not authenticate") || low.contains("expired") || low.contains("code\":32") || low.contains("code\":89") {
+            if low.contains("could not authenticate")
+                || low.contains("expired")
+                || low.contains("code\":32")
+                || low.contains("code\":89")
+            {
                 return Err((
                     SocialErrorKind::LoginRequired,
                     Some(403),
@@ -1754,20 +1800,21 @@ impl XMediaAdapter {
         opts: &XEnumerateOptions,
         settings: &AppSettings,
     ) -> EnumerationPageResult {
-        let emit_prog = |phase: &str, pages: usize, scanned: usize, disc: usize, skip: usize, msg: String| {
-            if let Some(ref cb) = opts.progress_cb {
-                cb(XDiscoveryProgress {
-                    handle: handle.to_string(),
-                    mode: opts.mode.as_str().to_string(),
-                    phase: phase.to_string(),
-                    pages_fetched: pages,
-                    posts_scanned: scanned,
-                    items_discovered: disc,
-                    skipped_count: skip,
-                    message: msg,
-                });
-            }
-        };
+        let emit_prog =
+            |phase: &str, pages: usize, scanned: usize, disc: usize, skip: usize, msg: String| {
+                if let Some(ref cb) = opts.progress_cb {
+                    cb(XDiscoveryProgress {
+                        handle: handle.to_string(),
+                        mode: opts.mode.as_str().to_string(),
+                        phase: phase.to_string(),
+                        pages_fetched: pages,
+                        posts_scanned: scanned,
+                        items_discovered: disc,
+                        skipped_count: skip,
+                        message: msg,
+                    });
+                }
+            };
 
         let Some(cookie_hdr) = self
             .cookies
@@ -1903,7 +1950,14 @@ impl XMediaAdapter {
             .append_pair("features", &user_feats);
 
         let user_json = match self
-            .fetch_graphql_get(&client, &meta, &cookie_hdr, &ct0, user_url.as_str(), settings)
+            .fetch_graphql_get(
+                &client,
+                &meta,
+                &cookie_hdr,
+                &ct0,
+                user_url.as_str(),
+                settings,
+            )
             .await
         {
             Ok(v) => v,
@@ -2063,7 +2117,14 @@ impl XMediaAdapter {
             );
 
             let page_json = match self
-                .fetch_graphql_get(&client, &meta, &cookie_hdr, &ct0, gql_url.as_str(), settings)
+                .fetch_graphql_get(
+                    &client,
+                    &meta,
+                    &cookie_hdr,
+                    &ct0,
+                    gql_url.as_str(),
+                    settings,
+                )
                 .await
             {
                 Ok(v) => v,
@@ -2075,20 +2136,19 @@ impl XMediaAdapter {
             };
             pages_fetched += 1;
 
-            let parsed = parse_x_timeline_page_json(
-                &page_json,
-                opts.mode,
-                opts.include_replies,
-                opts.include_quotes,
-                opts.media_filter,
-                &mut seen_ids,
-                if opts.mode == XDiscoveryMode::MediaTabOnly {
+            let parse_opts = XTimelineParseOpts {
+                mode: opts.mode,
+                include_replies: opts.include_replies,
+                include_quotes: opts.include_quotes,
+                media_filter: opts.media_filter,
+                resolution_method: if opts.mode == XDiscoveryMode::MediaTabOnly {
                     "x_graphql_media_tab"
                 } else {
                     "x_graphql_timeline"
                 },
-                true,
-            );
+                used_auth: true,
+            };
+            let parsed = parse_x_timeline_page_json(&page_json, &parse_opts, &mut seen_ids);
             total_scanned += parsed.posts_scanned;
             total_skipped += parsed.skipped_count;
             all_warnings.extend(parsed.warnings);
@@ -2126,7 +2186,10 @@ impl XMediaAdapter {
             }
 
             let next_c = parsed.next_cursor;
-            if next_c.is_none() || (parsed.posts_scanned == 0 && stale_pages >= 2) || stale_pages >= 4 {
+            if next_c.is_none()
+                || (parsed.posts_scanned == 0 && stale_pages >= 2)
+                || stale_pages >= 4
+            {
                 exhausted = true;
                 cursor = None;
                 break;
@@ -2200,14 +2263,7 @@ impl XMediaAdapter {
             profile_attempts: Vec::new(),
             status_reason,
             error_kind: final_err_kind,
-            progress_phase: Some(
-                if exhausted {
-                    "complete"
-                } else {
-                    "partial"
-                }
-                .to_string(),
-            ),
+            progress_phase: Some(if exhausted { "complete" } else { "partial" }.to_string()),
         }
     }
 
@@ -2262,7 +2318,12 @@ impl XMediaAdapter {
                 "yt-dlp timed out inspecting X post.".to_string(),
             )
         })?
-        .map_err(|e| (SocialErrorKind::NetworkError, format!("Failed running yt-dlp: {e}")))?;
+        .map_err(|e| {
+            (
+                SocialErrorKind::NetworkError,
+                format!("Failed running yt-dlp: {e}"),
+            )
+        })?;
 
         if !out.status.success() && out.stdout.is_empty() {
             let stderr = redact_secrets(&String::from_utf8_lossy(&out.stderr)).to_ascii_lowercase();
@@ -2272,7 +2333,10 @@ impl XMediaAdapter {
                     "X rate-limited this request. Wait and retry later.".to_string(),
                 ));
             }
-            if stderr.contains("locked") || stderr.contains("captcha") || stderr.contains("verification") {
+            if stderr.contains("locked")
+                || stderr.contains("captcha")
+                || stderr.contains("verification")
+            {
                 return Err((
                     SocialErrorKind::ChallengeOrAntiBot,
                     "X requires verification in your browser before this post can be accessed."
@@ -2418,7 +2482,8 @@ impl XMediaAdapter {
                 used_profile_id: None,
                 used_profile_label: None,
                 profile_attempts: Vec::new(),
-                status_reason: err.or_else(|| Some(format!("Resolved {count} media item(s) from post."))),
+                status_reason: err
+                    .or_else(|| Some(format!("Resolved {count} media item(s) from post."))),
                 error_kind: ek,
                 progress_phase: Some("complete".to_string()),
             };
@@ -2699,8 +2764,12 @@ impl MediaPageAdapter for XMediaAdapter {
                             .await
                         {
                             Ok(prev) => {
-                                self.cookies
-                                    .mark_profile_outcome(&prof.profile_id, "working", true, None);
+                                self.cookies.mark_profile_outcome(
+                                    &prof.profile_id,
+                                    "working",
+                                    true,
+                                    None,
+                                );
                                 self.logs.info(
                                     "social",
                                     format!(
@@ -2746,7 +2815,8 @@ impl MediaPageAdapter for XMediaAdapter {
         settings: &AppSettings,
         _use_auth: bool,
     ) -> EnumerationPageResult {
-        let mode = XDiscoveryMode::from_input(None, &detected.normalized_url, detected.is_profile_url);
+        let mode =
+            XDiscoveryMode::from_input(None, &detected.normalized_url, detected.is_profile_url);
         let filter = XMediaFilter::from_str_opt(Some(&settings.x_default_media_filter));
         self.enumerate_profile(
             detected,
@@ -2809,13 +2879,22 @@ mod tests {
             upgrade_x_image_to_orig("https://pbs.twimg.com/media/AbCdEf.jpg?name=medium"),
             "https://pbs.twimg.com/media/AbCdEf.jpg?name=orig"
         );
-        let u2 = upgrade_x_image_to_orig("https://pbs.twimg.com/media/AbCdEf?format=png&name=small");
+        let u2 =
+            upgrade_x_image_to_orig("https://pbs.twimg.com/media/AbCdEf?format=png&name=small");
         assert!(u2.contains("format=png") && u2.contains("name=orig"));
 
-        assert!(is_x_avatar_or_chrome_url("https://pbs.twimg.com/profile_images/12345/avatar_400x400.jpg"));
-        assert!(is_x_avatar_or_chrome_url("https://pbs.twimg.com/profile_banners/12345/banner"));
-        assert!(is_x_avatar_or_chrome_url("https://abs.twimg.com/sticky/default_profile_images/default_profile_normal.png"));
-        assert!(!is_x_avatar_or_chrome_url("https://pbs.twimg.com/media/RealPhoto.jpg?name=orig"));
+        assert!(is_x_avatar_or_chrome_url(
+            "https://pbs.twimg.com/profile_images/12345/avatar_400x400.jpg"
+        ));
+        assert!(is_x_avatar_or_chrome_url(
+            "https://pbs.twimg.com/profile_banners/12345/banner"
+        ));
+        assert!(is_x_avatar_or_chrome_url(
+            "https://abs.twimg.com/sticky/default_profile_images/default_profile_normal.png"
+        ));
+        assert!(!is_x_avatar_or_chrome_url(
+            "https://pbs.twimg.com/media/RealPhoto.jpg?name=orig"
+        ));
     }
 
     #[test]
@@ -2866,14 +2945,26 @@ mod tests {
                 }
             ]
         });
-        let prev = parse_x_syndication_json(&sample, "https://x.com/testuser/status/1888999000111", "1888999000111").unwrap();
+        let prev = parse_x_syndication_json(
+            &sample,
+            "https://x.com/testuser/status/1888999000111",
+            "1888999000111",
+        )
+        .unwrap();
         assert!(prev.media_downloadable);
         assert_eq!(prev.assets.len(), 3);
         assert_eq!(prev.assets[0].media_kind.as_deref(), Some("image"));
-        assert!(prev.assets[0].media_url.as_deref().unwrap().contains("name=orig"));
+        assert!(prev.assets[0]
+            .media_url
+            .as_deref()
+            .unwrap()
+            .contains("name=orig"));
         assert_eq!(prev.assets[1].media_kind.as_deref(), Some("gif"));
         assert_eq!(prev.assets[2].media_kind.as_deref(), Some("video"));
-        assert_eq!(prev.assets[2].media_url.as_deref(), Some("https://video.twimg.com/high.mp4"));
+        assert_eq!(
+            prev.assets[2].media_url.as_deref(),
+            Some("https://video.twimg.com/high.mp4")
+        );
     }
 
     #[test]
@@ -2993,53 +3084,220 @@ mod tests {
 
         // Without replies
         let mut seen = HashSet::new();
-        let page = parse_x_timeline_page_json(
-            &fixture,
-            XDiscoveryMode::AllPostsAndReposts,
-            false,
-            true,
-            XMediaFilter::All,
-            &mut seen,
-            "x_graphql_timeline",
-            true,
-        );
+        let no_rep_opts = XTimelineParseOpts {
+            mode: XDiscoveryMode::AllPostsAndReposts,
+            include_replies: false,
+            include_quotes: true,
+            media_filter: XMediaFilter::All,
+            resolution_method: "x_graphql_timeline",
+            used_auth: true,
+        };
+        let page = parse_x_timeline_page_json(&fixture, &no_rep_opts, &mut seen);
         assert_eq!(page.posts.len(), 2);
-        assert_eq!(page.posts[0].assets[0].source_relation.as_deref(), Some("original"));
-        assert_eq!(page.posts[1].assets[0].source_relation.as_deref(), Some("repost"));
+        assert_eq!(
+            page.posts[0].assets[0].source_relation.as_deref(),
+            Some("original")
+        );
+        assert_eq!(
+            page.posts[1].assets[0].source_relation.as_deref(),
+            Some("repost")
+        );
         assert_eq!(page.posts[1].post_id, "99");
         assert_eq!(page.skipped_count, 1);
         assert_eq!(page.next_cursor.as_deref(), Some("CURSOR_PAGE_2"));
 
         // With replies included
         let mut seen2 = HashSet::new();
-        let with_rep = parse_x_timeline_page_json(
-            &fixture,
-            XDiscoveryMode::AllPostsAndReposts,
-            true,
-            true,
-            XMediaFilter::All,
-            &mut seen2,
-            "x_graphql_timeline",
-            true,
-        );
+        let rep_opts = XTimelineParseOpts {
+            include_replies: true,
+            ..no_rep_opts
+        };
+        let with_rep = parse_x_timeline_page_json(&fixture, &rep_opts, &mut seen2);
         assert_eq!(with_rep.posts.len(), 3);
-        assert_eq!(with_rep.posts[2].assets[0].source_relation.as_deref(), Some("reply"));
+        assert_eq!(
+            with_rep.posts[2].assets[0].source_relation.as_deref(),
+            Some("reply")
+        );
 
         // Cursor key uses opaque ID only
-        let ck = build_x_cursor_key("NASA", XDiscoveryMode::MediaTabOnly, false, XMediaFilter::Images, Some("ck_abc123"));
-        assert_eq!(ck, "x_profile:nasa:media_tab_only:noreplies:images:ck_abc123");
+        let ck = build_x_cursor_key(
+            "NASA",
+            XDiscoveryMode::MediaTabOnly,
+            false,
+            XMediaFilter::Images,
+            Some("ck_abc123"),
+        );
+        assert_eq!(
+            ck,
+            "x_profile:nasa:media_tab_only:noreplies:images:ck_abc123"
+        );
     }
 
     #[test]
     fn classifies_x_graphql_errors_truthfully() {
-        let rate_err = serde_json::json!({ "errors": [{ "code": 88, "message": "Rate limit exceeded" }] });
-        assert_eq!(classify_x_graphql_errors(&rate_err).unwrap().0, SocialErrorKind::RateLimited);
+        let rate_err =
+            serde_json::json!({ "errors": [{ "code": 88, "message": "Rate limit exceeded" }] });
+        assert_eq!(
+            classify_x_graphql_errors(&rate_err).unwrap().0,
+            SocialErrorKind::RateLimited
+        );
 
         let auth_err = serde_json::json!({ "errors": [{ "code": 89, "message": "Invalid or expired token" }] });
-        assert_eq!(classify_x_graphql_errors(&auth_err).unwrap().0, SocialErrorKind::LoginRequired);
+        assert_eq!(
+            classify_x_graphql_errors(&auth_err).unwrap().0,
+            SocialErrorKind::LoginRequired
+        );
 
-        let chall_err = serde_json::json!({ "errors": [{ "code": 326, "message": "To protect our users" }] });
-        assert_eq!(classify_x_graphql_errors(&chall_err).unwrap().0, SocialErrorKind::ChallengeOrAntiBot);
+        let chall_err =
+            serde_json::json!({ "errors": [{ "code": 326, "message": "To protect our users" }] });
+        assert_eq!(
+            classify_x_graphql_errors(&chall_err).unwrap().0,
+            SocialErrorKind::ChallengeOrAntiBot
+        );
+    }
+
+    #[test]
+    fn media_tab_module_grid_deduplicates_across_pages_and_respects_filter() {
+        let page1: Value = serde_json::from_str(
+            r#"{
+              "data": {
+                "user": {
+                  "result": {
+                    "timeline_v2": {
+                      "timeline": {
+                        "instructions": [{
+                          "type": "TimelineAddEntries",
+                          "entries": [
+                            {
+                              "entryId": "profile-grid-0",
+                              "content": {
+                                "entryType": "TimelineTimelineModule",
+                                "items": [{
+                                  "entryId": "profile-grid-0-tweet-201",
+                                  "item": {
+                                    "itemContent": {
+                                      "tweet_results": {
+                                        "result": {
+                                          "rest_id": "201",
+                                          "core": { "user_results": { "result": { "legacy": { "name": "Creator", "screen_name": "creator" } } } },
+                                          "legacy": {
+                                            "id_str": "201",
+                                            "full_text": "Photo + video",
+                                            "extended_entities": {
+                                              "media": [
+                                                { "type": "photo", "media_key": "3_201a", "media_url_https": "https://pbs.twimg.com/media/Grid201A.jpg" },
+                                                { "type": "video", "media_key": "7_201b", "media_url_https": "https://pbs.twimg.com/ext_tw_video_thumb/201b.jpg", "video_info": { "variants": [{ "content_type": "video/mp4", "bitrate": 832000, "url": "https://video.twimg.com/ext_tw_video/201b.mp4" }] } }
+                                              ]
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }]
+                              }
+                            },
+                            {
+                              "entryId": "cursor-bottom-1",
+                              "content": { "entryType": "TimelineTimelineCursor", "cursorType": "Bottom", "value": "CUR_MEDIA_2" }
+                            }
+                          ]
+                        }]
+                      }
+                    }
+                  }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        let page2: Value = serde_json::from_str(
+            r#"{
+              "data": {
+                "user": {
+                  "result": {
+                    "timeline_v2": {
+                      "timeline": {
+                        "instructions": [{
+                          "type": "TimelineAddToModule",
+                          "moduleItems": [
+                            {
+                              "entryId": "profile-grid-0-tweet-201-dup",
+                              "item": {
+                                "itemContent": {
+                                  "tweet_results": {
+                                    "result": {
+                                      "rest_id": "201",
+                                      "legacy": {
+                                        "id_str": "201",
+                                        "extended_entities": {
+                                          "media": [
+                                            { "type": "photo", "media_key": "3_201a", "media_url_https": "https://pbs.twimg.com/media/Grid201A.jpg" }
+                                          ]
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                            {
+                              "entryId": "profile-grid-0-tweet-202",
+                              "item": {
+                                "itemContent": {
+                                  "tweet_results": {
+                                    "result": {
+                                      "rest_id": "202",
+                                      "legacy": {
+                                        "id_str": "202",
+                                        "extended_entities": {
+                                          "media": [
+                                            { "type": "photo", "media_key": "3_202a", "media_url_https": "https://pbs.twimg.com/media/Grid202A.png" }
+                                          ]
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        }]
+                      }
+                    }
+                  }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let mut seen = HashSet::new();
+        let opts = XTimelineParseOpts {
+            mode: XDiscoveryMode::MediaTabOnly,
+            include_replies: false,
+            include_quotes: true,
+            media_filter: XMediaFilter::Images,
+            resolution_method: "x_graphql_media_tab",
+            used_auth: true,
+        };
+        let p1 = parse_x_timeline_page_json(&page1, &opts, &mut seen);
+        assert_eq!(p1.posts.len(), 1);
+        assert_eq!(
+            p1.posts[0].assets.len(),
+            1,
+            "video must be excluded when Images filter is active"
+        );
+        assert_eq!(p1.next_cursor.as_deref(), Some("CUR_MEDIA_2"));
+
+        let p2 = parse_x_timeline_page_json(&page2, &opts, &mut seen);
+        assert_eq!(
+            p2.posts.len(),
+            1,
+            "duplicate media from page 1 must be skipped on page 2"
+        );
+        assert_eq!(p2.posts[0].post_id, "202");
+        assert!(p2.next_cursor.is_none());
     }
 
     #[tokio::test]
@@ -3078,13 +3336,22 @@ mod tests {
             op_user_tweets: Some("op_tweets".to_string()),
             op_user_tweets_and_replies: Some("op_replies".to_string()),
         };
-        let mut settings = AppSettings::default();
-        settings.social_min_request_interval_ms = 0;
+        let settings = AppSettings {
+            social_min_request_interval_ms: 0,
+            ..Default::default()
+        };
 
         // 401 -> LoginRequired & SHOULD rotate
         let u401 = serve_once(401, "", r#"{"errors":[{"code":89}]}"#).await;
         let (k401, st401, m401) = adapter
-            .fetch_graphql_get(&client, &meta, "auth_token=fake", "ct0_fake", &u401, &settings)
+            .fetch_graphql_get(
+                &client,
+                &meta,
+                "auth_token=fake",
+                "ct0_fake",
+                &u401,
+                &settings,
+            )
             .await
             .unwrap_err();
         assert_eq!(k401, SocialErrorKind::LoginRequired);
@@ -3092,9 +3359,21 @@ mod tests {
         assert!(should_rotate_cookie_profile(k401, st401, &m401));
 
         // 403 code 32 -> confirmed session rejection & SHOULD rotate
-        let u403_auth = serve_once(403, "", r#"{"errors":[{"code":32,"message":"Could not authenticate you"}]}"#).await;
+        let u403_auth = serve_once(
+            403,
+            "",
+            r#"{"errors":[{"code":32,"message":"Could not authenticate you"}]}"#,
+        )
+        .await;
         let (k403a, st403a, m403a) = adapter
-            .fetch_graphql_get(&client, &meta, "auth_token=fake", "ct0_fake", &u403_auth, &settings)
+            .fetch_graphql_get(
+                &client,
+                &meta,
+                "auth_token=fake",
+                "ct0_fake",
+                &u403_auth,
+                &settings,
+            )
             .await
             .unwrap_err();
         assert_eq!(k403a, SocialErrorKind::LoginRequired);
@@ -3103,16 +3382,35 @@ mod tests {
         // 403 generic -> PrivateContent & MUST NOT rotate
         let u403_gen = serve_once(403, "", r#"{"errors":[{"message":"Forbidden"}]}"#).await;
         let (k403g, st403g, m403g) = adapter
-            .fetch_graphql_get(&client, &meta, "auth_token=fake", "ct0_fake", &u403_gen, &settings)
+            .fetch_graphql_get(
+                &client,
+                &meta,
+                "auth_token=fake",
+                "ct0_fake",
+                &u403_gen,
+                &settings,
+            )
             .await
             .unwrap_err();
         assert_eq!(k403g, SocialErrorKind::PrivateContent);
         assert!(!should_rotate_cookie_profile(k403g, st403g, &m403g));
 
         // 403 challenge (code 326) -> ChallengeOrAntiBot & MUST NOT rotate
-        let u403_ch = serve_once(403, "", r#"{"errors":[{"code":326,"message":"Account temporarily locked"}]}"#).await;
+        let u403_ch = serve_once(
+            403,
+            "",
+            r#"{"errors":[{"code":326,"message":"Account temporarily locked"}]}"#,
+        )
+        .await;
         let (k403c, st403c, m403c) = adapter
-            .fetch_graphql_get(&client, &meta, "auth_token=fake", "ct0_fake", &u403_ch, &settings)
+            .fetch_graphql_get(
+                &client,
+                &meta,
+                "auth_token=fake",
+                "ct0_fake",
+                &u403_ch,
+                &settings,
+            )
             .await
             .unwrap_err();
         assert_eq!(k403c, SocialErrorKind::ChallengeOrAntiBot);
@@ -3121,7 +3419,14 @@ mod tests {
         // 429 rate limit -> RateLimited & MUST NOT rotate (and respects Retry-After)
         let u429 = serve_once(429, "Retry-After: 45\r\n", r#"{"errors":[{"code":88}]}"#).await;
         let (k429, st429, m429) = adapter
-            .fetch_graphql_get(&client, &meta, "auth_token=fake", "ct0_fake", &u429, &settings)
+            .fetch_graphql_get(
+                &client,
+                &meta,
+                "auth_token=fake",
+                "ct0_fake",
+                &u429,
+                &settings,
+            )
             .await
             .unwrap_err();
         assert_eq!(k429, SocialErrorKind::RateLimited);

@@ -27,11 +27,19 @@ All notable changes to **Intense Media Downloader** are documented here.
 - **Footer CPU disappearance & 0 B/s speed during active downloads (`src-tauri/src/telemetry.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/pipeline.rs`, `src-tauri/src/social/service.rs`, `src-tauri/src/direct_dl.rs`, `src-tauri/src/universal_service.rs`, `src-tauri/src/deps.rs`, `src-tauri/src/updater.rs`):**
   - Fixed permanent CPU disappearance after child processes (`yt-dlp`, `ffmpeg`, WebView2) exited by tracking per-PID CPU counters instead of comparing the sum against a monotonic peak; missing CPU now shows `—` with an explanatory tooltip instead of silently disappearing.
   - Wired `AppTransferMeter` + `begin_transfer()` RAII guards across all download subsystems, handled `yt-dlp` multi-stream byte counter resets, primed CPU baseline at startup, and honored `metrics_sample_interval_ms` (default `1000 ms`).
-- **Generic HTTP 403 cookie rotation safety (`src-tauri/src/social/x_provider.rs`):** Classified generic HTTP 403 responses without explicit session-expiry evidence as `SocialErrorKind::PrivateContent` so backup cookie profiles are not rotated unnecessarily.
+- **Generic HTTP 403 cookie rotation safety (`src-tauri/src/social/x_provider.rs`):** Classified generic HTTP 403 responses without explicit session-expiry evidence as `SocialErrorKind::PrivateContent` without `"expired"` wording so backup cookie profiles are not rotated unnecessarily.
+- **X URL routing guard in `SocialView.svelte`:** Tightened **Media Page / Paginated Gallery** routing regex to match `x.com`, `twitter.com`, `mobile.twitter.com`, `fxtwitter.com`, `vxtwitter.com` (with or without trailing slash), and `t.co` short links.
+- **Test suite reliability & lint cleanup (`src-tauri/src/bulk_import.rs`, `src-tauri/tests/ytm_catalogue_upgrade.rs`, `src-tauri/src/social/x_provider.rs`):**
+  - Replaced the missing untracked local ZIP fixture dependency in `regression_fixture_chatexport_zip_extracts_all_15_in_order` with a deterministic in-test synthetic 15-entry Telegram ZIP fixture (zero private user data).
+  - Updated the stale `sound_volume_percent` assertion in `qualifier_and_notification_settings_invariants` from `60` to the documented product default `70` (matching `settings.rs`, `notifications.rs`, `App.svelte`, and `SettingsView.svelte`).
+  - Added `media_tab_module_grid_deduplicates_across_pages_and_respects_filter` synthetic fixture test, formatted `x_provider.rs` with `rustfmt`, and cleared all 6 Clippy style lints in `x_provider.rs`.
 - **Dropdown / select visual consistency across the entire UI (`src/components/CustomSelect.svelte`, `src/app.css`, all views & dialogs):** Replaced every remaining native `<select>` element in `src/` with the rounded, theme-aware, portal-positioned `CustomSelect` supporting Light, Dark, Liquid Glass, all accent palettes, `forced-colors` high contrast, reduced motion, keyboard navigation, type-to-search, and ARIA roles.
 
 ### Changed
 - **Version synchronized to `7.0.1`** across all Windows and Android project files (`versionCode 70001` for both Android editions).
+
+### Notes
+- X account enumeration and error/rotation behavior are verified with deterministic synthetic fixtures and local mock HTTP tests; live owner-authorized X account testing and interactive Windows GUI inspection remain manual checks (see `docs/TESTING.md`).
 
 ### Security
 - Reinforced cookie profile domain scoping, single ephemeral RAII-wiped cookie files per child process, secret redaction in profile attempt diagnostics, and zero credential persistence in logs/SQLite/source.

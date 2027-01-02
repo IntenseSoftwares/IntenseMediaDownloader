@@ -1862,11 +1862,38 @@ mod tests {
 
     #[test]
     fn regression_fixture_chatexport_zip_extracts_all_15_in_order() {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join("ChatExport_2026-12-29.zip");
-        assert!(fixture.is_file(), "Missing fixture: {}", fixture.display());
+        // Build a deterministic synthetic Telegram Desktop export ZIP so this test
+        // never depends on a developer's untracked local export or private user data.
+        let tmp = tempfile::tempdir().unwrap();
+        let fixture = tmp.path().join("synthetic_chatexport_15.zip");
+
+        let mut page1 = String::from(
+            r#"<!doctype html><html><body><div class="page_header"><div class="content"><div class="text bold">Download songs</div></div></div><div class="history"><div class="message service"><div class="body details">29 December 2026</div></div>"#,
+        );
+        let mut page2 = String::from(r#"<!doctype html><html><body><div class="history">"#);
+
+        for (i, url) in EXPECTED_15_URLS.iter().enumerate() {
+            let minute = i;
+            let msg = format!(
+                r#"<div class="message default"><div class="body"><div class="date" title="29.12.2026 10:{minute:02}:00 UTC+00:00">10:{minute:02}</div><div class="text"><a href="{url}">{url}</a></div></div></div>"#
+            );
+            if i < 8 {
+                page1.push_str(&msg);
+            } else {
+                page2.push_str(&msg);
+            }
+        }
+        page1.push_str("</div></body></html>");
+        page2.push_str("</div></body></html>");
+
+        write_zip(
+            &fixture,
+            &[
+                ("ChatExport_synthetic/messages2.html", page2.as_bytes()),
+                ("ChatExport_synthetic/messages.html", page1.as_bytes()),
+                ("ChatExport_synthetic/js/script.js", b"alert('ignored')"),
+            ],
+        );
 
         let res = extract_from_path(
             &fixture,
