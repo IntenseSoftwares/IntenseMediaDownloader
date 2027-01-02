@@ -107,8 +107,8 @@ impl UniversalService {
     }
 
     pub async fn sync_limits(&self, settings: &AppSettings) {
-        let dl_lim = settings.concurrency.clamp(1, 8);
-        let cv_lim = settings.max_concurrent_conversions.clamp(1, 4);
+        let dl_lim = settings.concurrency.clamp(1, 12);
+        let cv_lim = settings.max_concurrent_conversions.clamp(1, 6);
         *self.download_sem.write().await = Arc::new(Semaphore::new(dl_lim));
         *self.convert_sem.write().await = Arc::new(Semaphore::new(cv_lim));
     }
@@ -1016,6 +1016,10 @@ async fn download_http_universal(
 
         let existing_len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
         let mut req = client.get(&url_str);
+        // Verified Pixiv CDN hosts require a Referer header; NEVER forward session cookies to CDNs.
+        if crate::art_gallery::is_pximg_cdn_host(&url_str) {
+            req = req.header(reqwest::header::REFERER, "https://www.pixiv.net/");
+        }
         if existing_len > 0 && job.accepts_ranges {
             req = req.header(RANGE, format!("bytes={existing_len}-"));
         }
@@ -1062,10 +1066,13 @@ async fn download_http_universal(
                 .await
                 .map_err(|e| e.to_string())?
         };
+        let chunk_buf_bytes = settings.stream_chunk_kb.clamp(16, 512) * 1024;
+        let mut write_buf: Vec<u8> = Vec::with_capacity(chunk_buf_bytes);
         let _tx_guard = svc.meter().map(|m| m.begin_transfer());
         let mut downloaded = if resuming { existing_len } else { 0 };
         let start = Instant::now();
         let mut last_emit = Instant::now();
+        let emit_interval = Duration::from_millis(settings.ui_refresh_interval_ms.clamp(150, 1000));
         let mut stream = resp.bytes_stream();
         let mut failed_mid = false;
 
@@ -1075,7 +1082,14 @@ async fn download_http_universal(
                     if changed.is_ok() {
                         let sig = control.borrow().clone();
                         match sig {
-                            ControlSignal::Paused => { let _ = file.flush().await; return Err("__PAUSED__".into()); }
+                            ControlSignal::Paused => {
+                                if !write_buf.is_empty() {
+                                    let _ = file.write_all(&write_buf).await;
+                                    write_buf.clear();
+                                }
+                                let _ = file.flush().await;
+                                return Err("__PAUSED__".into());
+                            }
                             ControlSignal::Cancelled => { drop(file); return Err("__CANCELLED__".into()); }
                             ControlSignal::Running => {}
                         }
@@ -1091,13 +1105,17 @@ async fn download_http_universal(
                                     return Err(format!("Download aborted: exceeded configured limit of {} MB.", limit / (1024 * 1024)));
                                 }
                             }
-                            file.write_all(&bytes).await.map_err(|e| e.to_string())?;
+                            write_buf.extend_from_slice(&bytes);
+                            if write_buf.len() >= chunk_buf_bytes {
+                                file.write_all(&write_buf).await.map_err(|e| e.to_string())?;
+                                write_buf.clear();
+                            }
                             let n = bytes.len() as u64;
                             downloaded += n;
                             if let Some(m) = svc.meter() {
                                 m.add_download_bytes(n);
                             }
-                            if last_emit.elapsed() >= Duration::from_millis(200) {
+                            if last_emit.elapsed() >= emit_interval {
                                 let elapsed = start.elapsed().as_secs_f64().max(0.05);
                                 let bps = ((downloaded - if resuming { existing_len } else { 0 }) as f64) / elapsed;
                                 job.downloaded_bytes = downloaded;
@@ -1114,11 +1132,21 @@ async fn download_http_universal(
                             }
                         }
                         Some(Err(e)) => {
+                            if !write_buf.is_empty() {
+                                let _ = file.write_all(&write_buf).await;
+                                write_buf.clear();
+                            }
                             last_err = format!("Stream interrupted: {e}");
                             failed_mid = true;
                             break;
                         }
-                        None => break,
+                        None => {
+                            if !write_buf.is_empty() {
+                                file.write_all(&write_buf).await.map_err(|e| e.to_string())?;
+                                write_buf.clear();
+                            }
+                            break;
+                        }
                     }
                 }
             }

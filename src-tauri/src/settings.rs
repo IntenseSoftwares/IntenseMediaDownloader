@@ -209,7 +209,8 @@ pub struct AppSettings {
     // v7.0.0: X & Generic public media-page adapters
     pub x_public_only: bool,
     pub x_max_profile_items: usize,
-    pub x_default_media_filter: String, // "all" | "images" | "videos"
+    pub x_max_pages: usize,
+    pub x_default_media_filter: String, // "all" | "images" | "videos" | "gifs"
     pub x_folder_template: String,
     pub active_x_cookie_profile_id: Option<String>,
     pub generic_page_max_items: usize,
@@ -217,6 +218,16 @@ pub struct AppSettings {
     pub generic_page_concurrency: usize,
     pub generic_page_host_cooldown_ms: u64,
     pub generic_page_folder_template: String,
+
+    // v7.1.0: Per-device resource profile, art galleries & bounded tuning
+    pub resource_profile: String, // "battery_saver" | "balanced" | "performance" | "max_throughput" | "custom"
+    pub resource_profile_prompted_v710: bool,
+    pub thumbnail_prefetch_count: usize,
+    pub thumbnail_max_px: u32,
+    pub db_write_batch_size: usize,
+    pub stream_chunk_kb: usize,
+    pub pixiv_max_works: usize,
+    pub pixiv_save_metadata_sidecar: bool,
 }
 
 impl Default for AppSettings {
@@ -353,7 +364,7 @@ impl Default for AppSettings {
             social_max_retries: 3,
             social_concurrency: 2,
             social_default_image_format: "original".to_string(),
-            social_default_image_quality: 90,
+            social_default_image_quality: 100,
             social_default_video_format: "original".to_string(),
             social_default_video_resolution: "best".to_string(),
             social_folder_template: "{platform}/{author}/{date}_{post_id}".to_string(),
@@ -377,9 +388,9 @@ impl Default for AppSettings {
             show_footer_speed: true,
             show_footer_ram: true,
             show_footer_cpu: true,
-            metrics_sample_interval_ms: 1000,
+            metrics_sample_interval_ms: 2000,
             thumbnail_cache_mb: 64,
-            ui_refresh_interval_ms: 250,
+            ui_refresh_interval_ms: 400,
 
             high_contrast: false,
             reduced_motion: false,
@@ -388,30 +399,40 @@ impl Default for AppSettings {
             dep_auto_prompt_missing: true,
 
             x_public_only: false,
-            x_max_profile_items: 200,
+            x_max_profile_items: 500,
+            x_max_pages: 100,
             x_default_media_filter: "all".to_string(),
             x_folder_template: "x/{author}/{date}_{post_id}".to_string(),
             active_x_cookie_profile_id: None,
-            generic_page_max_items: 200,
-            generic_page_max_pages: 20,
-            generic_page_concurrency: 2,
-            generic_page_host_cooldown_ms: 1200,
+            generic_page_max_items: 500,
+            generic_page_max_pages: 50,
+            generic_page_concurrency: 3,
+            generic_page_host_cooldown_ms: 1000,
             generic_page_folder_template: "media/{author}/{date}_{post_id}".to_string(),
+
+            resource_profile: "balanced".to_string(),
+            resource_profile_prompted_v710: false,
+            thumbnail_prefetch_count: 12,
+            thumbnail_max_px: 480,
+            db_write_batch_size: 25,
+            stream_chunk_kb: 64,
+            pixiv_max_works: 200,
+            pixiv_save_metadata_sidecar: false,
         }
     }
 }
 
 impl AppSettings {
     pub fn validate(&mut self) {
-        self.concurrency = self.concurrency.clamp(1, 8);
-        self.playlist_concurrency = self.playlist_concurrency.clamp(1, 6);
-        self.max_concurrent_conversions = self.max_concurrent_conversions.clamp(1, 4);
+        self.concurrency = self.concurrency.clamp(1, 12);
+        self.playlist_concurrency = self.playlist_concurrency.clamp(1, 8);
+        self.max_concurrent_conversions = self.max_concurrent_conversions.clamp(1, 6);
         self.universal_max_download_mb = self.universal_max_download_mb.min(102_400);
         self.social_preview_cache_ttl_minutes = self.social_preview_cache_ttl_minutes.clamp(5, 1440);
         self.social_min_request_interval_ms = self.social_min_request_interval_ms.clamp(300, 10_000);
         self.social_oembed_max_per_hour = self.social_oembed_max_per_hour.clamp(10, 1000);
         self.social_max_retries = self.social_max_retries.clamp(0, 6);
-        self.social_concurrency = self.social_concurrency.clamp(1, 4);
+        self.social_concurrency = self.social_concurrency.clamp(1, 6);
         self.social_default_image_quality = self.social_default_image_quality.clamp(1, 100);
         if self.social_folder_template.trim().is_empty() {
             self.social_folder_template = "{platform}/{author}/{date}_{post_id}".to_string();
@@ -525,20 +546,37 @@ impl AppSettings {
         self.thumbnail_cache_mb = self.thumbnail_cache_mb.clamp(16, 512);
         self.ui_refresh_interval_ms = self.ui_refresh_interval_ms.clamp(100, 2000);
         self.ui_scale_percent = self.ui_scale_percent.clamp(90, 150);
-        self.x_max_profile_items = self.x_max_profile_items.clamp(10, 5000);
+        self.x_max_profile_items = self.x_max_profile_items.clamp(10, 10_000);
+        self.x_max_pages = self.x_max_pages.clamp(1, 500);
         if !["all", "images", "videos", "gifs"].contains(&self.x_default_media_filter.as_str()) {
             self.x_default_media_filter = "all".to_string();
         }
         if self.x_folder_template.trim().is_empty() {
             self.x_folder_template = "x/{author}/{date}_{post_id}".to_string();
         }
-        self.generic_page_max_items = self.generic_page_max_items.clamp(10, 5000);
-        self.generic_page_max_pages = self.generic_page_max_pages.clamp(1, 200);
-        self.generic_page_concurrency = self.generic_page_concurrency.clamp(1, 6);
+        self.generic_page_max_items = self.generic_page_max_items.clamp(10, 10_000);
+        self.generic_page_max_pages = self.generic_page_max_pages.clamp(1, 500);
+        self.generic_page_concurrency = self.generic_page_concurrency.clamp(1, 8);
         self.generic_page_host_cooldown_ms = self.generic_page_host_cooldown_ms.clamp(250, 15_000);
         if self.generic_page_folder_template.trim().is_empty() {
             self.generic_page_folder_template = "media/{author}/{date}_{post_id}".to_string();
         }
+        if ![
+            "battery_saver",
+            "balanced",
+            "performance",
+            "max_throughput",
+            "custom",
+        ]
+        .contains(&self.resource_profile.as_str())
+        {
+            self.resource_profile = "balanced".to_string();
+        }
+        self.thumbnail_prefetch_count = self.thumbnail_prefetch_count.clamp(2, 64);
+        self.thumbnail_max_px = self.thumbnail_max_px.clamp(160, 1920);
+        self.db_write_batch_size = self.db_write_batch_size.clamp(1, 200);
+        self.stream_chunk_kb = self.stream_chunk_kb.clamp(16, 512);
+        self.pixiv_max_works = self.pixiv_max_works.clamp(1, 5000);
     }
 
     /// Overlay compatible fields from legacy SpotifYT `settings.json` JSON value.
@@ -729,5 +767,35 @@ impl SettingsManager {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_image_quality_is_100_and_upgrade_preserves_existing_preference() {
+        let fresh = AppSettings::default();
+        assert_eq!(fresh.social_default_image_quality, 100);
+        assert_eq!(fresh.resource_profile, "balanced");
+        assert!(!fresh.resource_profile_prompted_v710);
+        assert_eq!(fresh.x_max_profile_items, 500);
+        assert_eq!(fresh.generic_page_max_items, 500);
+        assert_eq!(fresh.generic_page_max_pages, 50);
+
+        // Existing persisted quality (e.g. 82) must survive deserialization on upgrade.
+        let legacy_json = r#"{"social_default_image_quality": 82, "x_max_profile_items": 200}"#;
+        let mut upgraded: AppSettings = serde_json::from_str(legacy_json).unwrap();
+        upgraded.validate();
+        assert_eq!(upgraded.social_default_image_quality, 82);
+        assert_eq!(upgraded.x_max_profile_items, 200);
+        // Missing v7.1.0 fields default cleanly.
+        assert_eq!(upgraded.resource_profile, "balanced");
+        assert_eq!(upgraded.stream_chunk_kb, 64);
+
+        // Missing image quality field defaults to 100.
+        let missing_q: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing_q.social_default_image_quality, 100);
     }
 }

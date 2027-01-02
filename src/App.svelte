@@ -17,6 +17,7 @@
   import SendToDeviceModal from './components/SendToDeviceModal.svelte';
   import TutorialOverlay from './components/TutorialOverlay.svelte';
   import WelcomeTutorialModal from './components/WelcomeTutorialModal.svelte';
+  import ResourceProfileModal from './components/ResourceProfileModal.svelte';
   import MusicVideoView from './views/MusicVideoView.svelte';
   import BulkImportView from './views/BulkImportView.svelte';
   import SocialView from './views/SocialView.svelte';
@@ -68,10 +69,12 @@
     DependencyReport,
     DeviceConnectStatus,
     DirectDownloadJob,
+    HardwareProfileRecommendation,
     JobProgressLite,
     MatchCandidate,
     NotificationChannel,
     NotifyEventPayload,
+    ResourceProfileId,
     SessionManifest,
     SocialBatchRecord,
     SocialDownloadJob,
@@ -153,6 +156,9 @@
     last_tutorial_version: null,
   });
   let showWelcomeModal = $state(false);
+  let showResourceProfileModal = $state(false);
+  let resourceProfileRec = $state<HardwareProfileRecommendation | null>(null);
+  let resourceProfileIsUpgrade = $state(false);
   let activeTutorial = $state<ActiveTutorial | null>(null);
 
   // Device Connect state (disabled by default)
@@ -451,14 +457,14 @@
   async function refreshAll() {
     const [actList, sesList, recJobs, directList, uniList, socJobs, socBatches, bulkList] =
       await Promise.all([
-        api.activityList(1000),
-        api.listSessions(200),
-        api.listRecentJobs(500),
-        api.directListDownloads(200),
-        api.universalListJobs(300),
-        api.socialListJobs(300),
-        api.socialListBatches(100),
-        api.bulkListImports(100),
+        api.activityList(300),
+        api.listSessions(100),
+        api.listRecentJobs(200),
+        api.directListDownloads(100),
+        api.universalListJobs(150),
+        api.socialListJobs(150),
+        api.socialListBatches(60),
+        api.bulkListImports(60),
       ]);
     activities = actList;
     sessions = sesList;
@@ -527,7 +533,7 @@
       ...tutorialState,
       first_run_completed: true,
       initial_tutorial_choice: 'started',
-      last_tutorial_version: appInfo?.version ?? '7.0.2',
+      last_tutorial_version: appInfo?.version ?? '7.1.0',
     });
     startFullTour();
   }
@@ -538,8 +544,36 @@
       ...tutorialState,
       first_run_completed: true,
       initial_tutorial_choice: 'skipped',
-      last_tutorial_version: appInfo?.version ?? '7.0.2',
+      last_tutorial_version: appInfo?.version ?? '7.1.0',
     });
+    if (settings && !settings.resource_profile_prompted_v710) {
+      resourceProfileIsUpgrade = false;
+      api.getResourceProfileInfo().then((rec) => {
+        resourceProfileRec = rec;
+        showResourceProfileModal = true;
+      }).catch(() => {});
+    }
+  }
+
+  async function handleApplyResourceProfile(profile: ResourceProfileId) {
+    showResourceProfileModal = false;
+    try {
+      const saved = await api.applyResourceProfile(profile, true);
+      settings = saved;
+      pushToast('Resource profile applied', `Active profile: ${profile.replace(/_/g, ' ')}. Editable anytime in Settings.`, 'ok');
+    } catch (e) {
+      pushToast('Profile update failed', String(e), 'err');
+    }
+  }
+
+  async function handleSkipResourceProfile() {
+    showResourceProfileModal = false;
+    if (!settings) return;
+    try {
+      await saveSettings({ ...settings, resource_profile_prompted_v710: true });
+    } catch {
+      // Keep UI dismissed
+    }
   }
 
   function applyTutorialStepNavigation(step: TutorialStep | undefined) {
@@ -586,7 +620,7 @@
         ...tutorialState,
         first_run_completed: true,
         full_tutorial_completed: true,
-        last_tutorial_version: appInfo?.version ?? '7.0.2',
+        last_tutorial_version: appInfo?.version ?? '7.1.0',
       });
       pushToast('Tour complete', 'You can replay the tour or any page tutorial from Settings → Tutorials & Help.', 'ok');
     } else if (tut.page) {
@@ -594,7 +628,7 @@
       await persistTutorial({
         ...tutorialState,
         completed_tutorials: done,
-        last_tutorial_version: appInfo?.version ?? '7.0.2',
+        last_tutorial_version: appInfo?.version ?? '7.1.0',
       });
     }
   }
@@ -913,9 +947,15 @@
       }
       await refreshAll();
 
-      // Prompt once on first launch after initialization finishes.
+      // Prompt once on first launch after initialization finishes, or once on v7.1.0 upgrade for Resource Profile.
       if (!tutState.first_run_completed) {
         showWelcomeModal = true;
+      } else if (!s.resource_profile_prompted_v710) {
+        resourceProfileIsUpgrade = true;
+        api.getResourceProfileInfo().then((rec) => {
+          resourceProfileRec = rec;
+          showResourceProfileModal = true;
+        }).catch(() => {});
       }
 
       if (s.check_app_updates_on_startup && info.distribution_channel !== 'microsoft_store') {
@@ -1202,7 +1242,7 @@
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '7.0.2'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '7.1.0'}</div>
     </div>
   </aside>
 
@@ -1471,6 +1511,15 @@
 
 {#if showWelcomeModal}
   <WelcomeTutorialModal onStart={acceptWelcomeTour} onSkip={skipWelcomeTour} />
+{/if}
+
+{#if showResourceProfileModal}
+  <ResourceProfileModal
+    recommendation={resourceProfileRec}
+    isUpgrade={resourceProfileIsUpgrade}
+    onApply={handleApplyResourceProfile}
+    onSkip={handleSkipResourceProfile}
+  />
 {/if}
 
 {#if activeTutorial}

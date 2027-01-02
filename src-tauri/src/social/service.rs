@@ -371,7 +371,7 @@ impl SocialService {
                     media_filter: filter,
                     include_replies,
                     include_quotes,
-                    max_items: max_items.unwrap_or(settings.x_max_profile_items).clamp(1, 5000),
+                    max_items: max_items.unwrap_or(settings.x_max_profile_items).clamp(1, 10_000),
                     resume_from_saved,
                     cursor_override,
                     cancel_flag: Some(cancel_flag),

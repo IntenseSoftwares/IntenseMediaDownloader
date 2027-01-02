@@ -16,6 +16,47 @@ import kotlin.coroutines.cancellation.CancellationException
 
 enum class SocialMediaKind { IMAGE, VIDEO }
 
+enum class SocialFilterCategory(val key: String, val label: String) {
+    IMAGE("image", "Images"),
+    VIDEO("video", "Videos"),
+    GIF("gif", "GIFs"),
+}
+
+object SocialPreviewFilter {
+    fun categoryOf(item: SocialMediaItem): SocialFilterCategory {
+        val ext = item.extension.trim().lowercase()
+        val mime = item.mimeType.trim().lowercase()
+        if (ext == "gif" || mime == "image/gif") return SocialFilterCategory.GIF
+        return if (item.kind == SocialMediaKind.VIDEO || mime.startsWith("video/")) {
+            SocialFilterCategory.VIDEO
+        } else {
+            SocialFilterCategory.IMAGE
+        }
+    }
+
+    fun availableCounts(items: List<SocialMediaItem>): List<Pair<SocialFilterCategory, Int>> {
+        val counts = linkedMapOf<SocialFilterCategory, Int>()
+        for (item in items) {
+            val cat = categoryOf(item)
+            counts[cat] = (counts[cat] ?: 0) + 1
+        }
+        return SocialFilterCategory.entries.mapNotNull { cat -> counts[cat]?.takeIf { it > 0 }?.let { cat to it } }
+    }
+
+    fun matches(item: SocialMediaItem, activeCategories: Set<SocialFilterCategory>): Boolean =
+        activeCategories.isEmpty() || categoryOf(item) in activeCategories
+
+    fun resolveQueueHint(selectedItems: List<SocialMediaItem>): Pair<String, String?> {
+        if (selectedItems.isEmpty()) return "auto" to null
+        val cats = selectedItems.map { categoryOf(it) }.toSet()
+        return when {
+            cats == setOf(SocialFilterCategory.VIDEO) -> "video" to null
+            cats.none { it == SocialFilterCategory.VIDEO } -> "auto" to "images_only"
+            else -> "auto" to null
+        }
+    }
+}
+
 enum class SocialExtractState {
     READY,
     LOGIN_REQUIRED,

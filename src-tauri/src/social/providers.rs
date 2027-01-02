@@ -52,7 +52,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Mutex;
 
 const MAX_PUBLIC_HTML_BYTES: usize = 6 * 1024 * 1024;
 const DEFAULT_RATE_LIMIT_COOLDOWN_SECS: u64 = 60;
@@ -270,10 +270,18 @@ fn add_iframe_nav_headers(
     .header(REFERER, referer)
 }
 
+#[derive(Debug, Clone)]
+struct HostAdaptiveState {
+    configured_cap: usize,
+    effective_limit: usize,
+    in_flight: usize,
+    success_streak: u32,
+}
+
 #[derive(Clone)]
 pub struct SocialHostLimiter {
     last_hit: Arc<Mutex<HashMap<String, Instant>>>,
-    host_sems: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
+    host_states: Arc<Mutex<HashMap<String, HostAdaptiveState>>>,
     cooldowns: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
@@ -281,7 +289,7 @@ impl SocialHostLimiter {
     pub fn new() -> Self {
         Self {
             last_hit: Arc::new(Mutex::new(HashMap::new())),
-            host_sems: Arc::new(Mutex::new(HashMap::new())),
+            host_states: Arc::new(Mutex::new(HashMap::new())),
             cooldowns: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -307,10 +315,55 @@ impl SocialHostLimiter {
         );
         let until = Instant::now() + clamped;
         let mut map = self.cooldowns.lock().await;
-        let entry = map.entry(h).or_insert(until);
+        let entry = map.entry(h.clone()).or_insert(until);
         if until > *entry {
             *entry = until;
         }
+        drop(map);
+        self.record_throttle(&h, true).await;
+    }
+
+    /// Adaptive AIMD: record a fast successful request and gradually raise concurrency up to cap.
+    pub async fn record_success(&self, host: &str, elapsed: Duration) {
+        let h = host.to_lowercase();
+        let mut states = self.host_states.lock().await;
+        if let Some(st) = states.get_mut(&h) {
+            if elapsed > Duration::from_secs(8) {
+                st.success_streak = 0;
+                if st.effective_limit > 1 {
+                    st.effective_limit = (st.effective_limit - 1).max(1);
+                }
+            } else {
+                st.success_streak = st.success_streak.saturating_add(1);
+                if st.success_streak >= 5 && st.effective_limit < st.configured_cap {
+                    st.effective_limit += 1;
+                    st.success_streak = 0;
+                }
+            }
+        }
+    }
+
+    /// Adaptive AIMD: halve concurrency on 429 rate-limits or decrement on transient errors.
+    pub async fn record_throttle(&self, host: &str, is_rate_limit: bool) {
+        let h = host.to_lowercase();
+        let mut states = self.host_states.lock().await;
+        if let Some(st) = states.get_mut(&h) {
+            st.success_streak = 0;
+            if is_rate_limit {
+                st.effective_limit = (st.effective_limit / 2).max(1);
+            } else {
+                st.effective_limit = st.effective_limit.saturating_sub(1).max(1);
+            }
+        }
+    }
+
+    pub async fn effective_limit(&self, host: &str, default_cap: usize) -> usize {
+        let h = host.to_lowercase();
+        let states = self.host_states.lock().await;
+        states
+            .get(&h)
+            .map(|s| s.effective_limit.min(default_cap.clamp(1, 8)))
+            .unwrap_or_else(|| default_cap.clamp(1, 8))
     }
 
     pub async fn acquire(
@@ -318,38 +371,88 @@ impl SocialHostLimiter {
         host: &str,
         min_interval_ms: u64,
         max_concurrency: usize,
-    ) -> tokio::sync::OwnedSemaphorePermit {
+    ) -> AdaptiveHostPermit {
         let h = host.to_lowercase();
-        let sem = {
-            let mut map = self.host_sems.lock().await;
-            map.entry(h.clone())
-                .or_insert_with(|| Arc::new(Semaphore::new(max_concurrency.clamp(1, 4))))
-                .clone()
-        };
-        let permit = sem.acquire_owned().await.expect("host semaphore open");
+        let cap = max_concurrency.clamp(1, 8);
+        loop {
+            let acquired = {
+                let mut states = self.host_states.lock().await;
+                let st = states.entry(h.clone()).or_insert(HostAdaptiveState {
+                    configured_cap: cap,
+                    effective_limit: cap,
+                    in_flight: 0,
+                    success_streak: 0,
+                });
+                st.configured_cap = cap;
+                if st.effective_limit > cap {
+                    st.effective_limit = cap;
+                }
+                if st.in_flight < st.effective_limit.max(1) {
+                    st.in_flight += 1;
+                    true
+                } else {
+                    false
+                }
+            };
+            if acquired {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
         let wait_dur = {
             let mut map = self.last_hit.lock().await;
             let now = Instant::now();
-            let interval = Duration::from_millis(min_interval_ms.clamp(300, 10_000));
+            let interval = Duration::from_millis(min_interval_ms.clamp(250, 15_000));
             if let Some(prev) = map.get(&h) {
                 let elapsed = now.duration_since(*prev);
                 if elapsed < interval {
                     let wait = interval - elapsed;
-                    map.insert(h, now + wait);
+                    map.insert(h.clone(), now + wait);
                     Some(wait)
                 } else {
-                    map.insert(h, now);
+                    map.insert(h.clone(), now);
                     None
                 }
             } else {
-                map.insert(h, now);
+                map.insert(h.clone(), now);
                 None
             }
         };
         if let Some(d) = wait_dur {
             tokio::time::sleep(d).await;
         }
-        permit
+        AdaptiveHostPermit {
+            host: h,
+            states: self.host_states.clone(),
+        }
+    }
+}
+
+pub struct AdaptiveHostPermit {
+    host: String,
+    states: Arc<Mutex<HashMap<String, HostAdaptiveState>>>,
+}
+
+impl Drop for AdaptiveHostPermit {
+    fn drop(&mut self) {
+        let host = self.host.clone();
+        let locked = self.states.try_lock();
+        if let Ok(mut g) = locked {
+            if let Some(st) = g.get_mut(&host) {
+                st.in_flight = st.in_flight.saturating_sub(1);
+            }
+            return;
+        }
+        drop(locked);
+        let states = self.states.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                let mut g = states.lock().await;
+                if let Some(st) = g.get_mut(&host) {
+                    st.in_flight = st.in_flight.saturating_sub(1);
+                }
+            });
+        }
     }
 }
 
@@ -2950,5 +3053,21 @@ mod tests {
         assert_eq!(parse_retry_after_secs("45"), Some(45));
         assert_eq!(parse_retry_after_secs("1"), Some(MIN_RATE_LIMIT_COOLDOWN_SECS));
         assert_eq!(parse_retry_after_secs("9999"), Some(MAX_RATE_LIMIT_COOLDOWN_SECS));
+    }
+
+    #[tokio::test]
+    async fn adaptive_host_limiter_throttles_on_429_and_recovers() {
+        let limiter = SocialHostLimiter::new();
+        let p = limiter.acquire("example.test", 250, 4).await;
+        drop(p);
+        assert_eq!(limiter.effective_limit("example.test", 4).await, 4);
+        limiter.record_throttle("example.test", true).await;
+        assert_eq!(limiter.effective_limit("example.test", 4).await, 2);
+        limiter.record_throttle("example.test", true).await;
+        assert_eq!(limiter.effective_limit("example.test", 4).await, 1);
+        for _ in 0..5 {
+            limiter.record_success("example.test", Duration::from_millis(120)).await;
+        }
+        assert_eq!(limiter.effective_limit("example.test", 4).await, 2);
     }
 }

@@ -33,9 +33,11 @@ import com.intensesoftwares.intensemediadownloader.R
 import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferQueueItem
 import com.intensesoftwares.intensemediadownloader.engine.BulkImportParser
 import com.intensesoftwares.intensemediadownloader.engine.SocialExtractState
+import com.intensesoftwares.intensemediadownloader.engine.SocialFilterCategory
 import com.intensesoftwares.intensemediadownloader.engine.SocialMediaExtractor
 import com.intensesoftwares.intensemediadownloader.engine.SocialMediaKind
 import com.intensesoftwares.intensemediadownloader.engine.SocialPostResult
+import com.intensesoftwares.intensemediadownloader.engine.SocialPreviewFilter
 import com.intensesoftwares.intensemediadownloader.engine.UrlClassifier
 import com.intensesoftwares.intensemediadownloader.engine.YtDlpUpdateChecker
 import com.intensesoftwares.intensemediadownloader.engine.YtDlpUpdateState
@@ -67,7 +69,8 @@ fun HomeScreen(
     var audioFormat by remember { mutableStateOf(app.prefs.defaultAudioFormat) }
     var videoFormat by remember { mutableStateOf(app.prefs.defaultVideoFormat) }
     var videoQuality by remember { mutableStateOf(app.prefs.defaultVideoQuality) }
-    var socialFilter by remember { mutableStateOf("all") } // all | images | videos
+    var selectedSocialCategories by remember { mutableStateOf<Set<SocialFilterCategory>>(emptySet()) }
+    var selectedSocialIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var extractedUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
@@ -129,7 +132,8 @@ fun HomeScreen(
     LaunchedEffect(singleSocialUrl) {
         if (socialPreview?.permalink != singleSocialUrl) {
             socialPreview = null
-            socialFilter = "all"
+            selectedSocialCategories = emptySet()
+            selectedSocialIndices = emptySet()
         }
     }
 
@@ -351,13 +355,73 @@ fun HomeScreen(
                     curPreview.caption?.takeIf { it.isNotBlank() }?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("all" to "All", "images" to "Images only", "videos" to "Videos only").forEach { (k, lbl) ->
-                            FilterChip(selected = socialFilter == k, onClick = { socialFilter = k }, label = { Text(lbl) })
+                    val availCounts = remember(curPreview.items) { SocialPreviewFilter.availableCounts(curPreview.items) }
+                    val visibleIndexed = remember(curPreview.items, selectedSocialCategories) {
+                        curPreview.items.mapIndexedNotNull { idx, item ->
+                            if (SocialPreviewFilter.matches(item, selectedSocialCategories)) idx to item else null
                         }
                     }
+                    LaunchedEffect(curPreview) {
+                        selectedSocialIndices = curPreview.items.indices.toSet()
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = selectedSocialCategories.isEmpty(),
+                            onClick = { selectedSocialCategories = emptySet() },
+                            label = { Text("All (${curPreview.items.size})") },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        )
+                        availCounts.forEach { (cat, count) ->
+                            val active = cat in selectedSocialCategories
+                            FilterChip(
+                                selected = active,
+                                onClick = {
+                                    selectedSocialCategories = if (active) {
+                                        selectedSocialCategories - cat
+                                    } else {
+                                        selectedSocialCategories + cat
+                                    }
+                                },
+                                label = { Text("${cat.label} ($count)") },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val allVisSelected = visibleIndexed.isNotEmpty() && visibleIndexed.all { (i, _) -> i in selectedSocialIndices }
+                        TextButton(
+                            onClick = {
+                                val visIds = visibleIndexed.map { it.first }.toSet()
+                                selectedSocialIndices = if (allVisSelected) {
+                                    selectedSocialIndices - visIds
+                                } else {
+                                    selectedSocialIndices + visIds
+                                }
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(if (allVisSelected) "Deselect Visible" else "Select Visible")
+                        }
+                        TextButton(
+                            onClick = { selectedSocialIndices = emptySet() },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("Deselect All")
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "Selected (${selectedSocialIndices.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        itemsIndexed(curPreview.items) { idx, item ->
+                        itemsIndexed(visibleIndexed, key = { _, pair -> pair.second.id }) { _, (idx, item) ->
+                            val isSelected = idx in selectedSocialIndices
                             val thumbUrl = item.thumbnailUrl ?: if (item.kind == SocialMediaKind.IMAGE) item.mediaUrl else null
                             var bmp by remember(thumbUrl) { mutableStateOf<ImageBitmap?>(null) }
                             LaunchedEffect(thumbUrl) {
@@ -365,17 +429,26 @@ fun HomeScreen(
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(96.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .clickable { viewerOpenIndex = idx },
+                                    .size(104.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceVariant,
+                                    )
+                                    .clickable {
+                                        selectedSocialIndices = if (isSelected) {
+                                            selectedSocialIndices - idx
+                                        } else {
+                                            selectedSocialIndices + idx
+                                        }
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 val loaded = bmp
                                 if (loaded != null) {
                                     Image(
                                         bitmap = loaded,
-                                        contentDescription = "Preview ${item.kind.name.lowercase()} ${idx + 1}",
+                                        contentDescription = "${if (isSelected) "Selected" else "Unselected"} ${SocialPreviewFilter.categoryOf(item).label} ${idx + 1}",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(),
                                     )
@@ -385,13 +458,38 @@ fun HomeScreen(
                                         contentDescription = null,
                                     )
                                 }
+                                Icon(
+                                    if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                    contentDescription = if (isSelected) "Selected" else "Not selected",
+                                    tint = if (isSelected) MaterialTheme.colorScheme.primary else Color.White,
+                                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp).size(22.dp),
+                                )
+                                Surface(
+                                    color = Color(0xAA000000),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .clickable { viewerOpenIndex = idx },
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.OpenInFull,
+                                        contentDescription = "Preview item ${idx + 1}",
+                                        tint = Color.White,
+                                        modifier = Modifier.padding(4.dp).size(16.dp),
+                                    )
+                                }
                                 Surface(
                                     color = Color(0x99000000),
                                     shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
                                 ) {
                                     Text(
-                                        if (item.kind == SocialMediaKind.VIDEO) "VID" else item.extension.uppercase(),
+                                        when (SocialPreviewFilter.categoryOf(item)) {
+                                            SocialFilterCategory.VIDEO -> "VID"
+                                            SocialFilterCategory.GIF -> "GIF"
+                                            SocialFilterCategory.IMAGE -> item.extension.uppercase()
+                                        },
                                         color = Color.White,
                                         style = MaterialTheme.typography.labelSmall,
                                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
@@ -418,15 +516,15 @@ fun HomeScreen(
                 enabled = detectedLinks.isNotEmpty() && !directQueueing,
                 onClick = {
                     val valid = detectedLinks.filter { UrlClassifier.classify(it) != RouteKind.UNSUPPORTED }
-                    val effectiveMode = when {
-                        socialPreview != null && socialFilter == "videos" -> MediaMode.VIDEO
-                        socialPreview != null && socialFilter == "images" -> MediaMode.AUTO
+                    val chosenPreviewItems = socialPreview?.items?.filterIndexed { idx, _ -> idx in selectedSocialIndices }.orEmpty()
+                    val queueHint = if (socialPreview != null && chosenPreviewItems.isNotEmpty()) {
+                        SocialPreviewFilter.resolveQueueHint(chosenPreviewItems)
+                    } else null
+                    val effectiveMode = when (queueHint?.first) {
+                        "video" -> MediaMode.VIDEO
                         else -> mode
                     }
-                    val effectiveFmt = when {
-                        socialPreview != null && socialFilter == "images" -> "images_only"
-                        else -> fmt
-                    }
+                    val effectiveFmt = queueHint?.second ?: fmt
                     valid.forEach { url ->
                         app.enqueueUrl(url, effectiveMode, effectiveFmt, if (effectiveMode == MediaMode.VIDEO && videoQuality != "best") videoQuality else "320")
                     }

@@ -347,7 +347,7 @@ fn save_raster_image(
     let (w, h) = working.dimensions();
     match fmt {
         "jpg" => {
-            let quality = options.image_quality.unwrap_or(85).clamp(1, 100);
+            let quality = options.image_quality.unwrap_or(100).clamp(1, 100);
             let file = std::fs::File::create(output_path)
                 .map_err(|e| format!("Failed creating JPEG output: {e}"))?;
             let writer = BufWriter::new(file);
@@ -427,7 +427,7 @@ pub async fn convert_image_libvips(
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let fmt = normalize_format_id(out_fmt);
-    let q = options.image_quality.unwrap_or(85).clamp(1, 100);
+    let q = options.image_quality.unwrap_or(100).clamp(1, 100);
     let mut target_spec = output_path.to_string_lossy().to_string();
     if matches!(fmt.as_str(), "jpg" | "webp" | "avif" | "heic" | "jxl") {
         let mut params = vec![format!("Q={q}")];
@@ -511,11 +511,11 @@ pub async fn convert_image_ffmpeg(
         cmd.args(["-vf", &format!("scale='min({w},iw)':'min({h},ih)':force_original_aspect_ratio=decrease")]);
     }
     if fmt == "jpg" {
-        let q = options.image_quality.unwrap_or(85).clamp(1, 100);
+        let q = options.image_quality.unwrap_or(100).clamp(1, 100);
         let qscale = ((100 - q) as f32 * 0.29 + 2.0).round() as u32;
         cmd.args(["-q:v", &qscale.clamp(2, 31).to_string()]);
     } else if fmt == "webp" {
-        let q = options.image_quality.unwrap_or(85).clamp(1, 100);
+        let q = options.image_quality.unwrap_or(100).clamp(1, 100);
         cmd.args(["-q:v", &q.to_string()]);
     }
     cmd.arg(output_path)

@@ -2,6 +2,43 @@
 
 All notable changes to **Intense Media Downloader** are documented here.
 
+## [7.1.0] — Social & Universal Media Filters, Pixiv & MP4 Gallery Extraction, Resource Profiles, Settings Dirty State, Quality 100 & Idle Optimization
+
+### Added
+- **Social Media multi-select live media-type filters (Windows & both Android editions):**
+  - Displays dynamic filter chips (**Images**, **Videos**, **Animated GIFs**, **Audio**, **Documents**, **Other** — hiding empty categories) with **All**, live counts (provisional while discovering), **Select All / Deselect All / Select Visible / Invert Visible**, indeterminate Select Visible state, per-link group counts, click-card-to-select (keeping Preview/Open/Download isolated), and consistent filtering across Separate, ZIP, and Combine modes.
+  - Android `SocialPreviewFilter` helper brings matching multi-select category filtering, live counts, and `48dp` minimum touch targets to both `Android/Uncensored/` and `Android/PlayStore/`.
+- **Universal Downloader gallery extraction & rich result filter/sort UI (`src-tauri/src/art_gallery.rs`, `src-tauri/src/universal_resolver.rs`, `src/lib/universalFilter.ts`, `src/views/UniversalView.svelte`):**
+  - Clean-room **Pixiv** single-work (all pages of multi-page works, real file extensions, sanitized filenames, optional metadata JSON sidecar) and paginated artist gallery support using encrypted local browser/Netscape cookie sessions (`SocialScope::Pixiv`, **zero** hardcoded credentials or raw username/password auth, cookies never sent to `i.pximg.net`).
+  - Expanded generic public **MP4 / media gallery** extraction parsing HTML `<a>`, `<video>`, `<source>`, OpenGraph (`og:video`/`og:audio`), JSON-LD (`VideoObject`/`AudioObject`/`ImageObject`/`MediaObject`), ISO durations, and `rel="next"` pagination with SSRF protections, streaming downloads, Range/resume, retry, and cancel.
+  - Full Universal results filter & sort toolbar (category, extension, keyword, include/exclude patterns, album/folder, min/max size, min width, min duration, sort field/direction, search, clear filters, indeterminate Select Visible, Continue Pagination, Cancel, and known-bytes / unknown-size / skipped counts). Non-destructive filename conflict policy defaults to `rename`.
+- **Per-device Resource Profiles (`src-tauri/src/resource_profile.rs`, `src/components/ResourceProfileModal.svelte`, both Android `PreferencesStore`/`PlayStorePrefs` & `SettingsScreen`):**
+  - Five real, hard-bounded profiles: **Battery Saver**, **Balanced**, **Performance**, **Maximum Throughput**, and **Custom** — tuning concurrent downloads, per-host concurrency, parsing/pagination, thumbnail prefetch/resolution, DB write batch size, stream buffer chunk size, conversion concurrency, UI refresh cadence, and metrics polling interval.
+  - Includes a one-time optional modal on first launch / v7.1.0 upgrade (**Skip / Keep Current Settings** preserved) and never syncs desktop profiles onto Android devices.
+- **Settings unsaved indicator & ARIA status announcements (`src/lib/settingsDirty.ts`, `src/views/SettingsView.svelte`):**
+  - Normalized deep draft-vs-persisted comparison (immune to object identity or key order) displays **Unsaved changes**, **Saving…** (disabling duplicate submissions), **Saved** (only after backend persistence succeeds), and retains the dirty badge on save failure with ARIA live-region announcements.
+- **Secret-scanning release preflight (`scripts/release/release-lib.mjs`, `scripts/release/cli.mjs`, `.github/workflows/release.yml`):**
+  - `scan-secrets` scans source/config/doc files for private keys, PATs, AWS/Slack tokens, Bearer/Cookie headers, OAuth refresh tokens, `.env` files, legacy scraper archives, and hardcoded email/password assignments before signing or building releases.
+
+### Changed
+- **Default image quality raised to `100`** across Windows (`settings.rs`, `converter/registry.rs`, `converter/image_conv.rs`, `ConverterView.svelte`, `SocialView.svelte`, `UniversalView.svelte`) and both Android editions (`PreferencesStore.kt`, `PlayStorePrefs.kt`). Lossless formats (PNG, etc.) disable/ignore the lossy quality slider, Original mode never re-encodes, and existing saved user preferences are preserved during upgrades. (Note: `image` crate fallback WebP encoder writes lossless WebP; `libvips`/`ffmpeg` paths honor lossy `Q`.)
+- **Raised safe discovery limits & adaptive per-host concurrency (`src-tauri/src/settings.rs`, `src-tauri/src/social/providers.rs`, `src-tauri/src/social/generic_adapter.rs`, `src-tauri/src/social/x_provider.rs`, `src-tauri/src/social/service.rs`):**
+  - `x_max_profile_items` default `500` (cap `10,000`), `x_max_pages` default `100` (cap `500`), `generic_page_max_items` default `500` (cap `10,000`), `generic_page_max_pages` default `50` (cap `500`), `generic_page_concurrency` default `3` (cap `8`), global concurrency cap `12`, playlist concurrency cap `8`, conversion concurrency cap `6`.
+  - Upgraded `SocialHostLimiter` to AIMD adaptive per-host concurrency reacting to `Retry-After` and HTTP 429 cooldowns without rotating cookies.
+- **Larger accessible selection controls** across Windows (`18px` checkboxes, `34px+` filter chips and card check targets, full-card click-to-toggle with isolated Preview/Open/Download controls) and Android (`48dp` minimum touch targets on chips, buttons, and switch rows).
+- **Windows idle efficiency (`src-tauri/src/lib.rs`, `src/App.svelte`, `src-tauri/tauri.conf.json`):**
+  - Dynamic `progress_batcher` and `SystemMetricsSampler` backoff (`5 s` when idle/minimized), bounded `App.svelte` `refreshAll()` list queries, WebView2 Chromium feature trims (`Translate,MediaRouter,OptimizationHints,msWebOOUI,msPdfOOUI`), and `<video>` resource cleanup on Social lightbox close.
+- **Version synchronized to `7.1.0`** across Windows and both Android editions (`versionCode 70100`).
+
+### Fixed
+- Fixed `generic_adapter.rs` erroneously clamping `generic_page_max_pages` to `1..=100` below the documented settings ceiling.
+- Added `X` and `Pixiv` scopes to `BrowserCookieImportModal.svelte` (previously omitted).
+- Fixed `UniversalView.svelte` `BrowserCookieImportModal` missing `onFallbackToNetscape` handler for Pixiv `cookies.txt` import.
+- Fixed stale `7.0.1` fallback in `src/lib/settingsIndex.ts`.
+
+### Security
+- Supplied legacy scraper archive was audited structurally only; **zero** credentials, cookies, tokens, or personal URLs were copied, logged, tested, or committed. The `scan-secrets` preflight prevents future accidental credential commits.
+
 ## [7.0.2] — X `x-web` Discovery, Social Preview Lightbox, Mobile Image Extraction, Uncensored Updater & Persistent Signing
 
 ### Added

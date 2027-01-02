@@ -38,7 +38,7 @@
 
   function makeDefaultOptions(): ConversionOptions {
     return {
-      image_quality: 85,
+      image_quality: 100,
       image_width: null,
       image_height: null,
       preserve_aspect_ratio: true,

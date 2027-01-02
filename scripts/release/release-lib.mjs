@@ -1059,3 +1059,85 @@ export function createGitHubClient({ token, owner = DEFAULT_OWNER, repo = DEFAUL
     },
   };
 }
+
+const SECRET_SCAN_SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'target',
+  'dist',
+  'build',
+  '.gradle',
+  '.idea',
+  '.svelte-kit',
+  'out',
+]);
+
+const SECRET_SCAN_EXTENSIONS = new Set([
+  '.rs', '.ts', '.tsx', '.js', '.mjs', '.cjs', '.svelte', '.kt', '.kts', '.java',
+  '.py', '.ps1', '.sh', '.yml', '.yaml', '.json', '.jsonc', '.toml', '.md', '.txt',
+  '.cfg', '.ini', '.properties', '.xml', '.html', '.css',
+]);
+
+const SECRET_PATTERNS = [
+  { name: 'private_key_block', regex: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/ },
+  { name: 'github_pat', regex: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b/ },
+  { name: 'github_fine_pat', regex: /\bgithub_pat_[A-Za-z0-9_]{60,}\b/ },
+  { name: 'aws_access_key', regex: /\bAKIA[0-9A-Z]{16}\b/ },
+  { name: 'slack_token', regex: /\bxox[baprs]-[A-Za-z0-9-]{20,}\b/ },
+  { name: 'bearer_token_literal', regex: /\bAuthorization["']?\s*[:=]\s*["']Bearer\s+[A-Za-z0-9._\-]{24,}["']/i },
+  { name: 'cookie_header_secret', regex: /\bCookie["']?\s*[:=]\s*["'][^"']*(?:PHPSESSID|auth_token|sessionid|ct0)=[^;"'\s]{12,}[^"']*["']/i },
+  { name: 'oauth_refresh_token_literal', regex: /\brefresh_token["']?\s*[:=]\s*["'][A-Za-z0-9._\-]{24,}["']/i },
+  { name: 'hardcoded_email_password_login', regex: /\.login\s*\(\s*["'][^"'\s]+@[^"'\s]+["']\s*,\s*["'][^"']{6,}["']\s*\)/ },
+  { name: 'hardcoded_password_assignment', regex: /\b(?:account_password|user_password|login_password|pixiv_password)\s*[:=]\s*["'][^"']{6,}["']/i },
+];
+
+export function scanSecretsInRepo(rootDir) {
+  const findings = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+      if (entry.isDirectory()) {
+        if (SECRET_SCAN_SKIP_DIRS.has(entry.name)) continue;
+        walk(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (
+        entry.name === '.env' ||
+        (entry.name.startsWith('.env.') &&
+          !entry.name.endsWith('.example') &&
+          !entry.name.endsWith('.sample') &&
+          !entry.name.endsWith('.template'))
+      ) {
+        findings.push({ file: rel, line: 0, rule: 'dotenv_file' });
+        continue;
+      }
+      if (/^Website_Scrapers.*\.zip$/i.test(entry.name)) {
+        findings.push({ file: rel, line: 0, rule: 'legacy_scraper_archive' });
+        continue;
+      }
+      if (entry.name === 'release-lib.mjs' || entry.name === 'release.test.mjs') {
+        // Skip regex definitions and synthetic scanner test fixtures.
+        continue;
+      }
+      const ext = path.extname(entry.name).toLowerCase();
+      if (!SECRET_SCAN_EXTENSIONS.has(ext)) continue;
+      const stat = fs.statSync(full);
+      if (stat.size > 2 * 1024 * 1024) continue;
+      const text = fs.readFileSync(full, 'utf8');
+      const lines = text.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (line.includes('imd-secret-scan: ignore')) continue;
+        for (const p of SECRET_PATTERNS) {
+          if (p.regex.test(line)) {
+            findings.push({ file: rel, line: i + 1, rule: p.name });
+          }
+        }
+      }
+    }
+  };
+  walk(rootDir);
+  return { ok: findings.length === 0, findings };
+}

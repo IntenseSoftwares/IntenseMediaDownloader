@@ -31,7 +31,7 @@ use url::Url;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const MAX_WEBPAGE_HTML_BYTES: usize = 8 * 1024 * 1024;
-const MAX_DISCOVERED_RESOURCES: usize = 250;
+const MAX_DISCOVERED_RESOURCES: usize = 500;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveredResource {
@@ -41,16 +41,34 @@ pub struct DiscoveredResource {
     pub category: FileCategory,
     pub format_hint: Option<String>,
     pub mime_hint: Option<String>,
-    pub source_tag: String, // "a[download]" | "a[href]" | "video" | "audio" | "source" | "img"
+    pub source_tag: String, // "a[download]" | "a[href]" | "video" | "audio" | "source" | "img" | "json-ld" | "og:video" | "pixiv_original"
     pub is_direct_download: bool,
     pub selected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_or_folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedupe_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_permalink: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UniversalInspectResult {
     pub input_url: String,
     pub final_url: String,
-    /// "specialized" | "direct" | "hls_master" | "hls_media" | "webpage" | "generic_media" | "unsupported"
+    /// "specialized" | "direct" | "hls_master" | "hls_media" | "webpage" | "art_gallery" | "generic_media" | "unsupported"
     pub kind: String,
     pub specialized: Option<ParsedInput>,
     pub title: Option<String>,
@@ -68,6 +86,26 @@ pub struct UniversalInspectResult {
     pub error: Option<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    #[serde(default = "default_true")]
+    pub exhausted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_total: Option<usize>,
+    #[serde(default)]
+    pub used_auth_session: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_status: Option<String>,
+    #[serde(default)]
+    pub skipped_count: usize,
+    #[serde(default)]
+    pub duplicate_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Validates HTTP/HTTPS URL and checks SSRF/private-network rules.
@@ -270,14 +308,14 @@ pub fn extract_webpage_resources(
             .unwrap_or_else(|| filename.clone());
 
         resources.push(DiscoveredResource {
-            url: full_url,
+            url: full_url.clone(),
             label,
             filename,
             category,
             format_hint,
             mime_hint,
             source_tag: source_tag.to_string(),
-            is_direct_download: is_download_attr || matches!(source_tag, "video" | "audio" | "source" | "a[download]"),
+            is_direct_download: is_download_attr || matches!(source_tag, "video" | "audio" | "source" | "a[download]" | "json-ld" | "og:video" | "og:audio"),
             selected: is_download_attr
                 || matches!(
                     category,
@@ -286,6 +324,15 @@ pub fn extract_webpage_resources(
                         | FileCategory::Document
                         | FileCategory::Archive
                 ),
+            size_bytes: None,
+            width: None,
+            height: None,
+            duration_seconds: None,
+            published_at: None,
+            album_or_folder: page_title.clone(),
+            dedupe_key: Some(full_url),
+            page_index: None,
+            source_permalink: Some(base_url.to_string()),
         });
     };
 
@@ -351,7 +398,152 @@ pub fn extract_webpage_resources(
         }
     }
 
+    // 4. OpenGraph / Twitter Card video & audio metadata
+    if let Ok(meta_sel) = Selector::parse("meta[property], meta[name]") {
+        for el in doc.select(&meta_sel) {
+            let prop = el
+                .value()
+                .attr("property")
+                .or_else(|| el.value().attr("name"))
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let Some(content) = el.value().attr("content") else {
+                continue;
+            };
+            match prop.as_str() {
+                "og:video" | "og:video:secure_url" | "og:video:url" => {
+                    push_resource(content, "og:video", None, false, Some("video/mp4".to_string()));
+                }
+                "og:audio" | "og:audio:secure_url" | "og:audio:url" => {
+                    push_resource(content, "og:audio", None, false, Some("audio/mpeg".to_string()));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 5. JSON-LD VideoObject / AudioObject / ImageObject / MediaObject / ItemList
+    let mut ld_items = Vec::new();
+    if let Ok(ld_sel) = Selector::parse("script[type='application/ld+json']") {
+        for el in doc.select(&ld_sel) {
+            let text = el.text().collect::<String>();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                extract_json_ld_resources(&val, &mut |url_str, tag, label, mime, sz, w, h, dur, date| {
+                    ld_items.push((
+                        url_str.to_string(),
+                        tag.to_string(),
+                        label,
+                        mime,
+                        sz,
+                        w,
+                        h,
+                        dur,
+                        date,
+                    ));
+                });
+            }
+        }
+    }
+    for (url_str, tag, label, mime, _sz, _w, _h, _dur, _date) in &ld_items {
+        push_resource(url_str, tag, label.clone(), false, mime.clone());
+    }
+    drop(push_resource);
+    for (url_str, _tag, _label, _mime, sz, w, h, dur, date) in ld_items {
+        if let Ok(resolved) = base
+            .as_ref()
+            .map(|b| b.join(&url_str))
+            .unwrap_or_else(|| Url::parse(&url_str))
+        {
+            let full = resolved.to_string();
+            if let Some(entry) = resources.iter_mut().find(|r| r.url == full) {
+                if entry.size_bytes.is_none() {
+                    entry.size_bytes = sz;
+                }
+                if entry.width.is_none() {
+                    entry.width = w;
+                }
+                if entry.height.is_none() {
+                    entry.height = h;
+                }
+                if entry.duration_seconds.is_none() {
+                    entry.duration_seconds = dur;
+                }
+                if entry.published_at.is_none() {
+                    entry.published_at = date;
+                }
+            }
+        }
+    }
+
     (page_title, resources)
+}
+
+#[allow(clippy::type_complexity)]
+fn extract_json_ld_resources(
+    val: &serde_json::Value,
+    push: &mut dyn FnMut(&str, &str, Option<String>, Option<String>, Option<u64>, Option<u32>, Option<u32>, Option<f64>, Option<String>),
+) {
+    match val {
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                extract_json_ld_resources(item, push);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            let ty = map.get("@type").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+            let name = map.get("name").and_then(|v| v.as_str()).map(str::to_string);
+            let enc = map.get("encodingFormat").and_then(|v| v.as_str()).map(str::to_string);
+            let sz = map.get("contentSize").and_then(|v| {
+                v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            });
+            let w = map.get("width").and_then(|v| v.as_u64()).map(|v| v as u32);
+            let h = map.get("height").and_then(|v| v.as_u64()).map(|v| v as u32);
+            let date = map.get("uploadDate").or_else(|| map.get("datePublished")).and_then(|v| v.as_str()).map(str::to_string);
+            let dur = map.get("duration").and_then(|v| v.as_str()).and_then(parse_iso_duration_secs);
+            if ty.contains("videoobject") || ty.contains("audioobject") || ty.contains("imageobject") || ty.contains("mediaobject") {
+                if let Some(u) = map.get("contentUrl").or_else(|| map.get("url")).and_then(|v| v.as_str()) {
+                    let tag = if ty.contains("video") {
+                        "video"
+                    } else if ty.contains("audio") {
+                        "audio"
+                    } else {
+                        "img"
+                    };
+                    push(u, tag, name, enc, sz, w, h, dur, date);
+                }
+            }
+            for v in map.values() {
+                if v.is_object() || v.is_array() {
+                    extract_json_ld_resources(v, push);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_iso_duration_secs(raw: &str) -> Option<f64> {
+    let s = raw.trim().to_ascii_uppercase();
+    let rest = s.strip_prefix("PT")?;
+    let mut num = String::new();
+    let mut total = 0.0f64;
+    let mut saw_any = false;
+    for ch in rest.chars() {
+        if ch.is_ascii_digit() || ch == '.' {
+            num.push(ch);
+        } else {
+            let val = num.parse::<f64>().ok()?;
+            num.clear();
+            saw_any = true;
+            match ch {
+                'H' => total += val * 3600.0,
+                'M' => total += val * 60.0,
+                'S' => total += val,
+                _ => return None,
+            }
+        }
+    }
+    saw_any.then_some(total)
 }
 
 /// Full universal URL classification pipeline.
@@ -403,6 +595,14 @@ pub async fn inspect_universal_url(
             ),
             error: None,
             warnings: Vec::new(),
+            next_cursor: None,
+            exhausted: true,
+            known_total: None,
+            used_auth_session: false,
+            auth_status: None,
+            skipped_count: 0,
+            duplicate_count: 0,
+            creator: None,
         });
     }
 
@@ -459,6 +659,14 @@ pub async fn inspect_universal_url(
             extractor_formats_note: None,
             error: hls.error,
             warnings: hls.warnings,
+            next_cursor: None,
+            exhausted: true,
+            known_total: None,
+            used_auth_session: false,
+            auth_status: None,
+            skipped_count: 0,
+            duplicate_count: 0,
+            creator: None,
         });
     }
 
@@ -583,6 +791,14 @@ pub async fn inspect_universal_url(
             extractor_formats_note: None,
             error: hls.error,
             warnings: hls.warnings,
+            next_cursor: None,
+            exhausted: true,
+            known_total: None,
+            used_auth_session: false,
+            auth_status: None,
+            skipped_count: 0,
+            duplicate_count: 0,
+            creator: None,
         });
     }
 
@@ -667,6 +883,17 @@ pub async fn inspect_universal_url(
             Some("html"),
         );
 
+        let next_page = {
+            let doc = Html::parse_document(&html_text);
+            Selector::parse("link[rel='next'][href], a[rel='next'][href]")
+                .ok()
+                .and_then(|sel| doc.select(&sel).next())
+                .and_then(|el| el.value().attr("href"))
+                .and_then(|href| Url::parse(&final_url).ok().and_then(|b| b.join(href).ok()))
+                .filter(|u| validate_url_safety(u.as_str(), allow_local_network).is_ok())
+                .map(|u| u.to_string())
+        };
+        let count_now = resources.len();
         return Ok(UniversalInspectResult {
             input_url: trimmed.to_string(),
             final_url,
@@ -686,6 +913,14 @@ pub async fn inspect_universal_url(
             extractor_formats_note: None,
             error: None,
             warnings,
+            next_cursor: next_page.clone(),
+            exhausted: next_page.is_none(),
+            known_total: if next_page.is_none() { Some(count_now) } else { None },
+            used_auth_session: false,
+            auth_status: Some("anonymous_public".to_string()),
+            skipped_count: 0,
+            duplicate_count: 0,
+            creator: None,
         });
     }
 
@@ -717,6 +952,14 @@ pub async fn inspect_universal_url(
         extractor_formats_note: None,
         error: None,
         warnings,
+        next_cursor: None,
+        exhausted: true,
+        known_total: Some(1),
+        used_auth_session: false,
+        auth_status: None,
+        skipped_count: 0,
+        duplicate_count: 0,
+        creator: None,
     })
 }
 
@@ -824,6 +1067,14 @@ async fn try_ytdlp_generic_inspect(
         )),
         error: None,
         warnings: Vec::new(),
+        next_cursor: None,
+        exhausted: true,
+        known_total: Some(1),
+        used_auth_session: false,
+        auth_status: None,
+        skipped_count: 0,
+        duplicate_count: 0,
+        creator: None,
     })
 }
 
@@ -874,6 +1125,37 @@ mod tests {
         assert!(!urls.iter().any(|u| u.contains("/about")));
         assert!(!urls.iter().any(|u| u.contains("pixel.gif")));
         assert!(!urls.iter().any(|u| u.contains("127.0.0.1")));
+    }
+
+    #[test]
+    fn extracts_json_ld_media_metadata_and_relative_mp4_links() {
+        let html = r#"
+        <html><head><title>Video Archive</title>
+          <meta property="og:audio" content="/audio/theme.mp3" />
+          <script type="application/ld+json">
+          {
+            "@type": "VideoObject",
+            "name": "Demo Clip",
+            "contentUrl": "/videos/demo_ld.mp4",
+            "contentSize": "5242880",
+            "width": 1920,
+            "height": 1080,
+            "duration": "PT1M30S",
+            "uploadDate": "2026-08-12"
+          }
+          </script>
+        </head><body>
+          <a href="clips/part2.mp4">Part 2</a>
+        </body></html>"#;
+        let (_title, res) = extract_webpage_resources(html, "https://example.org/gallery/", false);
+        let ld = res.iter().find(|r| r.url.ends_with("/videos/demo_ld.mp4")).unwrap();
+        assert_eq!(ld.size_bytes, Some(5_242_880));
+        assert_eq!(ld.width, Some(1920));
+        assert_eq!(ld.height, Some(1080));
+        assert_eq!(ld.duration_seconds, Some(90.0));
+        assert_eq!(ld.published_at.as_deref(), Some("2026-08-12"));
+        assert!(res.iter().any(|r| r.url.ends_with("/audio/theme.mp3")));
+        assert!(res.iter().any(|r| r.url.ends_with("/gallery/clips/part2.mp4")));
     }
 
     #[tokio::test]

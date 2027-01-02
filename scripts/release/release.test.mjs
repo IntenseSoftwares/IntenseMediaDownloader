@@ -28,6 +28,7 @@ import {
   parseSemver,
   readRepoVersions,
   requiredAssetNames,
+  scanSecretsInRepo,
   sourceCommitMarker,
   syncVersionInRepo,
   validateLatestJson,
@@ -861,5 +862,36 @@ test('prepare-assets and publish handle 7.0.0 MSIX-Capture EXE atomically and ke
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('scanSecretsInRepo detects credentials, .env files, private keys, and scraper zips without failing on clean code', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'imd-sec-test-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'clean.ts'), 'export const apiVersion = "7.1.0";\n');
+    assert.equal(scanSecretsInRepo(dir).ok, true);
+
+    fs.writeFileSync(path.join(dir, '.env'), 'MODE=prod\n');
+    fs.writeFileSync(path.join(dir, 'Website_Scrapers.zip'), 'zip');
+    const fakeKeyHeader = '-----BEGIN ' + 'PRIVATE KEY-----';
+    const fakeToken = 'ghp_' + 'A'.repeat(36);
+    fs.writeFileSync(
+      path.join(dir, 'leak.py'),
+      [
+        fakeKeyHeader,
+        `token = "${fakeToken}"`,
+        'api.login("demo@example.invalid", "SuperSecret123")',
+      ].join('\n'),
+    );
+    const res = scanSecretsInRepo(dir);
+    assert.equal(res.ok, false);
+    const rules = new Set(res.findings.map((f) => f.rule));
+    assert.ok(rules.has('dotenv_file'));
+    assert.ok(rules.has('legacy_scraper_archive'));
+    assert.ok(rules.has('private_key_block'));
+    assert.ok(rules.has('github_pat'));
+    assert.ok(rules.has('hardcoded_email_password_login'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

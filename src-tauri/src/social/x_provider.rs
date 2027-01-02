@@ -52,7 +52,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const MAX_JS_BUNDLE_BYTES: usize = 12 * 1024 * 1024;
 const MAX_HTML_BYTES: usize = 12 * 1024 * 1024;
-const MAX_ENUM_PAGES_HARD_CAP: usize = 200;
+const MAX_ENUM_PAGES_HARD_CAP: usize = 500;
 const PUBLIC_META_CACHE_TTL: Duration = Duration::from_secs(600);
 
 static X_STATUS_RE: Lazy<Regex> =
@@ -2447,7 +2447,7 @@ impl XMediaAdapter {
         let mut saved_ids: Vec<String> = seen_ids.iter().cloned().collect();
         let mut seen_post_asset_keys: HashSet<String> = seen_ids.clone();
 
-        let cap = opts.max_items.clamp(1, 5000);
+        let cap = opts.max_items.clamp(1, 10_000);
         let mut all_posts = Vec::new();
         let mut all_warnings = Vec::new();
         let mut total_assets = 0usize;
@@ -2584,7 +2584,7 @@ impl XMediaAdapter {
             let mut stale_pages = 0usize;
             let mut use_ssr_page1 = cursor.is_none();
 
-            for _ in 0..MAX_ENUM_PAGES_HARD_CAP {
+            for _ in 0..settings.x_max_pages.clamp(1, MAX_ENUM_PAGES_HARD_CAP) {
                 if opts
                     .cancel_flag
                     .as_ref()
@@ -3257,7 +3257,7 @@ impl XMediaAdapter {
         };
         let mut saved_ids: Vec<String> = seen_ids.iter().cloned().collect();
 
-        let cap = opts.max_items.clamp(1, 5000);
+        let cap = opts.max_items.clamp(1, 10_000);
         let op_name = match opts.mode {
             XDiscoveryMode::MediaTabOnly => "UserMedia",
             XDiscoveryMode::AllPostsAndReposts if opts.include_replies => "UserTweetsAndReplies",
@@ -3284,7 +3284,7 @@ impl XMediaAdapter {
             ));
         }
 
-        for _ in 0..MAX_ENUM_PAGES_HARD_CAP {
+        for _ in 0..settings.x_max_pages.clamp(1, MAX_ENUM_PAGES_HARD_CAP) {
             if opts
                 .cancel_flag
                 .as_ref()
@@ -4105,7 +4105,7 @@ impl MediaPageAdapter for XMediaAdapter {
                 media_filter: filter,
                 include_replies: false,
                 include_quotes: true,
-                max_items: max_items.clamp(1, 5000),
+                max_items: max_items.clamp(1, 10_000),
                 resume_from_saved: cursor.is_some(),
                 cursor_override: cursor.map(str::to_string),
                 cancel_flag: None,

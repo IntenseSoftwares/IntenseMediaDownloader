@@ -73,6 +73,7 @@ pub enum SocialScope {
     Facebook,
     Threads,
     X,
+    Pixiv,
 }
 
 impl SocialScope {
@@ -82,6 +83,7 @@ impl SocialScope {
             Self::Facebook => "facebook",
             Self::Threads => "threads",
             Self::X => "x",
+            Self::Pixiv => "pixiv",
         }
     }
 
@@ -91,6 +93,7 @@ impl SocialScope {
             Self::Facebook => "Facebook",
             Self::Threads => "Threads",
             Self::X => "X",
+            Self::Pixiv => "Pixiv",
         }
     }
 
@@ -100,11 +103,12 @@ impl SocialScope {
             Self::Facebook => &["facebook.com", "fb.com", "fb.watch", "fbcdn.net"],
             Self::Threads => &["threads.com", "threads.net", "instagram.com"],
             Self::X => &["x.com", "twitter.com", "twimg.com"],
+            Self::Pixiv => &["pixiv.net"],
         }
     }
 
     pub fn all() -> &'static [SocialScope] {
-        &[Self::Instagram, Self::Facebook, Self::Threads, Self::X]
+        &[Self::Instagram, Self::Facebook, Self::Threads, Self::X, Self::Pixiv]
     }
 }
 

@@ -5,12 +5,22 @@
   import CustomSelect from '../components/CustomSelect.svelte';
   import Icon from '../components/Icon.svelte';
   import { api } from '../lib/api';
-  import { formatBytes, statusLabel } from '../lib/format';
+  import { formatBytes, formatDuration, statusLabel } from '../lib/format';
+  import {
+    defaultUniversalFilter,
+    filterAndSortUniversalResources,
+    inspectUniversalMetadata,
+    summarizeUniversalResources,
+    type UniversalFilterState,
+    type UniversalSortField,
+  } from '../lib/universalFilter';
+  import BrowserCookieImportModal from '../components/BrowserCookieImportModal.svelte';
   import type {
     AppSettings,
     ConflictPolicy,
     ConversionCapability,
     ConversionOptions,
+    FileCategory,
     TransferQueueItem,
     UniversalInspectResult,
     UniversalJob,
@@ -46,7 +56,7 @@
   // Shared options state
   function makeDefaultOptions(): ConversionOptions {
     return {
-      image_quality: 85,
+      image_quality: 100,
       image_width: null,
       image_height: null,
       preserve_aspect_ratio: true,
@@ -97,7 +107,10 @@
   let dlValidOutputs = $state<ConversionCapability[]>([]);
   let dlTargetFormat = $state('');
   let selectedVariantIdx = $state(0);
-  let resourceFilter = $state<'all' | 'video' | 'audio' | 'image' | 'document' | 'archive' | 'other'>('all');
+  let uFilter = $state<UniversalFilterState>(defaultUniversalFilter());
+  let saveSidecar = $state(false);
+  let showPixivCookieModal = $state(false);
+  let uniSelectAllEl = $state<HTMLInputElement | null>(null);
 
   // Queue UI state
   let selectedJobIds = $state<Set<string>>(new Set());
@@ -115,7 +128,8 @@
       dlDestDir = settings.universal_default_dest || settings.output_dir;
       keepOriginal = settings.universal_keep_original;
       deleteTemp = settings.universal_delete_temp;
-      conflictPolicy = settings.conflict_policy;
+      conflictPolicy = settings.conflict_policy === 'overwrite' ? 'rename' : settings.conflict_policy;
+      saveSidecar = Boolean(settings.pixiv_save_metadata_sidecar);
       initializedDefaults = true;
     }
   });
@@ -149,15 +163,61 @@
     selectableJobs.length > 0 && selectableJobs.every((j) => selectedJobIds.has(j.id)),
   );
 
+  let metaAvail = $derived(inspected ? inspectUniversalMetadata(inspected.resources) : null);
+
   let filteredResources = $derived.by(() => {
     if (!inspected) return [];
-    if (resourceFilter === 'all') return inspected.resources;
-    return inspected.resources.filter((r) => r.category === resourceFilter);
+    return filterAndSortUniversalResources(inspected.resources, uFilter);
   });
 
-  let selectedResourcesCount = $derived(
-    inspected ? inspected.resources.filter((r) => r.selected).length : 0,
+  let resourceSummary = $derived(
+    inspected ? summarizeUniversalResources(inspected.resources) : { total: 0, selected: 0, knownBytes: 0, unknownSizeCount: 0 },
   );
+
+  let selectedResourcesCount = $derived(resourceSummary.selected);
+
+  let visibleAllSelected = $derived(
+    filteredResources.length > 0 && filteredResources.every((r) => r.selected),
+  );
+  let visibleSomeSelected = $derived(
+    filteredResources.some((r) => r.selected) && !visibleAllSelected,
+  );
+  $effect(() => {
+    if (uniSelectAllEl) {
+      uniSelectAllEl.indeterminate = visibleSomeSelected;
+    }
+  });
+
+  function toggleUniCategory(cat: FileCategory | 'all') {
+    if (cat === 'all') {
+      uFilter = { ...uFilter, categories: new Set() };
+      return;
+    }
+    const next = new Set(uFilter.categories);
+    if (next.has(cat)) next.delete(cat);
+    else next.add(cat);
+    uFilter = { ...uFilter, categories: next };
+  }
+
+  function setVisibleUniSelection(selectedVal: boolean) {
+    if (!inspected) return;
+    const visUrls = new Set(filteredResources.map((r) => r.url));
+    inspected.resources = inspected.resources.map((r) =>
+      visUrls.has(r.url) ? { ...r, selected: selectedVal } : r,
+    );
+  }
+
+  function invertVisibleUniSelection() {
+    if (!inspected) return;
+    const visUrls = new Set(filteredResources.map((r) => r.url));
+    inspected.resources = inspected.resources.map((r) =>
+      visUrls.has(r.url) ? { ...r, selected: !r.selected } : r,
+    );
+  }
+
+  function clearUniFilters() {
+    uFilter = defaultUniversalFilter();
+  }
 
   let selectedDlCapability = $derived(
     dlValidOutputs.find((c) => c.output_format === dlTargetFormat) || null,
@@ -230,7 +290,7 @@
     if (typeof picked === 'string') dlDestDir = picked;
   }
 
-  async function inspectFirstUrl() {
+  async function inspectFirstUrl(cursor?: string | null) {
     const first = urlInput.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0];
     if (!first) {
       errorMsg = 'Enter a URL to inspect.';
@@ -239,16 +299,35 @@
     busy = true;
     errorMsg = '';
     feedback = '';
-    inspected = null;
-    dlValidOutputs = [];
-    dlTargetFormat = '';
+    if (!cursor) {
+      inspected = null;
+      dlValidOutputs = [];
+      dlTargetFormat = '';
+      uFilter = defaultUniversalFilter();
+    }
     try {
-      const res = await api.universalInspectUrl(first);
-      inspected = res;
+      const res = await api.universalInspectUrl(first, cursor ?? null);
+      if (cursor && inspected) {
+        const seen = new Set(inspected.resources.map((r) => r.dedupe_key || r.url));
+        const merged = [...inspected.resources];
+        for (const r of res.resources) {
+          const dk = r.dedupe_key || r.url;
+          if (!seen.has(dk)) {
+            seen.add(dk);
+            merged.push(r);
+          }
+        }
+        inspected = {
+          ...res,
+          resources: merged,
+          warnings: Array.from(new Set([...inspected.warnings, ...res.warnings])),
+        };
+      } else {
+        inspected = res;
+      }
       filenameOverride = res.filename || '';
       selectedVariantIdx = 0;
-      resourceFilter = 'all';
-      if (res.detected && res.kind !== 'webpage' && res.kind !== 'specialized') {
+      if (res.detected && res.kind !== 'webpage' && res.kind !== 'art_gallery' && res.kind !== 'specialized') {
         const outs = await api.universalListValidOutputs(res.detected.format, false);
         dlValidOutputs = outs;
         if (outs.length > 0 && !outs.some((o) => o.output_format === dlTargetFormat)) {
@@ -279,16 +358,32 @@
           onSendToMusicVideo?.(inspected.input_url);
           return;
         }
-        if (inspected.kind === 'webpage') {
+        if (inspected.kind === 'webpage' || inspected.kind === 'art_gallery') {
           const picked = inspected.resources.filter((r) => r.selected);
           if (picked.length === 0) {
             errorMsg = 'Select at least one discovered resource to download.';
             return;
           }
           for (const r of picked) {
+            const targetDest = r.album_or_folder && inspected.kind === 'art_gallery'
+              ? `${dest.replace(/[\\/]+$/, '')}/${r.album_or_folder}`
+              : dest;
+            if (saveSidecar && inspected.kind === 'art_gallery') {
+              await api.universalWriteSidecar({
+                destinationDir: targetDest,
+                filename: r.filename,
+                title: r.label,
+                creator: inspected.creator ?? null,
+                permalink: r.source_permalink || inspected.final_url,
+                width: r.width ?? null,
+                height: r.height ?? null,
+                pageIndex: r.page_index ?? null,
+                publishedAt: r.published_at ?? null,
+              }).catch(() => {});
+            }
             await api.universalEnqueueDownload({
               url: r.url,
-              destination_dir: dest,
+              destination_dir: targetDest,
               filename_override: r.filename || null,
               target_format: convertMode === 'convert' && dlTargetFormat ? dlTargetFormat : null,
               convert_after_download: convertMode === 'convert' && Boolean(dlTargetFormat),
@@ -496,12 +591,17 @@
               <Icon name="devices" size={14} /> Send to Device
             </button>
           {/if}
-          <button class="btn" onclick={inspectFirstUrl} disabled={busy || !urlInput.trim()}>
+          <button class="btn" onclick={() => inspectFirstUrl(null)} disabled={busy || !urlInput.trim()}>
             <Icon name="search" size={14} /> Inspect URL
           </button>
+          {#if busy}
+            <button type="button" class="btn btn-danger btn-sm" onclick={() => api.universalCancelDiscovery()}>
+              Cancel
+            </button>
+          {/if}
           <button class="btn btn-primary" onclick={submitDownload} disabled={busy || !urlInput.trim()}>
             <Icon name="download" size={14} />
-            {#if inspected?.kind === 'webpage'}
+            {#if inspected?.kind === 'webpage' || inspected?.kind === 'art_gallery'}
               Download Selected ({selectedResourcesCount})
             {:else if inspected?.kind === 'specialized'}
               Open in Music &amp; Video
@@ -578,46 +678,226 @@
           </div>
         {/if}
 
-        {#if inspected.kind === 'webpage' && inspected.resources.length > 0}
-          <div class="row-wrap" style="justify-content: space-between;">
-            <div class="row-wrap" style="gap: 4px;">
-              {#each ['all', 'video', 'audio', 'image', 'document', 'archive', 'other'] as cat}
-                {@const count = cat === 'all' ? inspected.resources.length : inspected.resources.filter((r) => r.category === cat).length}
-                {#if cat === 'all' || count > 0}
-                  <button
-                    class="btn btn-sm {resourceFilter === cat ? 'btn-primary' : ''}"
-                    onclick={() => (resourceFilter = cat as typeof resourceFilter)}
-                  >
-                    {statusLabel(cat)} ({count})
-                  </button>
+        {#if (inspected.kind === 'webpage' || inspected.kind === 'art_gallery') && inspected.resources.length > 0 && metaAvail}
+          {#if inspected.kind === 'art_gallery'}
+            <div class="row-wrap" style="justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: var(--radius-md); background: var(--bg-subtle); border: 1px solid var(--border);">
+              <div class="row-wrap" style="gap: 8px;">
+                <span class="badge {inspected.used_auth_session ? 'badge-ok' : 'badge-info'}">
+                  {inspected.used_auth_session ? 'Authorized session' : 'Anonymous / public'}
+                </span>
+                {#if inspected.auth_status === 'auth_required' || inspected.auth_status === 'auth_expired'}
+                  <span class="badge badge-warn">{inspected.auth_status === 'auth_expired' ? 'Session expired' : 'Sign-in needed for restricted works'}</span>
                 {/if}
+                <label class="check-row" style="font-size: 12px;">
+                  <input type="checkbox" bind:checked={saveSidecar} /> Save metadata JSON sidecar
+                </label>
+              </div>
+              <div class="row" style="gap: 6px;">
+                <button type="button" class="btn btn-sm" onclick={() => (showPixivCookieModal = true)}>
+                  <Icon name="lock" size={12} /> Connect Pixiv Session
+                </button>
+                <button type="button" class="btn btn-sm" onclick={() => inspectFirstUrl(null)}>
+                  <Icon name="refresh" size={12} /> Verify / Refresh
+                </button>
+              </div>
+            </div>
+          {/if}
+
+          <div class="row-wrap" style="justify-content: space-between; gap: 8px;">
+            <div class="row-wrap" style="gap: 6px;" role="group" aria-label="Filter discovered files by category">
+              <button
+                type="button"
+                class="filter-chip"
+                class:active={uFilter.categories.size === 0}
+                aria-pressed={uFilter.categories.size === 0}
+                onclick={() => toggleUniCategory('all')}
+              >
+                All ({inspected.resources.length})
+              </button>
+              {#each metaAvail.categories as c (c.category)}
+                {@const act = uFilter.categories.has(c.category)}
+                <button
+                  type="button"
+                  class="filter-chip"
+                  class:active={act}
+                  aria-pressed={act}
+                  onclick={() => toggleUniCategory(c.category)}
+                >
+                  {statusLabel(c.category)} ({c.count})
+                </button>
               {/each}
             </div>
-            <div class="row">
-              <button class="btn btn-sm" onclick={() => { if (inspected) inspected.resources = inspected.resources.map((r) => resourceFilter === 'all' || r.category === resourceFilter ? { ...r, selected: true } : r); }}>Select Shown</button>
-              <button class="btn btn-sm" onclick={() => { if (inspected) inspected.resources = inspected.resources.map((r) => resourceFilter === 'all' || r.category === resourceFilter ? { ...r, selected: false } : r); }}>Clear Shown</button>
+            <div class="row-wrap" style="gap: 6px;">
+              <span class="badge badge-accent">
+                Total {resourceSummary.total} · Visible {filteredResources.length} · Selected {resourceSummary.selected}
+              </span>
+              {#if resourceSummary.knownBytes > 0}
+                <span class="badge">{formatBytes(resourceSummary.knownBytes)} known</span>
+              {/if}
+              {#if resourceSummary.unknownSizeCount > 0}
+                <span class="badge">{resourceSummary.unknownSizeCount} unknown size</span>
+              {/if}
+              {#if (inspected.skipped_count ?? 0) > 0}
+                <span class="badge badge-warn">{inspected.skipped_count} skipped</span>
+              {/if}
             </div>
           </div>
 
-          <div class="table-wrap" style="max-height: 280px; overflow-y: auto;">
+          <div class="row-wrap" style="gap: 8px;">
+            <input
+              class="input"
+              style="flex: 1; min-width: 170px;"
+              type="search"
+              placeholder="Search filename or URL…"
+              aria-label="Search discovered resources"
+              value={uFilter.keyword}
+              oninput={(e) => (uFilter = { ...uFilter, keyword: (e.currentTarget as HTMLInputElement).value })}
+            />
+            <input
+              class="input"
+              style="width: 120px;"
+              placeholder="Include…"
+              aria-label="Include pattern"
+              value={uFilter.includePattern}
+              oninput={(e) => (uFilter = { ...uFilter, includePattern: (e.currentTarget as HTMLInputElement).value })}
+            />
+            <input
+              class="input"
+              style="width: 120px;"
+              placeholder="Exclude…"
+              aria-label="Exclude pattern"
+              value={uFilter.excludePattern}
+              oninput={(e) => (uFilter = { ...uFilter, excludePattern: (e.currentTarget as HTMLInputElement).value })}
+            />
+            {#if metaAvail.extensions.length > 1}
+              <CustomSelect
+                value={uFilter.extension}
+                width="115px"
+                compact={true}
+                ariaLabel="Filter by extension"
+                options={[
+                  { value: '', label: 'All ext' },
+                  ...metaAvail.extensions.map((ext) => ({ value: ext, label: `.${ext.toUpperCase()}` })),
+                ]}
+                onChange={(v) => (uFilter = { ...uFilter, extension: v })}
+              />
+            {/if}
+            {#if metaAvail.albums.length > 1}
+              <CustomSelect
+                value={uFilter.album}
+                width="140px"
+                compact={true}
+                ariaLabel="Filter by album or folder"
+                options={[
+                  { value: '', label: 'All albums' },
+                  ...metaAvail.albums.map((a) => ({ value: a, label: a })),
+                ]}
+                onChange={(v) => (uFilter = { ...uFilter, album: v })}
+              />
+            {/if}
+            {#if metaAvail.hasSize}
+              <input class="input" type="number" min="0" step="0.5" style="width: 82px;" placeholder="Min MB" aria-label="Minimum size in MB" value={uFilter.minSizeMb} oninput={(e) => (uFilter = { ...uFilter, minSizeMb: (e.currentTarget as HTMLInputElement).value })} />
+              <input class="input" type="number" min="0" step="0.5" style="width: 82px;" placeholder="Max MB" aria-label="Maximum size in MB" value={uFilter.maxSizeMb} oninput={(e) => (uFilter = { ...uFilter, maxSizeMb: (e.currentTarget as HTMLInputElement).value })} />
+            {/if}
+            {#if metaAvail.hasDimensions}
+              <input class="input" type="number" min="0" step="100" style="width: 88px;" placeholder="Min W px" aria-label="Minimum width pixels" value={uFilter.minWidth} oninput={(e) => (uFilter = { ...uFilter, minWidth: (e.currentTarget as HTMLInputElement).value })} />
+            {/if}
+            {#if metaAvail.hasDuration}
+              <input class="input" type="number" min="0" step="10" style="width: 88px;" placeholder="Min sec" aria-label="Minimum duration seconds" value={uFilter.minDurationSec} oninput={(e) => (uFilter = { ...uFilter, minDurationSec: (e.currentTarget as HTMLInputElement).value })} />
+            {/if}
+            <CustomSelect
+              value={uFilter.sortBy}
+              width="125px"
+              compact={true}
+              ariaLabel="Sort results"
+              options={[
+                { value: 'order', label: 'Sort: Order' },
+                { value: 'name', label: 'Sort: Name' },
+                { value: 'size', label: 'Sort: Size' },
+                { value: 'type', label: 'Sort: Type' },
+                ...(metaAvail.hasDate ? [{ value: 'date', label: 'Sort: Date' }] : []),
+                ...(metaAvail.hasDuration ? [{ value: 'duration', label: 'Sort: Duration' }] : []),
+                ...(metaAvail.hasDimensions ? [{ value: 'dimensions', label: 'Sort: Dimensions' }] : []),
+              ]}
+              onChange={(v) => (uFilter = { ...uFilter, sortBy: v as UniversalSortField })}
+            />
+            <button
+              type="button"
+              class="btn btn-sm"
+              aria-label="Toggle sort direction"
+              onclick={() => (uFilter = { ...uFilter, sortDir: uFilter.sortDir === 'asc' ? 'desc' : 'asc' })}
+            >
+              {uFilter.sortDir === 'asc' ? '↑ Asc' : '↓ Desc'}
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick={clearUniFilters}>Clear Filters</button>
+          </div>
+
+          <div class="row-wrap" style="justify-content: space-between; gap: 8px;">
+            <div class="row-wrap" style="gap: 6px;">
+              <label class="check-row" style="font-weight: 500;">
+                <input
+                  type="checkbox"
+                  bind:this={uniSelectAllEl}
+                  checked={visibleAllSelected}
+                  onchange={(e) => setVisibleUniSelection((e.currentTarget as HTMLInputElement).checked)}
+                  aria-label="Select or deselect all visible resources"
+                />
+                Select Visible ({filteredResources.length})
+              </label>
+              <button type="button" class="btn btn-sm" onclick={() => { if (inspected) inspected.resources = inspected.resources.map((r) => ({ ...r, selected: true })); }}>Select All</button>
+              <button type="button" class="btn btn-sm" onclick={() => { if (inspected) inspected.resources = inspected.resources.map((r) => ({ ...r, selected: false })); }}>Deselect All</button>
+              <button type="button" class="btn btn-sm" onclick={invertVisibleUniSelection}>Invert Visible</button>
+              {#if inspected.next_cursor && !inspected.exhausted}
+                <button type="button" class="btn btn-primary btn-sm" disabled={busy} onclick={() => inspectFirstUrl(inspected!.next_cursor)}>
+                  Continue Pagination
+                </button>
+              {/if}
+            </div>
+            <div class="row" style="gap: 6px;">
+              <span class="muted" style="font-size: 11.5px;">Conflicts:</span>
+              <CustomSelect
+                value={conflictPolicy}
+                width="145px"
+                compact={true}
+                ariaLabel="Filename conflict policy"
+                options={[
+                  { value: 'rename', label: 'Keep both (rename)' },
+                  { value: 'skip', label: 'Skip existing' },
+                  { value: 'overwrite', label: 'Overwrite' },
+                ]}
+                onChange={(v) => (conflictPolicy = v as ConflictPolicy)}
+              />
+            </div>
+          </div>
+
+          <div class="table-wrap" style="max-height: 320px; overflow-y: auto;">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th style="width: 32px;"></th>
+                  <th style="width: 40px;"></th>
                   <th>Resource</th>
                   <th>Category</th>
-                  <th>Format</th>
+                  <th>Format / Info</th>
                   <th>Source</th>
                 </tr>
               </thead>
               <tbody>
                 {#each filteredResources as res (res.url)}
-                  <tr class:selected={res.selected}>
+                  <tr
+                    class="table-row-clickable"
+                    class:selected={res.selected}
+                    onclick={(e) => {
+                      if ((e.target as HTMLElement | null)?.closest('input, button, a')) return;
+                      if (!inspected) return;
+                      inspected.resources = inspected.resources.map((r) => r.url === res.url ? { ...r, selected: !r.selected } : r);
+                    }}
+                  >
                     <td>
                       <input
                         class="row-check"
                         type="checkbox"
                         checked={res.selected}
+                        aria-label={`Select ${res.filename}`}
                         onchange={(e) => {
                           if (!inspected) return;
                           const chk = (e.currentTarget as HTMLInputElement).checked;
@@ -627,10 +907,18 @@
                     </td>
                     <td class="cell-truncate" title={res.url}>
                       <div style="font-weight: 500;">{res.filename}</div>
-                      <div class="muted" style="font-size: 11px;">{res.label}</div>
+                      <div class="muted" style="font-size: 11px;">
+                        {res.label}
+                        {#if res.published_at} · {res.published_at.slice(0, 10)}{/if}
+                      </div>
                     </td>
                     <td><span class="badge"><Icon name={categoryIcon(res.category)} size={12} /> {statusLabel(res.category)}</span></td>
-                    <td class="mono">{res.format_hint ? res.format_hint.toUpperCase() : '—'}</td>
+                    <td class="mono" style="font-size: 11.5px; white-space: nowrap;">
+                      {res.format_hint ? res.format_hint.toUpperCase() : '—'}
+                      {#if res.width && res.height} · {res.width}×{res.height}{/if}
+                      {#if res.size_bytes} · {formatBytes(res.size_bytes)}{/if}
+                      {#if res.duration_seconds} · {formatDuration(res.duration_seconds)}{/if}
+                    </td>
                     <td class="muted mono" style="font-size: 11px;">{res.source_tag}</td>
                   </tr>
                 {/each}
@@ -815,6 +1103,32 @@
     </div>
   {/if}
 </div>
+
+{#if showPixivCookieModal}
+  <BrowserCookieImportModal
+    initialScopes={['pixiv']}
+    onImported={() => {
+      showPixivCookieModal = false;
+      feedback = 'Imported encrypted Pixiv session cookies. Click Verify / Refresh to inspect authorized works.';
+    }}
+    onFallbackToNetscape={async () => {
+      showPixivCookieModal = false;
+      try {
+        const picked = await open({
+          title: 'Select Netscape cookies.txt for Pixiv',
+          filters: [{ name: 'Cookies file', extensions: ['txt'] }],
+        });
+        if (typeof picked === 'string' && picked.trim()) {
+          await api.importSocialCookieFile(picked, 'Pixiv cookies.txt', ['pixiv']);
+          feedback = 'Imported encrypted Pixiv cookies.txt session. Click Verify / Refresh to inspect authorized works.';
+        }
+      } catch (e) {
+        feedback = `Pixiv cookie import failed: ${e}`;
+      }
+    }}
+    onClose={() => (showPixivCookieModal = false)}
+  />
+{/if}
 
 {#if confirmAction}
   <ConfirmDialog

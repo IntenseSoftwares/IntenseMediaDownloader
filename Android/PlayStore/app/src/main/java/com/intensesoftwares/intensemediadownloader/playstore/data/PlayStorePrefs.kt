@@ -87,8 +87,36 @@ class PlayStorePrefs(context: Context) {
         set(value) = prefs.edit().putString("save_location_mode", value.key).apply()
 
     var maxConcurrentDownloads: Int
-        get() = prefs.getInt("max_concurrent", 2).coerceIn(1, 3)
-        set(value) = prefs.edit().putInt("max_concurrent", value.coerceIn(1, 3)).apply()
+        get() = prefs.getInt("max_concurrent", 2).coerceIn(1, 4)
+        set(value) = prefs.edit().putInt("max_concurrent", value.coerceIn(1, 4)).apply()
+
+    // v7.1.0: Best-quality default for lossy image outputs (100); existing saved values preserved.
+    var defaultImageQuality: Int
+        get() = prefs.getInt("image_quality", 100).coerceIn(1, 100)
+        set(value) = prefs.edit().putInt("image_quality", value.coerceIn(1, 100)).apply()
+
+    // v7.1.0: Per-device resource profile (never synced across devices).
+    var resourceProfile: String
+        get() = prefs.getString("resource_profile", "balanced") ?: "balanced"
+        set(value) = prefs.edit().putString("resource_profile", normalizeResourceProfile(value)).apply()
+
+    var resourceProfilePromptedV710: Boolean
+        get() = prefs.getBoolean("resource_profile_prompted_v710", false)
+        set(value) = prefs.edit().putBoolean("resource_profile_prompted_v710", value).apply()
+
+    fun applyResourceProfile(profileKey: String) {
+        val norm = normalizeResourceProfile(profileKey)
+        resourceProfile = norm
+        if (norm != "custom") {
+            maxConcurrentDownloads = when (norm) {
+                "battery_saver" -> 1
+                "balanced" -> 2
+                "performance" -> 3
+                "max_throughput" -> 4
+                else -> maxConcurrentDownloads
+            }
+        }
+    }
 
     var skipDuplicateUrls: Boolean
         get() = prefs.getBoolean("skip_duplicate_urls", true)
@@ -315,6 +343,15 @@ class PlayStorePrefs(context: Context) {
 
     companion object {
         private const val TAG = "ImdPlayPrefs"
+
+        fun normalizeResourceProfile(raw: String?): String = when (raw?.trim()?.lowercase()) {
+            "battery_saver", "low_resource", "eco" -> "battery_saver"
+            "balanced" -> "balanced"
+            "performance" -> "performance"
+            "max_throughput", "max" -> "max_throughput"
+            "custom" -> "custom"
+            else -> "balanced"
+        }
 
         private fun defaultName(): String = (Build.MODEL?.trim().orEmpty()).ifEmpty { "Android Device" }.take(48)
     }

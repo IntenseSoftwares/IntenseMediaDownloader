@@ -230,9 +230,9 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
       {
         id: 'social-batch',
         page: 'social',
-        title: 'Selection, batch settings & packaging',
+        title: 'Live media-type filter strip, selection & packaging',
         description:
-          'Once media resolves, select All, None, Images Only, Videos Only, or GIFs Only; keep individual settings or apply one format to all compatible items; and choose Download separately, Package together (ZIP), or Combine compatible media (PDF, contact sheet, GIF, or FFmpeg video concat).',
+          'Once media resolves, filter instantly across Images, Videos, Animated GIFs, Audio, Documents, and Other (only available types shown, with live provisional counts during discovery). Click any media card to select or deselect it, use the indeterminate Select Visible checkbox or Invert Visible, keep individual settings or apply one format, and choose Separate, ZIP Package, or Combine compatible media.',
         target: 'social-batch-bar',
         whenMissing: 'explain',
         missingReason:
@@ -299,9 +299,9 @@ export const PAGE_TUTORIALS: PageTutorial[] = [
       {
         id: 'uni-actions',
         page: 'universal',
-        title: 'Inspect URL & webpage resource discovery',
+        title: 'Inspect URL, art galleries & result filters',
         description:
-          'Click Inspect URL to verify magic-byte file type, Range resumability, HLS quality variants, or discover downloadable videos, audio, images, documents, and archives on a webpage without running scripts. Then click Download.',
+          'Click Inspect URL to verify magic-byte file types, Range resumability, HLS quality variants, public MP4/media galleries (HTML, video/source, OpenGraph, JSON-LD), or Pixiv single-work multi-page illustrations & artist galleries (with encrypted browser-session import — never passwords). Filter discovered results by category, extension, size, dimensions, duration, album, keyword, or include/exclude patterns, and sort before queueing.',
         target: 'uni-action-btns',
         fallbackTarget: 'uni-main-panel',
       },

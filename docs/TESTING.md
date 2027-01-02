@@ -4,17 +4,18 @@
 
 ```powershell
 # Frontend unit tests, release script tests, type-check, and build verification
-node --test src/lib/windowTitle.test.mjs src/lib/format.test.mjs src/lib/cookieProfile.test.mjs src/lib/directDownload.test.mjs
+node --test src/lib/*.test.mjs
 node --test scripts/release/release.test.mjs
+node scripts/release/cli.mjs scan-secrets
 npm run check
 npm run build
 
-# Rust formatting, lints, unit tests, and integration tests
+# Rust formatting, lints, unit tests, integration tests, and Store feature check
 cd src-tauri
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
-cargo test --lib
-cargo test --tests
+cargo test --workspace
+cargo check --features microsoft-store
 ```
 
 Remove `dist/` and `src-tauri/target/` afterward if keeping a clean source-only tree.
@@ -62,3 +63,13 @@ Use **only** a fresh session explicitly imported through the app by the account 
 5. **Pagination, caps & queue:** Verify **Media Page** and **Paginated Gallery** buttons also route X links to the X adapter. Verify discovered/queued/skipped counts, configured item cap readout, **Continue discovery**, **Cancel**, and one-click bulk download into unified **Downloads** (`sjob_*`).
 6. **Cookie profile management:** In **Settings → Social Media**, rename a profile, disable/enable it, reorder priorities with **Up / Down**, restart the app, and confirm persistence. Verify unrelated domains are skipped and rate limits (`HTTP 429` / `Retry-After`) stop cleanly without rotating profiles.
 7. **Whole-app metrics & tray:** Run two concurrent downloads (e.g., YouTube + Social or Direct HTTPS), click the footer metrics strip to inspect **Metrics details**, verify non-zero aggregate speed/RAM/CPU% even with no job selected, close via `X` to confirm tray minimize + ongoing transfers, and launch a second instance to confirm foreground restore.
+
+## v7.1.0 New Automated Test Coverage & Windows Idle Memory Benchmark
+
+- **New unit tests:** `src/lib/socialFilter.test.mjs`, `src/lib/settingsDirty.test.mjs`, `src/lib/universalFilter.test.mjs`, `scripts/release/release.test.mjs` (`scanSecretsInRepo`), `src-tauri/src/resource_profile.rs`, `src-tauri/src/art_gallery.rs` (multi-page Pixiv artwork, artist pagination/cursor, cancel, 429/403), `src-tauri/src/settings.rs` (image quality 100 upgrade preservation), `src-tauri/src/social/providers.rs` (AIMD adaptive host concurrency), `src-tauri/src/universal_resolver.rs` (JSON-LD/OG/MP4 metadata), and Android `ResourceProfileAndFilterTest.kt` in both `Android/Uncensored/` and `Android/PlayStore/`.
+- **Windows Idle Memory Benchmark (measured on Windows 11 x64, `Process` tree via `Get-CimInstance Win32_Process`):**
+  - *Baseline (v7.0.2-era debug binary, 6s idle, 8 processes incl. `conhost.exe`):* `396.0 MB` WS / `176.3 MB` Private Bytes (`intense-media-downloader.exe`: `51.7 MB` WS / `10.9 MB` Priv; WebView2 GPU: `73.0 MB` WS / `84.0 MB` Priv; Renderer: `60.1 MB` WS / `23.4 MB` Priv).
+  - *v7.1.0 release package (`src-tauri/target/release/intense-media-downloader.exe`, embedded `dist/`, full Liquid Glass UI, 7 processes — no `conhost.exe`):*
+    - **Cold start (6s):** `427.6 MB` WS / `334.5 MB` Priv (`intense-media-downloader.exe`: `42.1 MB` WS / `14.5 MB` Priv; WebView2 GPU: `84.6 MB` WS / `220.4 MB` Priv; Renderer: `86.8 MB` WS / `41.0 MB` Priv; Browser: `133.4 MB` WS / `37.0 MB` Priv; Utilities + Crashpad: `80.7 MB` WS / `21.6 MB` Priv; `3646` handles, `215` threads).
+    - **Warm idle (20s):** `436.0 MB` WS / **`285.0 MB` Priv** (`intense-media-downloader.exe`: `42.7 MB` WS / **`13.8 MB` Priv**; WebView2 GPU reclaimed `-50.3 MB` transient compositor memory down to `170.1 MB` Priv; Renderer: `92.5 MB` WS / `42.4 MB` Priv; Browser: `133.8 MB` WS / `37.1 MB` Priv; `0.69s` total CPU across 14s idle; `CloseMainWindow()` exited cleanly).
+  - **Key takeaway:** The Rust backend uses only `~13.8 MB` Private Bytes (`~42.7 MB` WS) at idle; WebView2 Chromium runtime + GPU compositor textures (especially `backdrop-filter: blur(...)` in Liquid Glass) account for >90% of process-tree private memory. Debug vs. release baselines are reported separately because the debug run lacked embedded production assets.

@@ -2,6 +2,7 @@
   import CustomSelect from './CustomSelect.svelte';
   import Icon from './Icon.svelte';
   import { statusLabel } from '../lib/format';
+  import { isLosslessImageFormat } from '../lib/settingsDirty';
   import type { ConversionOptions } from '../lib/types';
 
   interface Props {
@@ -24,9 +25,20 @@
 
   <div class="grid-4">
     {#if activeCategory === 'image' || !activeCategory}
+      {@const losslessTarget = isLosslessImageFormat(activeTargetFormat)}
       <label class="field">
-        <span class="field-label">Image Quality (1–100)</span>
-        <input class="input" type="number" min="1" max="100" bind:value={opts.image_quality} />
+        <span class="field-label">
+          Image Quality (1–100){losslessTarget ? ' — Lossless (not used)' : ''}
+        </span>
+        <input
+          class="input"
+          type="number"
+          min="1"
+          max="100"
+          disabled={losslessTarget}
+          bind:value={opts.image_quality}
+          title={losslessTarget ? `${activeTargetFormat.toUpperCase()} is lossless; quality slider does not apply.` : 'Best quality is 100 for lossy formats (JPEG/WebP/AVIF)'}
+        />
       </label>
       <label class="field">
         <span class="field-label">Width (px, optional)</span>
