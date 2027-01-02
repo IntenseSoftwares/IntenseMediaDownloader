@@ -15,7 +15,7 @@
 
 ## Microsoft Store Submission MSI
 
-Each release (`v6.0.0+`) also attaches an offline-WebView2 `.msi` (`Intense-Media-Downloader-<version>-Windows-x64-Microsoft-Store-UNSIGNED.msi` when Authenticode signing secrets are absent) intended for manual Microsoft Partner Center submission. Normal GitHub users should use the NSIS installer or Portable ZIP above. See [MICROSOFT_STORE_BUILD.md](MICROSOFT_STORE_BUILD.md).
+Starting with `v7.0.0`, MSI packages are no longer generated. Each release attaches a Store-mode NSIS capture installer (`Intense-Media-Downloader-<version>-Windows-x64-MSIX-Capture-setup.exe`) built with `--features microsoft-store` (GitHub self-updates disabled) for input to Microsoft's MSIX Packaging Tool. Normal GitHub users should use the NSIS installer or Portable ZIP above. See [MICROSOFT_STORE_BUILD.md](MICROSOFT_STORE_BUILD.md).
 
 ## Data Directory
 

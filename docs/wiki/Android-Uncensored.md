@@ -3,7 +3,7 @@
 **Display Name:** `Intense Media Downloader +`  
 **Package ID:** `com.intensesoftwares.intensemediadownloader.uncensored`  
 **Namespace:** `com.intensesoftwares.intensemediadownloader`  
-**Version:** `7.0.2` (`versionCode 70002`)  
+**Version:** `7.1.0` (`versionCode 70100`)  
 **Minimum Android:** Android 8.0 (API 26) · **Target SDK:** Android 15 (API 35)  
 **Source Directory:** `Android/Uncensored/`  
 **Distribution:** Automatically compiled by GitHub Actions and attached to GitHub Releases.
@@ -39,4 +39,5 @@
 - **Signature mismatch (`App not installed` / `INSTALL_FAILED_UPDATE_INCOMPATIBLE`):** Starting with v7.0.2, GitHub Actions enforces fail-closed publisher signing (`ANDROID_KEYSTORE_*` secrets) so upgrades preserve data in place. If upgrading from an older pre-v7.0.2 debug-signed APK whose certificate differs, uninstall that earlier build once before installing the production-signed release.
 - **In-app GitHub Releases updater (Uncensored only):** Checks latest stable release once per foreground session, verifies HTTPS, SHA-256 checksum, package ID, `versionCode`, and signing certificate match before launching Android's Package Installer flow.
 - **First-launch defaults:** Genuinely fresh installs default to **Liquid Glass** (existing user theme preferences are preserved on upgrade) and prompt to update `yt-dlp` on Home if outdated.
-- **Social media image/carousel extraction & preview:** Preserves original JPEG/PNG/WebP/GIF images and multi-image carousels in `Auto` mode for Instagram, Threads, and Facebook, with full-screen zoom/pan + video `MediaPreviewDialog` (never starts a download on preview tap).
+- **Social media image/carousel extraction & preview:** Preserves original JPEG/PNG/WebP/GIF images and multi-image carousels in `Auto` mode for Instagram, Threads, and Facebook, with multi-select category filter chips, live counts, `Select Visible / Deselect All`, `48dp` minimum touch targets, and full-screen zoom/pan + video `MediaPreviewDialog` (never starts a download on preview tap).
+- **Per-device Resource Profile & image quality 100 (v7.1.0):** Choose **Battery Saver**, **Balanced**, **Performance**, or **Max Throughput** in Settings (never synced across devices). Default lossy image quality is **`100`** (existing saved preferences preserved; lossless PNG ignores lossy quality).

@@ -485,7 +485,7 @@ export interface CookieProfile {
 }
 
 export type BrowserKind = 'chrome' | 'edge' | 'brave' | 'firefox';
-export type SocialScope = 'instagram' | 'facebook' | 'threads' | 'x';
+export type SocialScope = 'instagram' | 'facebook' | 'threads' | 'x' | 'pixiv';
 
 export interface BrowserProfileInfo {
   browser: BrowserKind;
@@ -848,7 +848,8 @@ export interface AppSettings {
   dep_auto_prompt_missing?: boolean;
   x_public_only?: boolean;
   x_max_profile_items?: number;
-  x_default_media_filter?: 'all' | 'images' | 'videos';
+  x_max_pages?: number;
+  x_default_media_filter?: 'all' | 'images' | 'videos' | 'gifs';
   x_folder_template?: string;
   active_x_cookie_profile_id?: string | null;
   generic_page_max_items?: number;
@@ -856,6 +857,51 @@ export interface AppSettings {
   generic_page_concurrency?: number;
   generic_page_host_cooldown_ms?: number;
   generic_page_folder_template?: string;
+  // v7.1.0 optional fields for backward compatibility
+  resource_profile?: ResourceProfileId;
+  resource_profile_prompted_v710?: boolean;
+  thumbnail_prefetch_count?: number;
+  thumbnail_max_px?: number;
+  db_write_batch_size?: number;
+  stream_chunk_kb?: number;
+  pixiv_max_works?: number;
+  pixiv_save_metadata_sidecar?: boolean;
+}
+
+export type ResourceProfileId =
+  | 'battery_saver'
+  | 'balanced'
+  | 'performance'
+  | 'max_throughput'
+  | 'custom';
+
+export interface ResourceProfilePreset {
+  id: ResourceProfileId;
+  label: string;
+  description: string;
+  concurrency: number;
+  playlist_concurrency: number;
+  social_concurrency: number;
+  generic_page_concurrency: number;
+  generic_page_max_items: number;
+  generic_page_max_pages: number;
+  x_max_profile_items: number;
+  x_max_pages: number;
+  max_concurrent_conversions: number;
+  thumbnail_prefetch_count: number;
+  thumbnail_max_px: number;
+  thumbnail_cache_mb: number;
+  ui_refresh_interval_ms: number;
+  metrics_sample_interval_ms: number;
+  db_write_batch_size: number;
+  stream_chunk_kb: number;
+  notify_progress_interval_secs: number;
+}
+
+export interface HardwareProfileRecommendation {
+  logical_cpus: number;
+  recommended_profile: ResourceProfileId;
+  presets: ResourceProfilePreset[];
 }
 
 export interface TagVerificationResult {
@@ -1014,12 +1060,21 @@ export interface DiscoveredResource {
   source_tag: string;
   is_direct_download: boolean;
   selected: boolean;
+  size_bytes?: number | null;
+  width?: number | null;
+  height?: number | null;
+  duration_seconds?: number | null;
+  published_at?: string | null;
+  album_or_folder?: string | null;
+  dedupe_key?: string | null;
+  page_index?: number | null;
+  source_permalink?: string | null;
 }
 
 export interface UniversalInspectResult {
   input_url: string;
   final_url: string;
-  kind: 'specialized' | 'direct' | 'hls_master' | 'hls_media' | 'webpage' | 'generic_media' | 'encrypted_unsupported' | 'unsupported';
+  kind: 'specialized' | 'direct' | 'hls_master' | 'hls_media' | 'webpage' | 'art_gallery' | 'generic_media' | 'encrypted_unsupported' | 'unsupported';
   specialized: ParsedInput | null;
   title: string | null;
   filename: string;
@@ -1035,6 +1090,14 @@ export interface UniversalInspectResult {
   extractor_formats_note: string | null;
   error: string | null;
   warnings: string[];
+  next_cursor?: string | null;
+  exhausted?: boolean;
+  known_total?: number | null;
+  used_auth_session?: boolean;
+  auth_status?: string | null;
+  skipped_count?: number;
+  duplicate_count?: number;
+  creator?: string | null;
 }
 
 export interface ConversionOptions {

@@ -21,6 +21,7 @@ import {
   isValidExeFile,
   normalizeVersion,
   readRepoVersions,
+  scanSecretsInRepo,
   sha256File,
   shouldRequireStoreMsixCapture,
   syncVersionInRepo,
@@ -694,11 +695,26 @@ async function cmdPublish(flags) {
   writeOutput('release_id', published.id);
 }
 
+async function cmdScanSecrets() {
+  const res = scanSecretsInRepo(process.cwd());
+  if (!res.ok) {
+    console.error('::error::Secret scan detected potential secret/credential artifacts:');
+    for (const f of res.findings) {
+      console.error(`::error::  ${f.file}${f.line ? `:${f.line}` : ''} [${f.rule}]`);
+    }
+    process.exit(1);
+  }
+  console.log('Secret scan passed (0 findings).');
+}
+
 async function main() {
   const { command, flags } = parseArgs(process.argv.slice(2));
   switch (command) {
     case 'preflight':
       await cmdPreflight();
+      break;
+    case 'scan-secrets':
+      await cmdScanSecrets();
       break;
     case 'plan':
       await cmdPlan(flags);
@@ -720,7 +736,7 @@ async function main() {
       break;
     default:
       throw new Error(
-        `Unknown command "${command}". Expected one of: preflight, plan, sync-version, verify-version, commit-and-tag, prepare-assets, publish.`,
+        `Unknown command "${command}". Expected one of: preflight, scan-secrets, plan, sync-version, verify-version, commit-and-tag, prepare-assets, publish.`,
       );
   }
 }

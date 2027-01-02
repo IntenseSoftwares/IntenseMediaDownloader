@@ -86,8 +86,9 @@ Once the secrets are saved and `src-tauri/tauri.conf.json` contains your real pu
 
 The latest published **stable** GitHub Release (non-draft, non-prerelease) is used as the baseline:
 
-- **Initial release:** uses the repository version (currently `7.0.0` / Android `versionCode 70000`).
-- **Normal `main` updates:** increments the patch version automatically (e.g., `7.0.0` → `7.0.1`).
+- **Initial release:** uses the repository version (currently `7.1.0` / Android `versionCode 70100`).
+- **Normal `main` updates:** increments the patch version automatically (e.g., `7.1.0` → `7.1.1`).
+- **Preflight secret scan:** `node scripts/release/cli.mjs scan-secrets` runs before signing/building to block hardcoded credentials, tokens, private keys, `.env` files, or legacy scraper archives.
 - **Major / minor bumps:** if a developer intentionally raises the major or minor version (for example, `7.1.0` or `8.0.0`) or explicitly sets a higher patch version, the workflow respects it.
 - **Collision prevention:** checks all existing GitHub Releases (including drafts and prereleases) and all Git tags so no tag or version is ever reused.
 - **Synchronized metadata:** automatically updates and commits back to `main` (with `[skip ci]` and `Source-Commit: <sha>`):

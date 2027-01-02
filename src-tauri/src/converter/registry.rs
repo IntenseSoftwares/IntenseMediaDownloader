@@ -80,7 +80,7 @@ pub struct ConversionOptions {
 impl ConversionOptions {
     pub fn sensible_default() -> Self {
         Self {
-            image_quality: Some(85),
+            image_quality: Some(100),
             preserve_aspect_ratio: true,
             allow_upscale: false,
             background_color: Some("#ffffff".into()),

@@ -1,6 +1,7 @@
 //! Tauri 2 application state, IPC commands, event streaming, updater, direct/HLS downloader, and graceful shutdown.
 
 pub mod activity;
+pub mod art_gallery;
 pub mod artwork;
 pub mod browser_cookies;
 pub mod bulk_import;
@@ -24,6 +25,7 @@ pub mod naming;
 pub mod notifications;
 pub mod paths;
 pub mod pipeline;
+pub mod resource_profile;
 pub mod scheduler;
 pub mod settings;
 pub mod single_instance;
@@ -105,6 +107,7 @@ pub struct AppState {
     pub progress_batcher: crate::telemetry::ProgressBatcher,
     pub last_metrics: Mutex<crate::telemetry::SystemMetricsSnapshot>,
     pub dep_install_cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub art_gallery_cancel: Arc<std::sync::atomic::AtomicBool>,
     pub migration_report: Mutex<Option<MigrationReport>>,
     pub last_dep_report: Mutex<Option<DependencyReport>>,
     pub optional_engines_cache: Mutex<Option<(String, Vec<OptionalEngineStatus>)>>,
@@ -2047,14 +2050,139 @@ struct LocalFileInspectResult {
 }
 
 #[tauri::command]
+fn get_resource_profile_info() -> crate::resource_profile::HardwareProfileRecommendation {
+    crate::resource_profile::recommend_for_device()
+}
+
+#[tauri::command]
+async fn apply_resource_profile(
+    state: State<'_, AppState>,
+    profile: String,
+    mark_prompted: Option<bool>,
+) -> Result<AppSettings, String> {
+    let mut cfg = state.settings.get();
+    let pid = crate::resource_profile::ResourceProfileId::from_str_lossy(&profile);
+    crate::resource_profile::apply_profile_to_settings(&mut cfg, pid);
+    if mark_prompted.unwrap_or(false) {
+        cfg.resource_profile_prompted_v710 = true;
+    }
+    let saved = state.settings.save(cfg)?;
+    state.pipeline.sync_settings(&saved);
+    state.social.sync_settings(&saved);
+    state.universal.sync_limits(&saved).await;
+    state.logs.info(
+        "settings",
+        format!("Applied resource profile '{}'.", pid.display_name()),
+        "",
+        None,
+    );
+    Ok(saved)
+}
+
+#[tauri::command]
+fn universal_cancel_discovery(state: State<'_, AppState>) {
+    state
+        .art_gallery_cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn universal_write_sidecar(
+    destination_dir: String,
+    filename: String,
+    title: Option<String>,
+    creator: Option<String>,
+    permalink: String,
+    width: Option<u32>,
+    height: Option<u32>,
+    page_index: Option<usize>,
+    published_at: Option<String>,
+) -> Result<String, String> {
+    let dir = Path::new(destination_dir.trim());
+    if dir.as_os_str().is_empty() {
+        return Err("Destination folder is empty.".to_string());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("Failed creating sidecar folder: {e}"))?;
+    let safe_base = crate::direct_dl::sanitize_download_filename(&filename, "item", None);
+    let sidecar_path = dir.join(format!("{safe_base}.metadata.json"));
+    let meta = serde_json::json!({
+        "title": title,
+        "creator": creator,
+        "permalink": permalink,
+        "width": width,
+        "height": height,
+        "page_index": page_index,
+        "published_at": published_at,
+        "saved_at": utc_now_iso(),
+    });
+    let text = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
+    std::fs::write(&sidecar_path, text).map_err(|e| format!("Failed writing sidecar: {e}"))?;
+    Ok(sidecar_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 async fn universal_inspect_url(
     state: State<'_, AppState>,
     url: String,
+    cursor: Option<String>,
+    max_items: Option<usize>,
 ) -> Result<crate::universal_resolver::UniversalInspectResult, String> {
     let cfg = state.settings.get();
+    if let Some(target) = crate::art_gallery::parse_pixiv_url(&url) {
+        state
+            .art_gallery_cancel
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let cap = max_items.unwrap_or(cfg.pixiv_max_works).clamp(1, 5000);
+        let out = crate::art_gallery::resolve_pixiv_target(
+            &target,
+            cursor.as_deref(),
+            cap,
+            cfg.network_timeout_seconds,
+            cfg.universal_allow_local_network,
+            Some(&state.cookies),
+            Some(state.art_gallery_cancel.clone()),
+        )
+        .await;
+        let warnings = out.warnings;
+        let note = match out.auth_status.as_str() {
+            "authenticated" => "Using your encrypted local Pixiv session (cookies are never sent to image CDNs).".to_string(),
+            "auth_required" => "Sign in via encrypted browser cookie import (Pixiv scope) to access restricted works or full pages.".to_string(),
+            "auth_expired" => "Stored Pixiv session was rejected or expired. Refresh your imported Pixiv cookies.".to_string(),
+            _ => "Anonymous/public Pixiv lookup. Import your own Pixiv browser cookies if a work or artist page requires sign-in.".to_string(),
+        };
+        return Ok(crate::universal_resolver::UniversalInspectResult {
+            input_url: url,
+            final_url: out.target.canonical_url,
+            kind: "art_gallery".to_string(),
+            specialized: None,
+            title: out.title,
+            filename: String::new(),
+            detected: None,
+            content_type: Some("application/json".to_string()),
+            content_length: None,
+            accepts_ranges: false,
+            is_live: false,
+            is_encrypted: false,
+            variants: Vec::new(),
+            resources: out.resources,
+            extractor_name: Some("Pixiv Art Gallery".to_string()),
+            extractor_formats_note: Some(note),
+            error: out.error,
+            warnings,
+            next_cursor: out.next_cursor,
+            exhausted: out.exhausted,
+            known_total: out.known_total,
+            used_auth_session: out.used_auth_session,
+            auth_status: Some(out.auth_status),
+            skipped_count: out.skipped_count,
+            duplicate_count: out.duplicate_count,
+            creator: out.creator,
+        });
+    }
     let tools = state.deps.resolve_all_paths(&cfg);
+    let target_url = cursor.filter(|c| c.starts_with("http")).unwrap_or(url);
     crate::universal_resolver::inspect_universal_url(
-        &url,
+        &target_url,
         &tools,
         cfg.network_timeout_seconds,
         cfg.universal_allow_local_network,
@@ -3472,6 +3600,7 @@ pub fn run() {
         progress_batcher: progress_batcher.clone(),
         last_metrics: Mutex::new(crate::telemetry::SystemMetricsSnapshot::default()),
         dep_install_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        art_gallery_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         migration_report: Mutex::new(Some(mig_report)),
         last_dep_report: Mutex::new(None),
         optional_engines_cache: Mutex::new(None),
@@ -4009,15 +4138,23 @@ pub fn run() {
             let h_batch = handle.clone();
             let pb_flush = progress_batcher.clone();
             tauri::async_runtime::spawn(async move {
-                let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
                 loop {
-                    tick.tick().await;
+                    let st = h_batch.state::<AppState>();
+                    if st.pipeline.scheduler.is_shutting_down() {
+                        break;
+                    }
+                    let refresh_ms = st
+                        .settings
+                        .get()
+                        .ui_refresh_interval_ms
+                        .clamp(150, 2000);
                     let batch = pb_flush.drain_all();
                     if !batch.is_empty() {
                         let _ = h_batch.emit("job-progress-batch", &batch);
-                    }
-                    if h_batch.state::<AppState>().pipeline.scheduler.is_shutting_down() {
-                        break;
+                        tokio::time::sleep(std::time::Duration::from_millis(refresh_ms)).await;
+                    } else {
+                        // Back off while idle so the background loop burns essentially zero CPU.
+                        tokio::time::sleep(std::time::Duration::from_millis(refresh_ms.max(1000))).await;
                     }
                 }
             });
@@ -4031,12 +4168,25 @@ pub fn run() {
                 // Prime baseline immediately so the first emitted snapshot already has a valid CPU% reading.
                 let _ = sampler.sample();
                 loop {
-                    let interval_ms = h_met
+                    let mut interval_ms = h_met
                         .state::<AppState>()
                         .settings
                         .get()
                         .metrics_sample_interval_ms
                         .clamp(1000, 10_000);
+                    // Slow down sampling when minimized or completely idle to reduce ToolHelp overhead & RAM churn.
+                    let is_hidden_or_idle = {
+                        let st_peek = h_met.state::<AppState>();
+                        let has_tx = st_peek.transfer_meter.active_count() > 0;
+                        let win_hidden = h_met
+                            .get_webview_window("main")
+                            .and_then(|w| w.is_minimized().ok())
+                            .unwrap_or(false);
+                        !has_tx || win_hidden
+                    };
+                    if is_hidden_or_idle {
+                        interval_ms = interval_ms.max(5000);
+                    }
                     tokio::time::sleep(std::time::Duration::from_millis(interval_ms)).await;
                     let st = h_met.state::<AppState>();
                     if st.pipeline.scheduler.is_shutting_down() {
@@ -4203,6 +4353,8 @@ pub fn run() {
             activity_list_page,
             get_system_metrics,
             get_discovery_snapshots,
+            get_resource_profile_info,
+            apply_resource_profile,
             app_exit_explicit,
             social_resolve_generic_page,
             social_clear_x_session,
@@ -4302,6 +4454,8 @@ pub fn run() {
             direct_remove_bulk,
             direct_clear_history,
             universal_inspect_url,
+            universal_cancel_discovery,
+            universal_write_sidecar,
             universal_inspect_local_file,
             universal_scan_local_folder,
             universal_list_presets,

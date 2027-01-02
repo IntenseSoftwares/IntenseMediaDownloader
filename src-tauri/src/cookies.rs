@@ -31,6 +31,7 @@ const SOCIAL_DOMAINS: &[&str] = &[
     "x.com",
     "twitter.com",
     "twimg.com",
+    "pixiv.net",
 ];
 const X_AUTH_DOMAINS: &[&str] = &["x.com", "twitter.com"];
 const INSTAGRAM_DOMAINS: &[&str] = &["instagram.com", "cdninstagram.com"];

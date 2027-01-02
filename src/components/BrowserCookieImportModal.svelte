@@ -302,13 +302,29 @@
               />
               Facebook <span class="muted mono" style="font-size: 11px;">(facebook.com, fb.com, fb.watch, fbcdn.net)</span>
             </label>
-            <label class="row" style="gap: 6px; font-size: 12.5px; cursor: pointer;">
+            <label class="check-row">
               <input
                 type="checkbox"
                 checked={selectedScopes.includes('threads')}
                 onchange={() => toggleScope('threads')}
               />
               Threads <span class="muted mono" style="font-size: 11px;">(threads.com, threads.net, instagram.com)</span>
+            </label>
+            <label class="check-row">
+              <input
+                type="checkbox"
+                checked={selectedScopes.includes('x')}
+                onchange={() => toggleScope('x')}
+              />
+              X <span class="muted mono" style="font-size: 11px;">(x.com, twitter.com)</span>
+            </label>
+            <label class="check-row">
+              <input
+                type="checkbox"
+                checked={selectedScopes.includes('pixiv')}
+                onchange={() => toggleScope('pixiv')}
+              />
+              Pixiv <span class="muted mono" style="font-size: 11px;">(pixiv.net)</span>
             </label>
           </div>
         </div>
@@ -336,7 +352,7 @@
               <ul style="margin: 0; padding-left: 16px; color: var(--text-secondary); line-height: 1.45;">
                 <li>Cookies belonging to Instagram.</li>
                 <li>Cookies belonging to Facebook.</li>
-                <li>Cookies belonging to Threads.</li>
+                <li>Cookies belonging to Threads, X, or Pixiv (only when selected).</li>
               </ul>
             </div>
             <div>

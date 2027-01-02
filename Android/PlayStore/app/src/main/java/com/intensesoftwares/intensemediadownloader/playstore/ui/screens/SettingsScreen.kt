@@ -56,7 +56,9 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saveLocation by remember { mutableStateOf(app.prefs.saveLocationMode) }
+    var resourceProfile by remember { mutableStateOf(app.prefs.resourceProfile) }
     var maxConcurrent by remember { mutableIntStateOf(app.prefs.maxConcurrentDownloads) }
+    var defaultImgQuality by remember { mutableIntStateOf(app.prefs.defaultImageQuality) }
     var skipDuplicates by remember { mutableStateOf(app.prefs.skipDuplicateUrls) }
     var np by remember { mutableStateOf(app.prefs.getNotificationPrefs()) }
     var showAdvancedAlerts by remember { mutableStateOf(false) }
@@ -108,9 +110,62 @@ fun SettingsScreen(
                     Text("Appearance", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("system" to "System", "light" to "Light", "dark" to "Dark", "liquid_glass" to "Liquid Glass").forEach { (key, label) ->
-                            FilterChip(selected = themeMode == key, onClick = { onThemeChanged(key) }, label = { Text(label) })
+                            FilterChip(
+                                selected = themeMode == key,
+                                onClick = { onThemeChanged(key) },
+                                label = { Text(label) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
                         }
                     }
+                }
+            }
+        }
+
+        // 1b. Device Resource Profile (v7.1.0, per-device)
+        item {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Device Resource Profile", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Tunes concurrency on this device only while respecting Android battery saver and thermal limits.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "battery_saver" to "Battery Saver",
+                            "balanced" to "Balanced",
+                            "performance" to "Performance",
+                            "max_throughput" to "Max Throughput",
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = resourceProfile == key,
+                                onClick = {
+                                    app.prefs.applyResourceProfile(key)
+                                    resourceProfile = app.prefs.resourceProfile
+                                    maxConcurrent = app.prefs.maxConcurrentDownloads
+                                    statusMsg = "Profile set to $label (max $maxConcurrent concurrent)."
+                                },
+                                label = { Text(label) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        "Default image quality: $defaultImgQuality (best quality for JPEG/WebP; lossless PNG ignores lossy quality).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Slider(
+                        value = defaultImgQuality.toFloat(),
+                        onValueChange = {
+                            val q = it.toInt().coerceIn(50, 100)
+                            defaultImgQuality = q
+                            app.prefs.defaultImageQuality = q
+                        },
+                        valueRange = 50f..100f,
+                    )
                 }
             }
         }
@@ -139,14 +194,17 @@ fun SettingsScreen(
                     ) {
                         Text("Concurrent downloads", style = MaterialTheme.typography.bodyMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(1, 2, 3).forEach { count ->
+                            listOf(1, 2, 3, 4).forEach { count ->
                                 FilterChip(
                                     selected = maxConcurrent == count,
                                     onClick = {
                                         maxConcurrent = count
                                         app.prefs.maxConcurrentDownloads = count
+                                        app.prefs.resourceProfile = "custom"
+                                        resourceProfile = "custom"
                                     },
                                     label = { Text("$count") },
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                 )
                             }
                         }
@@ -398,7 +456,11 @@ fun SettingsScreen(
 
 @Composable
 private fun SwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }

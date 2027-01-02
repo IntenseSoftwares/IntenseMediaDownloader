@@ -9,6 +9,16 @@
   import { api, onXDiscoveryProgress } from '../lib/api';
   import { isSocialCookieProfile, isXCookieProfile } from '../lib/cookieProfile';
   import { formatBytes, formatDuration } from '../lib/format';
+  import { isLosslessImageFormat } from '../lib/settingsDirty';
+  import {
+    availableSocialCategories,
+    classifySocialAssetCategory,
+    computeGroupCounts,
+    filterSocialAssets,
+    flattenDownloadableSocialAssets,
+    selectionTriState,
+    type SocialMediaCategory,
+  } from '../lib/socialFilter';
   import type {
     AppSettings,
     ConversionCapability,
@@ -91,34 +101,53 @@
   let xMediaFilter = $state<'all' | 'images' | 'videos' | 'gifs'>('all');
   let xIncludeReplies = $state(false);
   let xIncludeQuotes = $state(true);
-  let xMaxItemsOverride = $state<number>(200);
+  let xMaxItemsOverride = $state<number>(500);
   let xShowDiagnostics = $state(false);
   let xProgress = $state<XDiscoveryProgress | null>(null);
   let xLastEnumResult = $state<EnumerationPageResult | null>(null);
   let xActiveHandle = $state('');
   let xSeenAssetIds = $state<Set<string>>(new Set());
 
+  // Multi-select live media-type filters (empty set = All)
+  let activeCategoryFilters = $state<Set<SocialMediaCategory>>(new Set());
+  let lightboxVideoEl = $state<HTMLVideoElement | null>(null);
+
   // Full-size Lightbox Preview state (opening preview never starts a download)
   let lightboxIndex = $state<number | null>(null);
   let lightboxZoom = $state(false);
 
+  function releaseLightboxMedia() {
+    if (lightboxVideoEl) {
+      try {
+        lightboxVideoEl.pause();
+        lightboxVideoEl.removeAttribute('src');
+        lightboxVideoEl.load();
+      } catch {
+        // Ignore cleanup failures
+      }
+    }
+  }
+
   function openLightbox(key: string) {
-    const idx = allDownloadableAssets.findIndex((e) => e.key === key);
+    const idx = visibleAssets.findIndex((e) => e.key === key);
     if (idx >= 0) {
+      releaseLightboxMedia();
       lightboxZoom = false;
       lightboxIndex = idx;
     }
   }
 
   function closeLightbox() {
+    releaseLightboxMedia();
     lightboxIndex = null;
     lightboxZoom = false;
   }
 
   function stepLightbox(delta: number) {
-    if (lightboxIndex === null || allDownloadableAssets.length === 0) return;
+    if (lightboxIndex === null || visibleAssets.length === 0) return;
+    releaseLightboxMedia();
     lightboxZoom = false;
-    const len = allDownloadableAssets.length;
+    const len = visibleAssets.length;
     lightboxIndex = (lightboxIndex + delta + len) % len;
   }
 
@@ -199,7 +228,7 @@
     if (!initialized) {
       destDir = settings.social_output_dir || settings.output_dir;
       saveSidecar = settings.social_save_metadata_sidecar;
-      xMaxItemsOverride = settings.x_max_profile_items || 200;
+      xMaxItemsOverride = settings.x_max_profile_items || 500;
       initialized = true;
     }
   });
@@ -243,7 +272,7 @@
       targetFormat: defaultFmt,
       customOverride: false,
       expandedOptions: false,
-      imageQuality: settings.social_default_image_quality || 90,
+      imageQuality: settings.social_default_image_quality || 100,
       imageWidth: null,
       imageHeight: null,
       backgroundColor: '#ffffff',
@@ -275,27 +304,57 @@
     return c;
   });
 
-  let allDownloadableAssets = $derived.by(() => {
-    const list: { post: SocialPostPreview; asset: SocialMediaAsset; key: string }[] = [];
-    for (const p of previews) {
-      for (const a of p.assets) {
-        if (a.downloadable && !a.is_poster_only) {
-          list.push({ post: p, asset: a, key: assetKey(p, a) });
-        }
-      }
-    }
-    return list;
-  });
+  let allDownloadableAssets = $derived.by(() => flattenDownloadableSocialAssets(previews));
+  let categoryOptions = $derived.by(() => availableSocialCategories(allDownloadableAssets));
+  let visibleAssets = $derived.by(() => filterSocialAssets(allDownloadableAssets, activeCategoryFilters));
 
   let lightboxItem = $derived(
-    lightboxIndex !== null && allDownloadableAssets[lightboxIndex]
-      ? allDownloadableAssets[lightboxIndex]
+    lightboxIndex !== null && visibleAssets[lightboxIndex]
+      ? visibleAssets[lightboxIndex]
       : null,
   );
 
   let selectedItems = $derived(
     allDownloadableAssets.filter((entry) => assetStates[entry.key]?.selected),
   );
+  let visibleTriState = $derived(
+    selectionTriState(visibleAssets.map((e) => e.key), (k) => Boolean(assetStates[k]?.selected)),
+  );
+  let selectAllCheckEl = $state<HTMLInputElement | null>(null);
+  $effect(() => {
+    if (selectAllCheckEl) {
+      selectAllCheckEl.indeterminate = visibleTriState === 'indeterminate';
+    }
+  });
+
+  function toggleCategoryFilter(cat: SocialMediaCategory | 'all') {
+    if (cat === 'all') {
+      activeCategoryFilters = new Set();
+      return;
+    }
+    const next = new Set(activeCategoryFilters);
+    if (next.has(cat)) next.delete(cat);
+    else next.add(cat);
+    activeCategoryFilters = next;
+  }
+
+  function selectVisibleAssets(selectedVal: boolean) {
+    const next = { ...assetStates };
+    for (const entry of visibleAssets) {
+      const cur = next[entry.key] ?? defaultAssetState(entry.asset);
+      next[entry.key] = { ...cur, selected: selectedVal };
+    }
+    assetStates = next;
+  }
+
+  function invertVisibleAssets() {
+    const next = { ...assetStates };
+    for (const entry of visibleAssets) {
+      const cur = next[entry.key] ?? defaultAssetState(entry.asset);
+      next[entry.key] = { ...cur, selected: !cur.selected };
+    }
+    assetStates = next;
+  }
 
   let selectedAllImages = $derived(
     selectedItems.length > 0 && selectedItems.every((e) => e.asset.media_type === 'image'),
@@ -716,7 +775,7 @@
       ? `Continuing X discovery for @${handle}…`
       : `Discovering X media (${xDiscoveryMode === 'media_tab_only' ? 'Media Tab Only' : 'All Posts & Reposts'})…`;
     try {
-      const effectiveCap = Math.max(1, Math.min(5000, Number(xMaxItemsOverride) || settings.x_max_profile_items || 200));
+      const effectiveCap = Math.max(1, Math.min(10000, Number(xMaxItemsOverride) || settings.x_max_profile_items || 500));
       const res = await api.socialEnumerateXProfile({
         url: targetUrl,
         mode: xDiscoveryMode,
@@ -764,7 +823,7 @@
         feedback = '';
       } else {
         const pageNote = `${res.pages_fetched ?? 0} page(s)`;
-        const capUsed = Math.max(1, Math.min(5000, Number(xMaxItemsOverride) || settings.x_max_profile_items || 200));
+        const capUsed = Math.max(1, Math.min(10000, Number(xMaxItemsOverride) || settings.x_max_profile_items || 500));
         const capNote = res.cap_reached ? ` · limit ${capUsed} reached (more may exist)` : '';
         const dupNote = (res.duplicate_count ?? 0) > 0 ? ` · ${res.duplicate_count} duplicate(s) skipped` : '';
         const skipNote = (res.skipped_count ?? 0) > 0 ? ` · ${res.skipped_count} unavailable skipped` : '';
@@ -1080,14 +1139,31 @@
               onChange={(v) => (xMediaFilter = v as 'all' | 'images' | 'videos' | 'gifs')}
             />
           </div>
-          <label class="row" style="gap: 6px; font-size: 12px;" title="Maximum unique media items to fetch in this discovery run (1–5000)">
+          <label class="row" style="gap: 6px; font-size: 12px;" title="Maximum unique media items to fetch in this discovery run (1–10000). Higher limits may take longer or hit provider rate limits.">
             <span>Max items:</span>
+            <CustomSelect
+              value={['100', '250', '500', '1000', '2500', '5000', '10000'].includes(String(xMaxItemsOverride)) ? String(xMaxItemsOverride) : 'custom'}
+              width="102px"
+              compact={true}
+              ariaLabel="X max items preset"
+              options={[
+                { value: '100', label: '100' },
+                { value: '250', label: '250' },
+                { value: '500', label: '500' },
+                { value: '1000', label: '1,000' },
+                { value: '2500', label: '2,500' },
+                { value: '5000', label: '5,000' },
+                { value: '10000', label: '10,000' },
+                { value: 'custom', label: 'Custom' },
+              ]}
+              onChange={(v) => { if (v !== 'custom') xMaxItemsOverride = Number(v); }}
+            />
             <input
               class="input"
               type="number"
               min="1"
-              max="5000"
-              style="width: 78px; padding: 3px 6px;"
+              max="10000"
+              style="width: 82px; padding: 3px 6px;"
               bind:value={xMaxItemsOverride}
             />
           </label>
@@ -1152,17 +1228,61 @@
     {/if}
   </section>
 
-  <!-- Batch & output strategy bar -->
+  <!-- Live Multi-Select Media Filter Strip & Batch Controls -->
   {#if allDownloadableAssets.length > 0}
     <section class="panel" data-tour="social-batch-bar" style="display: flex; flex-direction: column; gap: 12px;">
+      <div class="row-wrap" style="justify-content: space-between; gap: 8px;" role="group" aria-label="Filter discovered media by type">
+        <div class="row-wrap" style="gap: 6px;">
+          <button
+            type="button"
+            class="filter-chip"
+            class:active={activeCategoryFilters.size === 0}
+            aria-pressed={activeCategoryFilters.size === 0}
+            onclick={() => toggleCategoryFilter('all')}
+          >
+            All ({allDownloadableAssets.length})
+          </button>
+          {#each categoryOptions as opt (opt.category)}
+            {@const isAct = activeCategoryFilters.has(opt.category)}
+            <button
+              type="button"
+              class="filter-chip"
+              class:active={isAct}
+              aria-pressed={isAct}
+              onclick={() => toggleCategoryFilter(opt.category)}
+            >
+              {opt.label} ({opt.count})
+            </button>
+          {/each}
+          {#if resolving}
+            <span class="badge badge-warn">Provisional counts (discovering…)</span>
+          {/if}
+        </div>
+        <span class="badge badge-accent">
+          Selected ({selectedItems.length}) · Showing ({visibleAssets.length}/{allDownloadableAssets.length})
+        </span>
+      </div>
+
       <div class="row" style="justify-content: space-between; flex-wrap: wrap; gap: 8px;">
         <div class="row" style="gap: 6px; flex-wrap: wrap;">
-          <span class="badge badge-accent">{selectedItems.length} / {allDownloadableAssets.length} selected</span>
-          <button class="btn btn-sm" onclick={() => setAllSelection('all')}>Select All</button>
-          <button class="btn btn-sm" onclick={() => setAllSelection('none')}>Deselect All</button>
-          <button class="btn btn-sm" onclick={() => setAllSelection('images')}>Images Only</button>
-          <button class="btn btn-sm" onclick={() => setAllSelection('videos')}>Videos Only</button>
-          <button class="btn btn-sm" onclick={() => setAllSelection('gifs')}>GIFs Only</button>
+          <label class="check-row" style="font-weight: 500;">
+            <input
+              type="checkbox"
+              bind:this={selectAllCheckEl}
+              checked={visibleTriState === 'checked'}
+              onchange={(e) => selectVisibleAssets((e.currentTarget as HTMLInputElement).checked)}
+              aria-label="Select or deselect all visible media"
+            />
+            Select Visible ({visibleAssets.length})
+          </label>
+          <button type="button" class="btn btn-sm" onclick={() => setAllSelection('all')}>Select All</button>
+          <button type="button" class="btn btn-sm" onclick={() => setAllSelection('none')}>Deselect All</button>
+          <button type="button" class="btn btn-sm" onclick={invertVisibleAssets}>Invert Visible</button>
+          {#if !resolving && xLastEnumResult && !xLastEnumResult.exhausted && xLastEnumResult.next_cursor}
+            <button type="button" class="btn btn-primary btn-sm" onclick={() => enumerateXProfile(true)}>
+              Continue discovery
+            </button>
+          {/if}
         </div>
 
         <div class="row" style="gap: 6px; flex-wrap: wrap;">
@@ -1359,7 +1479,8 @@
               <span class="badge {resolutionStateClass(rState)}">{resolutionStateLabel(rState)}</span>
               <span class="badge" style="background: var(--bg-subtle);">{methodBadge(post.resolution_method)}</span>
               {#if post.assets.length > 0}
-                <span class="muted" style="font-size: 12px;">{post.assets.length} item(s)</span>
+                {@const grp = computeGroupCounts(post, activeCategoryFilters, (k) => Boolean(assetStates[k]?.selected))}
+                <span class="muted" style="font-size: 12px;">{grp.visible}/{grp.total} shown · {grp.selected} selected</span>
               {/if}
               {#if post.published_at}
                 <span class="muted" style="font-size: 11.5px;">{post.published_at.slice(0, 10)}</span>
@@ -1622,18 +1743,20 @@
       <!-- Responsive Gallery Grid -->
       {#if post.assets.length > 0}
         <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 10px;">
-          {#each post.assets as asset (assetKey(post, asset))}
+          {#each post.assets.filter((a) => !a.downloadable || a.is_poster_only || activeCategoryFilters.size === 0 || activeCategoryFilters.has(classifySocialAssetCategory(a))) as asset (assetKey(post, asset))}
             {@const key = assetKey(post, asset)}
             {@const st = assetStates[key] ?? defaultAssetState(asset)}
             {@const caps = validOutputsCache[asset.original_format.toLowerCase()] || []}
-            <div style="border: 1px solid {st.selected ? 'var(--accent-border)' : 'var(--border)'}; border-radius: var(--radius-md); background: var(--bg-subtle); overflow: hidden; display: flex; flex-direction: column;">
+            {@const canSelect = asset.downloadable && !asset.is_poster_only}
+            <div class="media-select-card" class:selected={st.selected && canSelect}>
               <div style="position: relative; background: var(--bg-canvas); aspect-ratio: 4 / 3; overflow: hidden; display: grid; place-items: center;">
                 <button
                   type="button"
-                  style="all: unset; cursor: zoom-in; width: 100%; height: 100%; display: grid; place-items: center;"
-                  title="Open larger preview (does not start download)"
-                  aria-label={`Preview ${asset.media_type} #${asset.index}`}
-                  onclick={() => openLightbox(key)}
+                  style="all: unset; cursor: {canSelect ? 'pointer' : 'default'}; width: 100%; height: 100%; display: grid; place-items: center;"
+                  title={canSelect ? 'Click card to toggle selection' : 'Not downloadable'}
+                  aria-label={`${canSelect ? (st.selected ? 'Deselect' : 'Select') : 'Unavailable'} ${asset.media_type} #${asset.index}`}
+                  aria-pressed={canSelect ? st.selected : undefined}
+                  onclick={() => { if (canSelect) updateAssetState(key, { selected: !st.selected }, asset); }}
                 >
                   {#if asset.thumbnail_url}
                     <img
@@ -1647,13 +1770,17 @@
                   {/if}
                 </button>
                 <div style="position: absolute; top: 6px; left: 6px; display: flex; gap: 4px; align-items: center;">
-                  <input
-                    type="checkbox"
-                    checked={st.selected && asset.downloadable && !asset.is_poster_only}
-                    disabled={!asset.downloadable || asset.is_poster_only}
-                    onclick={(e) => e.stopPropagation()}
-                    onchange={(e) => updateAssetState(key, { selected: (e.currentTarget as HTMLInputElement).checked }, asset)}
-                  />
+                  <label class="card-check-target" title="Toggle selection">
+                    <input
+                      type="checkbox"
+                      class="row-check"
+                      checked={st.selected && canSelect}
+                      disabled={!canSelect}
+                      onclick={(e) => e.stopPropagation()}
+                      onchange={(e) => updateAssetState(key, { selected: (e.currentTarget as HTMLInputElement).checked }, asset)}
+                      aria-label={`Select ${asset.media_type} #${asset.index}`}
+                    />
+                  </label>
                   <span class="badge" style="background: rgba(0,0,0,0.65); color: #fff;">#{asset.index}</span>
                 </div>
                 <div style="position: absolute; top: 6px; right: 6px; display: flex; gap: 4px;">
@@ -1662,6 +1789,16 @@
                       {asset.source_relation}
                     </span>
                   {/if}
+                  <button
+                    type="button"
+                    class="badge"
+                    style="background: rgba(0,0,0,0.72); color: #fff; border: 1px solid rgba(255,255,255,0.28); cursor: zoom-in;"
+                    title="Open larger preview (does not toggle selection or download)"
+                    aria-label={`Preview ${asset.media_type} #${asset.index}`}
+                    onclick={(e) => { e.stopPropagation(); openLightbox(key); }}
+                  >
+                    Preview
+                  </button>
                   <span class="badge" style="background: rgba(0,0,0,0.65); color: #fff;">
                     {(asset.media_kind || asset.media_type).toUpperCase()}
                   </span>
@@ -1673,7 +1810,17 @@
                 {/if}
               </div>
 
-              <div style="padding: 8px; display: flex; flex-direction: column; gap: 6px; font-size: 12px;">
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <!-- svelte-ignore a11y_click_events_have_key_events -->
+              <div
+                class="media-select-card-body"
+                style="padding: 8px; display: flex; flex-direction: column; gap: 6px; font-size: 12px;"
+                onclick={(e) => {
+                  const target = e.target as HTMLElement | null;
+                  if (target?.closest('button, input, select, .custom-select')) return;
+                  if (canSelect) updateAssetState(key, { selected: !st.selected }, asset);
+                }}
+              >
                 <div class="row" style="justify-content: space-between; gap: 4px;">
                   <span class="mono muted">
                     {asset.original_format.toUpperCase()}
@@ -1738,12 +1885,14 @@
                 {#if st.expandedOptions && st.targetFormat !== 'original'}
                   <div style="border-top: 1px solid var(--border); padding-top: 6px; display: flex; flex-direction: column; gap: 5px; font-size: 11.5px;">
                     {#if asset.media_type === 'image'}
+                      {@const losslessFmt = isLosslessImageFormat(st.targetFormat)}
                       <label class="row" style="justify-content: space-between;">
-                        <span>Quality ({st.imageQuality})</span>
+                        <span>Quality ({losslessFmt ? 'Lossless' : st.imageQuality})</span>
                         <input
                           type="range"
                           min="20"
                           max="100"
+                          disabled={losslessFmt}
                           value={st.imageQuality}
                           oninput={(e) => updateAssetState(key, { imageQuality: Number((e.currentTarget as HTMLInputElement).value), customOverride: true }, asset)}
                         />
@@ -1986,7 +2135,7 @@
     onFallbackToNetscape={() => {
       const target = browserImportScopes[0];
       showBrowserImportModal = false;
-      importNetscapeForSocial(target);
+      importNetscapeForSocial(target === 'pixiv' ? undefined : target);
     }}
     onClose={() => (showBrowserImportModal = false)}
   />
@@ -2008,7 +2157,7 @@
       <div class="modal-header" style="gap: 10px;">
         <div style="min-width: 0;">
           <strong style="font-size: 14px;">
-            {lb.post.username ? `@${lb.post.username}` : platformLabel(lb.post.platform)} · {(lb.asset.media_kind || lb.asset.media_type).toUpperCase()} ({(lightboxIndex ?? 0) + 1} / {allDownloadableAssets.length})
+            {lb.post.username ? `@${lb.post.username}` : platformLabel(lb.post.platform)} · {(lb.asset.media_kind || lb.asset.media_type).toUpperCase()} ({(lightboxIndex ?? 0) + 1} / {visibleAssets.length})
           </strong>
           <div class="muted mono" style="font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
             {lb.asset.post_permalink || lb.post.permalink}
@@ -2039,6 +2188,7 @@
       >
         {#if lb.asset.media_type === 'video' && lb.asset.media_url}
           <video
+            bind:this={lightboxVideoEl}
             src={lb.asset.media_url}
             poster={lb.asset.thumbnail_url || undefined}
             controls
@@ -2057,13 +2207,13 @@
         {/if}
       </div>
       <div class="modal-footer" style="justify-content: space-between; align-items: center;">
-        <button type="button" class="btn btn-sm" disabled={allDownloadableAssets.length <= 1} onclick={() => stepLightbox(-1)}>
+        <button type="button" class="btn btn-sm" disabled={visibleAssets.length <= 1} onclick={() => stepLightbox(-1)}>
           ← Previous
         </button>
         <span class="muted" style="font-size: 11.5px;">
           {lb.asset.resolution_label || ''} {lb.asset.source_relation ? `· ${lb.asset.source_relation}` : ''}
         </span>
-        <button type="button" class="btn btn-sm" disabled={allDownloadableAssets.length <= 1} onclick={() => stepLightbox(1)}>
+        <button type="button" class="btn btn-sm" disabled={visibleAssets.length <= 1} onclick={() => stepLightbox(1)}>
           Next →
         </button>
       </div>

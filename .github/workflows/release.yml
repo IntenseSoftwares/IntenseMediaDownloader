@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       android_only_tag:
-        description: 'Optional existing release tag (e.g. v7.0.2) to rebuild & attach Android Uncensored APK only'
+        description: 'Optional existing release tag (e.g. v7.1.0) to rebuild & attach Android Uncensored APK only'
         required: false
         type: string
         default: ''
@@ -83,6 +83,10 @@ jobs:
         env:
           REL_TAG: ${{ steps.plan.outputs.tag }}
           SRC_SHA: ${{ github.sha }}
+
+      - name: Run repository secret scan preflight
+        if: steps.plan.outputs.action != 'skip'
+        run: node scripts/release/cli.mjs scan-secrets
 
       - name: Verify updater signing configuration
         if: steps.plan.outputs.action != 'skip'

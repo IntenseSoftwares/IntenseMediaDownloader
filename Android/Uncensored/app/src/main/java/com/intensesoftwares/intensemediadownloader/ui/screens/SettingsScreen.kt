@@ -49,6 +49,9 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var np by remember { mutableStateOf(app.prefs.getNotificationPrefs()) }
+    var resourceProfile by remember { mutableStateOf(app.prefs.resourceProfile) }
+    var maxConcurrent by remember { mutableIntStateOf(app.prefs.maxConcurrentDownloads) }
+    var defaultImgQuality by remember { mutableIntStateOf(app.prefs.defaultImageQuality) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var updatingEngine by remember { mutableStateOf(false) }
 
@@ -88,6 +91,53 @@ fun SettingsScreen(
         item {
             ImdCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Device Resource Profile", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Controls concurrency on this Android device only (never synced to desktop). Respects Android battery saver and thermal limits.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "battery_saver" to "Battery Saver",
+                            "balanced" to "Balanced",
+                            "performance" to "Performance",
+                            "max_throughput" to "Max Throughput",
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = resourceProfile == key,
+                                onClick = {
+                                    app.prefs.applyResourceProfile(key)
+                                    resourceProfile = app.prefs.resourceProfile
+                                    maxConcurrent = app.prefs.maxConcurrentDownloads
+                                    statusMsg = "Resource profile set to $label (max $maxConcurrent concurrent downloads)."
+                                },
+                                label = { Text(label) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        "Active limit: $maxConcurrent concurrent download(s) · Default image quality: $defaultImgQuality (best quality for lossy JPEG/WebP; lossless PNG ignores lossy quality).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Slider(
+                        value = defaultImgQuality.toFloat(),
+                        onValueChange = {
+                            val q = it.toInt().coerceIn(50, 100)
+                            defaultImgQuality = q
+                            app.prefs.defaultImageQuality = q
+                        },
+                        valueRange = 50f..100f,
+                    )
+                }
+            }
+        }
+
+        item {
+            ImdCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Appearance", style = MaterialTheme.typography.titleMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
@@ -96,7 +146,12 @@ fun SettingsScreen(
                             "dark" to "Dark",
                             "liquid_glass" to "Liquid Glass",
                         ).forEach { (key, label) ->
-                            FilterChip(selected = themeMode == key, onClick = { onThemeChanged(key) }, label = { Text(label) })
+                            FilterChip(
+                                selected = themeMode == key,
+                                onClick = { onThemeChanged(key) },
+                                label = { Text(label) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
                         }
                     }
                     if (themeMode == "liquid_glass") {
@@ -291,7 +346,11 @@ fun SettingsScreen(
 
 @Composable
 private fun SwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }

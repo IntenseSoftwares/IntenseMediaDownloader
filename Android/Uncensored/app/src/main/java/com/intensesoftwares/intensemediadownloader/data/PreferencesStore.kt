@@ -86,6 +86,39 @@ class PreferencesStore(context: Context) {
         get() = prefs.getString("video_quality", "1080") ?: "1080"
         set(value) = prefs.edit().putString("video_quality", value).apply()
 
+    // v7.1.0: Best-quality default for lossy image outputs (100); existing saved values preserved.
+    var defaultImageQuality: Int
+        get() = prefs.getInt("image_quality", 100).coerceIn(1, 100)
+        set(value) = prefs.edit().putInt("image_quality", value.coerceIn(1, 100)).apply()
+
+    // v7.1.0: Per-device resource profile (never synced across devices).
+    var resourceProfile: String
+        get() = prefs.getString("resource_profile", "balanced") ?: "balanced"
+        set(value) = prefs.edit().putString("resource_profile", normalizeResourceProfile(value)).apply()
+
+    var maxConcurrentDownloads: Int
+        get() = prefs.getInt("max_concurrent", 2).coerceIn(1, 6)
+        set(value) = prefs.edit().putInt("max_concurrent", value.coerceIn(1, 6)).apply()
+
+    var resourceProfilePromptedV710: Boolean
+        get() = prefs.getBoolean("resource_profile_prompted_v710", false)
+        set(value) = prefs.edit().putBoolean("resource_profile_prompted_v710", value).apply()
+
+    fun applyResourceProfile(profileKey: String) {
+        val norm = normalizeResourceProfile(profileKey)
+        resourceProfile = norm
+        val conc = when (norm) {
+            "battery_saver" -> 1
+            "balanced" -> 2
+            "performance" -> 3
+            "max_throughput" -> 4
+            else -> maxConcurrentDownloads
+        }
+        if (norm != "custom") {
+            maxConcurrentDownloads = conc
+        }
+    }
+
     var deviceConnectEnabled: Boolean
         get() = prefs.getBoolean("dc_enabled", false)
         set(value) = prefs.edit().putBoolean("dc_enabled", value).apply()
@@ -271,6 +304,15 @@ class PreferencesStore(context: Context) {
 
     companion object {
         private const val TAG = "ImdPreferences"
+
+        fun normalizeResourceProfile(raw: String?): String = when (raw?.trim()?.lowercase()) {
+            "battery_saver", "low_resource", "eco" -> "battery_saver"
+            "balanced" -> "balanced"
+            "performance" -> "performance"
+            "max_throughput", "max" -> "max_throughput"
+            "custom" -> "custom"
+            else -> "balanced"
+        }
 
         private fun defaultAndroidDeviceName(): String {
             val model = Build.MODEL?.trim().orEmpty()

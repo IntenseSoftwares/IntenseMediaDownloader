@@ -72,8 +72,10 @@ Retry is strictly an explicit user action — IMD never enables authenticated fa
 
 ## Selection, Conversion & Combined Outputs
 
-- Multi-item carousels and albums display every accessible image and video as an individual selectable tile.
-- Choose **Original** (default — zero re-encoding) or a valid converted output format **per item**, or apply batch settings to all selected items.
+- Multi-item carousels, albums, and multi-link batches display a live **multi-select media-type filter strip** (`All`, plus only non-empty categories among **Images**, **Videos**, **Animated GIFs**, **Audio**, **Documents**, and **Other**) with exact counts (marked provisional while discovery is running), per-link group counts, **Select All / Deselect All / Select Visible / Invert Visible** (with indeterminate Select Visible checkbox state), and click-card-to-toggle selection (keeping Preview/Open/Download isolated).
+- **X** supports **All Posts & Reposts**, **Media Tab Only**, and **Single Post** modes with raised safe caps (`500` default / `10,000` max items, `100` default / `500` max pages) and adaptive per-host concurrency respecting `Retry-After` without rotating cookies on HTTP 429.
+- Both Android editions (**Uncensored +** and **Play Store**) include matching multi-select category filter chips with counts and `48dp` minimum touch targets.
+- Choose **Original** (default — zero re-encoding) or a valid converted output format **per item** (default lossy image quality is **`100`**; lossless formats disable/ignore the lossy slider), or apply batch settings to all selected items.
 - Choose an output strategy:
   - **Download separately:** Saves under `{platform}/{author}/{date}_{post_id}/` (configurable in **Settings → Social Media**).
   - **Package together (ZIP):** Bundles selected original or converted items into one ZIP archive.

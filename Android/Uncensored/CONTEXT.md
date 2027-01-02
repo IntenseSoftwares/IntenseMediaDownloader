@@ -1,6 +1,6 @@
 # Android/Uncensored - full-featured Android edition
 
-One job: provide the complete Intense Media Downloader + experience on Android (`com.intensesoftwares.intensemediadownloader.uncensored`, Kotlin namespace `com.intensesoftwares.intensemediadownloader`) with mobile-first Material 3 Compose UI (System, Light, Dark, and Liquid Glass themes), foreground downloads, notification channels/sounds, local conversions, bulk import, and `IMD-DC-v1` Device Connect.
+One job: provide the complete Intense Media Downloader + experience on Android (`com.intensesoftwares.intensemediadownloader.uncensored`, Kotlin namespace `com.intensesoftwares.intensemediadownloader`, v7.1.0 / `70100`) with mobile-first Material 3 Compose UI (System, Light, Dark, and Liquid Glass themes), multi-select social preview media-type filter chips with live counts & `48dp` touch targets, per-device Resource Profiles, default lossy image quality `100`, foreground downloads, notification channels/sounds, local conversions, bulk import, and `IMD-DC-v1` Device Connect.
 
 ## Inputs
 - Reference (every run): `../../docs/device-connect-protocol.md`

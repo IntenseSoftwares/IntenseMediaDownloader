@@ -70,7 +70,7 @@
       <div>
         <h3 class="section-title">Application Updates</h3>
         <p class="muted" style="margin: 2px 0 0;">
-          Intense Media Downloader v{status?.current_version || '7.0.2'} · Microsoft Store edition
+          Intense Media Downloader v{status?.current_version || '7.1.0'} · Microsoft Store edition
         </p>
       </div>
     </div>
@@ -83,7 +83,7 @@
     <div>
       <h3 class="section-title">Application Updates</h3>
       <p class="muted" style="margin: 2px 0 0;">
-        Intense Media Downloader v{status?.current_version || '7.0.2'} · GitHub Releases (signed via Tauri updater)
+        Intense Media Downloader v{status?.current_version || '7.1.0'} · GitHub Releases (signed via Tauri updater)
       </p>
     </div>
     <div class="row">

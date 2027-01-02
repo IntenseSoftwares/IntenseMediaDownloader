@@ -50,7 +50,7 @@ fn short_hash(input: &str) -> String {
 pub fn best_from_srcset(srcset: &str) -> Option<String> {
     let mut best: Option<(u32, String)> = None;
     for part in srcset.split(',') {
-        let tokens: Vec<&str> = part.trim().split_whitespace().collect();
+        let tokens: Vec<&str> = part.split_whitespace().collect();
         if tokens.is_empty() {
             continue;
         }
@@ -508,23 +508,41 @@ impl GenericMediaPageAdapter {
             settings.network_timeout_seconds,
             settings.universal_allow_local_network,
         );
-        let resp = client
+        let started = std::time::Instant::now();
+        let resp = match client
             .get(parsed.as_str())
             .header("User-Agent", USER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
             .send()
             .await
-            .map_err(|e| (SocialErrorKind::NetworkError, format!("Failed fetching page: {e}")))?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                self.limiter.record_throttle(&host, false).await;
+                return Err((SocialErrorKind::NetworkError, format!("Failed fetching page: {e}")));
+            }
+        };
 
         let code = resp.status().as_u16();
         if code == 429 {
+            let wait_secs = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(crate::social::providers::parse_retry_after_secs)
+                .unwrap_or(60);
             self.limiter
-                .set_cooldown(&host, Duration::from_secs(60))
+                .set_cooldown(&host, Duration::from_secs(wait_secs))
                 .await;
             return Err((
                 SocialErrorKind::RateLimited,
-                "This site returned HTTP 429 (rate limited). Please wait and retry.".to_string(),
+                format!("This site returned HTTP 429 (rate limited). Retry after ~{wait_secs}s."),
             ));
+        }
+        if code >= 500 {
+            self.limiter.record_throttle(&host, false).await;
+        } else if resp.status().is_success() {
+            self.limiter.record_success(&host, started.elapsed()).await;
         }
         if code == 401 || code == 403 {
             return Err((
@@ -715,7 +733,7 @@ impl MediaPageAdapter for GenericMediaPageAdapter {
         let mut items = Vec::new();
         let mut warnings = Vec::new();
         let mut partial_error = None;
-        let max_pages = settings.generic_page_max_pages.clamp(1, 100);
+        let max_pages = settings.generic_page_max_pages.clamp(1, 500);
         let mut total_assets = 0usize;
         let mut stale_pages = 0usize;
         let mut exhausted = false;

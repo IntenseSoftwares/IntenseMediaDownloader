@@ -42,8 +42,8 @@ android {
         applicationId = "com.intensesoftwares.intensemediadownloader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 70002
-        versionName = "7.0.2"
+        versionCode = 70100
+        versionName = "7.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

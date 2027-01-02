@@ -18,7 +18,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 </p>
 
 <p>
-  <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v7.0.2)</strong></a>
+  <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v7.1.0)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/">Product Website</a>
   &nbsp;·&nbsp;
@@ -40,7 +40,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 
 <br>
 
-<img src="docs/assets/imd-readme-hero.svg" alt="Intense Media Downloader v7.0.2 — Abstract Liquid Glass ecosystem illustration" width="100%">
+<img src="docs/assets/imd-readme-hero.svg" alt="Intense Media Downloader v7.1.0 — Abstract Liquid Glass ecosystem illustration" width="100%">
 
 </div>
 
@@ -109,7 +109,8 @@ Starting with `v7.0.0`, MSI packages are no longer generated or published. Each 
 - **Liquid Glass Theme (All Editions):** Translucent layered theme alongside **System**, **Light**, and **Dark**, with accessible high-contrast / non-blur fallbacks (plus 3 accents on Windows).
 - **Clean Edition Branding:** Base dot-free `IMD` mark on Windows, Play Store, and the website; dedicated integrated `IMD+` vector adaptive icon on Android Uncensored +.
 - **Universal One-Input Workflow (Play Store):** Minimal 5-tab layout (**Home**, **Queue**, **Tools**, **Connect**, **Settings**). Paste a link, tap **Download**, and let the app inspect, route, pause/resume, manage history, and save to `Download/IntenseMediaDownloader/` (or app storage) without broad storage permissions.
-- **Music, Video & Social (Windows & Uncensored +):** Spotify public metadata matching, YouTube Music native collection resolution, public Instagram, Facebook, Threads, and X (**All Posts & Reposts**, **Media Tab Only**, and **Single Post** modes with bounded cursor pagination, original-quality media, repost/quote support, and browser-based sign-in) plus additional compatible public media pages, and video output (`MP4`, `MKV`, `WebM`). Cookie profiles support editable labels, enable/disable toggles, priority ordering, and automatic domain-scoped fallback on confirmed expired sessions (never on HTTP 429 or challenges).
+- **Music, Video, Social & Universal Galleries (Windows & Uncensored +):** Spotify public metadata matching, YouTube Music native collection resolution, public Instagram, Facebook, Threads, and X (**All Posts & Reposts**, **Media Tab Only**, and **Single Post** modes with raised safe discovery caps, adaptive per-host concurrency, live multi-select media-type filters across batches, click-card selection, repost/quote support, and browser-based sign-in), plus Universal public MP4/media gallery extraction and Pixiv single-work multi-page / artist gallery support with encrypted local cookie sessions, rich result filtering/sorting, and optional metadata sidecars.
+- **Per-Device Resource Profiles & Settings UX (v7.1.0):** Choose **Battery Saver**, **Balanced**, **Performance**, **Maximum Throughput**, or **Custom** per device (never synced cross-device) with real concurrency, chunking, cache, DB batching, and polling limits plus an optional first-launch / upgrade picker. Settings show real-time **Unsaved changes / Saving… / Saved** states beside Save Settings, default lossy image quality is **100** (preserving existing saved values on upgrade and never re-encoding originals), and selection/tap targets are enlarged and accessible across Windows and Android.
 - **Large-Queue Performance & Background Execution (Windows):** Native Rust workers independent of WebView visibility, O(1) SQLite transitions, coalesced progress batches, virtualized large queue lists, truthful discovery counts, monotonic EWMA speed/ETA, native `ITaskbarList3` taskbar progress, close-to-tray + single-instance window restore, and live whole-app footer RAM (working set + private bytes), CPU%, and aggregate transfer speed with a **Metrics details** popover.
 - **One-Click Dependencies, Settings Search & Accessibility:** Post-tutorial download-tools setup panel, inline page update banners (including outdated `yt-dlp` >90 days), quiet per-user GitHub auto-updates relaunching in the foreground, throttled anti-spam notifications with quiet hours, rounded dropdowns across all themes, Settings Search, High Contrast / `forced-colors`, reduced motion, and UI scaling.
 - **Direct HTTPS, Non-DRM HLS & Bulk Import:** SSRF-guarded HTTPS downloads and finite non-DRM HLS across all editions (byte-range + separate non-DRM audio muxing on Play Store); in-memory `.zip`, HTML, JSON, CSV, TXT link import without executing scripts.

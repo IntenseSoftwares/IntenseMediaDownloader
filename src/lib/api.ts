@@ -270,8 +270,35 @@ export const api = {
   directClearHistory: () => invoke<number>('direct_clear_history'),
 
   // Universal Downloader & Converter
-  universalInspectUrl: (url: string) =>
-    invoke<UniversalInspectResult>('universal_inspect_url', { url }),
+  universalInspectUrl: (url: string, cursor?: string | null, maxItems?: number | null) =>
+    invoke<UniversalInspectResult>('universal_inspect_url', {
+      url,
+      cursor: cursor ?? null,
+      maxItems: maxItems ?? null,
+    }),
+  universalCancelDiscovery: () => invoke<void>('universal_cancel_discovery'),
+  universalWriteSidecar: (payload: {
+    destinationDir: string;
+    filename: string;
+    title?: string | null;
+    creator?: string | null;
+    permalink: string;
+    width?: number | null;
+    height?: number | null;
+    pageIndex?: number | null;
+    publishedAt?: string | null;
+  }) =>
+    invoke<string>('universal_write_sidecar', {
+      destinationDir: payload.destinationDir,
+      filename: payload.filename,
+      title: payload.title ?? null,
+      creator: payload.creator ?? null,
+      permalink: payload.permalink,
+      width: payload.width ?? null,
+      height: payload.height ?? null,
+      pageIndex: payload.pageIndex ?? null,
+      publishedAt: payload.publishedAt ?? null,
+    }),
   universalInspectLocalFile: (path: string) =>
     invoke<LocalFileInspectResult>('universal_inspect_local_file', { path }),
   universalScanLocalFolder: (folder: string) =>
@@ -431,6 +458,12 @@ export const api = {
     }),
   socialCancelXDiscovery: (handle: string) =>
     invoke<boolean>('social_cancel_x_discovery', { handle }),
+
+  // v7.1.0 Resource Profiles
+  getResourceProfileInfo: () =>
+    invoke<import('./types').HardwareProfileRecommendation>('get_resource_profile_info'),
+  applyResourceProfile: (profile: import('./types').ResourceProfileId, markPrompted = false) =>
+    invoke<AppSettings>('apply_resource_profile', { profile, markPrompted }),
 
   // App Updater (separate from dependency updates!)
   getAppUpdateStatus: () => invoke<AppUpdateStatus>('get_app_update_status'),

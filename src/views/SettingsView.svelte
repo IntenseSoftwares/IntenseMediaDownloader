@@ -13,6 +13,7 @@
   import {
     clearRemovedCookieProfile,
   } from '../lib/cookieProfile';
+  import { areSettingsEqual } from '../lib/settingsDirty';
   import { formatBytes } from '../lib/format';
   import { searchSettings, type SettingsSearchEntry } from '../lib/settingsIndex';
   import { PAGE_TUTORIALS } from '../lib/tutorials';
@@ -24,9 +25,11 @@
     CookieProfile,
     DependencyReport,
     DeviceConnectStatus,
+    HardwareProfileRecommendation,
     LogEvent,
     NotificationChannel,
     OptionalEngineStatus,
+    ResourceProfileId,
     SocialSessionVerificationResult,
     TutorialState,
   } from '../lib/types';
@@ -120,9 +123,13 @@
 
   let activeSection = $state('general');
   let draft = $state<AppSettings>(JSON.parse(JSON.stringify($state.snapshot(settings))));
+  let persistedSnapshot = $state<AppSettings>(JSON.parse(JSON.stringify($state.snapshot(settings))));
+  let resourceProfileRec = $state<HardwareProfileRecommendation | null>(null);
   let saving = $state(false);
+  let saveState = $state<'idle' | 'saved' | 'error'>('idle');
   let feedback = $state('');
   let feedbackKind = $state<'info' | 'ok' | 'err'>('info');
+  let isDirty = $derived(!areSettingsEqual($state.snapshot(draft), $state.snapshot(persistedSnapshot)));
   let audioPreview = $state('');
   let videoPreview = $state('');
   let checkingDeps = $state(false);
@@ -209,7 +216,15 @@
   });
 
   $effect(() => {
-    draft = JSON.parse(JSON.stringify($state.snapshot(settings)));
+    const snap = JSON.parse(JSON.stringify($state.snapshot(settings))) as AppSettings;
+    persistedSnapshot = snap;
+    draft = JSON.parse(JSON.stringify(snap)) as AppSettings;
+  });
+
+  $effect(() => {
+    if (activeSection === 'downloads' && !resourceProfileRec) {
+      api.getResourceProfileInfo().then((r) => (resourceProfileRec = r)).catch(() => {});
+    }
   });
 
   $effect(() => {
@@ -249,13 +264,38 @@
   }
 
   async function save() {
+    if (saving) return;
     saving = true;
+    saveState = 'idle';
     feedback = '';
     try {
-      await onSave(JSON.parse(JSON.stringify($state.snapshot(draft))));
+      const payload = JSON.parse(JSON.stringify($state.snapshot(draft))) as AppSettings;
+      await onSave(payload);
+      persistedSnapshot = JSON.parse(JSON.stringify(payload)) as AppSettings;
+      saveState = 'saved';
       setNote('Settings saved and applied.', 'ok');
     } catch (e) {
+      saveState = 'error';
       setNote(`Failed to save: ${e}`, 'err');
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function applyProfileInSettings(profile: ResourceProfileId) {
+    saving = true;
+    saveState = 'idle';
+    feedback = '';
+    try {
+      const saved = await api.applyResourceProfile(profile, true);
+      persistedSnapshot = JSON.parse(JSON.stringify(saved)) as AppSettings;
+      draft = JSON.parse(JSON.stringify(saved)) as AppSettings;
+      await onSave(saved);
+      saveState = 'saved';
+      setNote(`Applied resource profile: ${profile.replace(/_/g, ' ')}.`, 'ok');
+    } catch (e) {
+      saveState = 'error';
+      setNote(`Failed applying profile: ${e}`, 'err');
     } finally {
       saving = false;
     }
@@ -557,9 +597,18 @@
     <h1 class="page-title">Settings</h1>
     <p class="page-subtitle">All preferences validate and save persistently without restarting</p>
   </div>
-  <div class="row">
-    {#if feedback}
-      <span role="status" aria-live="polite" class="badge {feedbackKind === 'ok' ? 'badge-ok' : feedbackKind === 'err' ? 'badge-err' : 'badge-info'}" style="max-width: 340px; overflow: hidden; text-overflow: ellipsis;">
+  <div class="row" style="flex-wrap: wrap; justify-content: flex-end;">
+    {#if isDirty}
+      <span role="status" aria-live="polite" class="dirty-pill">
+        <Icon name="alert" size={12} /> Unsaved changes
+      </span>
+    {:else if saveState === 'saved' && !saving}
+      <span role="status" aria-live="polite" class="saved-pill">
+        <Icon name="check" size={12} /> Saved
+      </span>
+    {/if}
+    {#if feedback && !(saveState === 'saved' && !isDirty && feedbackKind === 'ok')}
+      <span role={feedbackKind === 'err' ? 'alert' : 'status'} aria-live="polite" class="badge {feedbackKind === 'ok' ? 'badge-ok' : feedbackKind === 'err' ? 'badge-err' : 'badge-info'}" style="max-width: 340px; overflow: hidden; text-overflow: ellipsis;">
         {feedback}
       </span>
     {/if}
@@ -913,14 +962,56 @@
       </div>
 
     {:else if activeSection === 'downloads'}
+      <div class="panel" data-tour="settings-resource-profile" style="display: flex; flex-direction: column; gap: 10px;">
+        <div class="section-head" style="margin-bottom: 0;">
+          <div>
+            <h3 class="section-title">Device Resource Profile</h3>
+            <p class="muted" style="margin: 2px 0 0;">
+              Per-device tuning for downloads, parsing, thumbnail cache, stream buffers, conversion concurrency, and UI refresh. Never disables verification or provider rate limits.
+            </p>
+          </div>
+          <button type="button" class="btn btn-sm" disabled={saving} onclick={() => applyProfileInSettings('balanced')}>
+            Reset to Balanced
+          </button>
+        </div>
+        <div class="grid-2" style="gap: 8px;">
+          {#each [
+            { id: 'battery_saver', label: 'Battery Saver / Low Resource', desc: '1 download · 1 conversion · 32 MB cache · 1s UI refresh' },
+            { id: 'balanced', label: 'Balanced', desc: '3 downloads · 2 conversions · 64 MB cache · 400ms UI refresh' },
+            { id: 'performance', label: 'Performance', desc: '6 downloads · 3 conversions · 128 MB cache · 250ms UI refresh' },
+            { id: 'max_throughput', label: 'Maximum Throughput', desc: '10 downloads · 4 conversions · 256 MB cache · 256 KB buffer' },
+          ] as prof (prof.id)}
+            <button
+              type="button"
+              class="swatch-card"
+              class:active={(draft.resource_profile || 'balanced') === prof.id}
+              aria-pressed={(draft.resource_profile || 'balanced') === prof.id}
+              disabled={saving}
+              onclick={() => applyProfileInSettings(prof.id as ResourceProfileId)}
+            >
+              <div class="row" style="justify-content: space-between; width: 100%;">
+                <strong style="font-size: 12.5px;">{prof.label}</strong>
+                {#if resourceProfileRec?.recommended_profile === prof.id}
+                  <span class="badge badge-ok">Recommended</span>
+                {/if}
+              </div>
+              <div class="muted" style="font-size: 11px;">{prof.desc}</div>
+            </button>
+          {/each}
+        </div>
+        <div class="muted mono" style="font-size: 11px;">
+          Active: {(draft.resource_profile || 'balanced').replace(/_/g, ' ')} · Chunk {draft.stream_chunk_kb ?? 64} KB · Thumb cache {draft.thumbnail_cache_mb} MB (max {draft.thumbnail_max_px ?? 480}px, prefetch {draft.thumbnail_prefetch_count ?? 12}) · DB batch {draft.db_write_batch_size ?? 25} · UI {draft.ui_refresh_interval_ms}ms · Metrics {draft.metrics_sample_interval_ms}ms
+        </div>
+      </div>
+
       <div class="panel">
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Simultaneous Downloads</div><div class="desc">Global concurrency for individual items and Spotify sessions (1–8).</div></div>
-          <div class="setting-ctrl"><input class="input" type="number" min="1" max="8" bind:value={draft.concurrency} /></div>
+          <div class="setting-meta"><div class="name">Simultaneous Downloads</div><div class="desc">Global concurrency for individual items and Spotify sessions (1–12).</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="1" max="12" bind:value={draft.concurrency} oninput={() => (draft.resource_profile = 'custom')} /></div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Playlist Concurrency</div><div class="desc">Concurrent tracks inside a playlist or release (1–6).</div></div>
-          <div class="setting-ctrl"><input class="input" type="number" min="1" max="6" bind:value={draft.playlist_concurrency} /></div>
+          <div class="setting-meta"><div class="name">Playlist Concurrency</div><div class="desc">Concurrent tracks inside a playlist or release (1–8).</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="1" max="8" bind:value={draft.playlist_concurrency} oninput={() => (draft.resource_profile = 'custom')} /></div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Retry Attempts</div></div>
@@ -1190,7 +1281,7 @@
           </div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Default Image Quality (1–100)</div></div>
+          <div class="setting-meta"><div class="name">Default Image Quality (1–100)</div><div class="desc">Default 100 (best quality) for lossy outputs like JPEG/WebP. Original mode keeps files byte-for-byte; lossless formats like PNG ignore this slider.</div></div>
           <div class="setting-ctrl"><input class="input" type="number" min="1" max="100" bind:value={draft.social_default_image_quality} /></div>
         </div>
         <div class="setting-row">
@@ -1386,14 +1477,30 @@
           <div class="setting-ctrl"><input type="checkbox" bind:checked={draft.x_public_only} /></div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">X max items per profile batch</div><div class="desc">Upper bound to prevent runaway enumeration or rate limits.</div></div>
-          <div class="setting-ctrl"><input class="input" type="number" min="10" max="5000" style="width: 100px;" bind:value={draft.x_max_profile_items} /></div>
+          <div class="setting-meta"><div class="name">X max items / pages per profile batch</div><div class="desc">Higher limits take longer and can trigger provider rate limits (up to 10,000 items / 500 pages). Adaptive pacing and Retry-After are always enforced.</div></div>
+          <div class="setting-ctrl" style="gap: 6px;">
+            <input class="input" type="number" min="10" max="10000" style="width: 100px;" bind:value={draft.x_max_profile_items} aria-label="X max items" />
+            <input class="input" type="number" min="1" max="500" style="width: 80px;" bind:value={draft.x_max_pages} aria-label="X max pages" />
+          </div>
         </div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Generic media page max items / pages</div><div class="desc">Bounds for additional compatible public media pages.</div></div>
+          <div class="setting-meta"><div class="name">Generic media page max items / pages</div><div class="desc">Bounds for additional compatible public media pages (up to 10,000 items / 500 pages).</div></div>
           <div class="setting-ctrl" style="gap: 6px;">
-            <input class="input" type="number" min="10" max="5000" style="width: 90px;" bind:value={draft.generic_page_max_items} aria-label="Max items" />
-            <input class="input" type="number" min="1" max="200" style="width: 80px;" bind:value={draft.generic_page_max_pages} aria-label="Max pages" />
+            <input class="input" type="number" min="10" max="10000" style="width: 100px;" bind:value={draft.generic_page_max_items} aria-label="Max items" />
+            <input class="input" type="number" min="1" max="500" style="width: 80px;" bind:value={draft.generic_page_max_pages} aria-label="Max pages" />
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Generic media page adaptive concurrency cap</div><div class="desc">Maximum concurrent requests per host (1–8). Drops automatically on slow or 429 responses.</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="1" max="8" style="width: 90px;" bind:value={draft.generic_page_concurrency} /></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-meta"><div class="name">Art gallery / Pixiv max works &amp; metadata sidecar</div><div class="desc">Maximum works per artist gallery batch (1–5000). Use encrypted Pixiv cookie import in Social Media / Browser Import for authorized works.</div></div>
+          <div class="setting-ctrl" style="gap: 8px;">
+            <input class="input" type="number" min="1" max="5000" style="width: 90px;" bind:value={draft.pixiv_max_works} aria-label="Pixiv max works" />
+            <label class="check-row" style="font-size: 11.5px; white-space: nowrap;">
+              <input type="checkbox" bind:checked={draft.pixiv_save_metadata_sidecar} /> Sidecar
+            </label>
           </div>
         </div>
         <div class="setting-row">
@@ -1793,8 +1900,8 @@
       <div class="panel">
         <div class="section-head"><h3 class="section-title">Universal Downloader &amp; Converter Settings</h3></div>
         <div class="setting-row">
-          <div class="setting-meta"><div class="name">Max concurrent conversions</div><div class="desc">Separate from download concurrency to keep CPU/memory responsive (1–4).</div></div>
-          <div class="setting-ctrl"><input class="input" type="number" min="1" max="4" style="width: 90px;" bind:value={draft.max_concurrent_conversions} /></div>
+          <div class="setting-meta"><div class="name">Max concurrent conversions</div><div class="desc">Separate from download concurrency to keep CPU/memory responsive (1–6).</div></div>
+          <div class="setting-ctrl"><input class="input" type="number" min="1" max="6" style="width: 90px;" bind:value={draft.max_concurrent_conversions} oninput={() => (draft.resource_profile = 'custom')} /></div>
         </div>
         <div class="setting-row">
           <div class="setting-meta"><div class="name">Keep original file after Download &amp; Convert</div><div class="desc">Originals are never removed until converted outputs pass verification.</div></div>
@@ -2080,7 +2187,7 @@
         <div style="flex: 1;">
           <h2 style="margin: 0; font-size: 18px;">{appInfo?.app_name || 'Intense Media Downloader'}</h2>
           <div class="muted" style="margin-top: 2px;">
-            Version {appInfo?.version || '7.0.2'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
+            Version {appInfo?.version || '7.1.0'} · Author: Parijat Das, {appInfo?.company_name || 'Intense Softwares'}
           </div>
           <div class="row-wrap" style="margin-top: 10px;">
             <button class="btn btn-sm" onclick={() => api.openExternalUrl(appInfo?.website_url || 'https://intensesoftwares.github.io/IntenseSoftwares/')}>
