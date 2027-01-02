@@ -341,6 +341,107 @@ class DownloadService : Service() {
                         maybeConvertDownloaded(app, jobId, raw, preparing, saveMode, isStopped)
                     }
                     RouteKind.UNSUPPORTED -> error("Unsupported URL scheme.")
+                    RouteKind.INSTAGRAM, RouteKind.THREADS, RouteKind.FACEBOOK -> {
+                        if (preparing.mode == MediaMode.AUTO) {
+                            val resolved = SocialMediaExtractor.resolvePublic(preparing.url)
+                            val imagesOnly = preparing.outputFormat.equals("images_only", ignoreCase = true)
+                            val images = resolved.items.filter { it.kind == SocialMediaKind.IMAGE }
+                            val itemsToFetch = if (imagesOnly) images else resolved.items
+                            when {
+                                resolved.state == SocialExtractState.RATE_LIMITED ->
+                                    error(resolved.errorMessage ?: "Platform rate-limited requests (HTTP 429).")
+                                resolved.state == SocialExtractState.LOGIN_REQUIRED && resolved.items.isEmpty() ->
+                                    error(resolved.errorMessage ?: "Sign-in required to access this post.")
+                                resolved.state == SocialExtractState.CHALLENGE && resolved.items.isEmpty() ->
+                                    error(resolved.errorMessage ?: "Verification challenge returned by platform.")
+                                imagesOnly && images.isEmpty() ->
+                                    error(resolved.errorMessage ?: "No downloadable images found in this post.")
+                                itemsToFetch.isNotEmpty() -> {
+                                    var lastPub: PublishedMedia? = null
+                                    itemsToFetch.forEachIndexed { idx, item ->
+                                        if (isStopped()) throw CancellationException("Stopped.")
+                                        lastPub = SocialMediaExtractor.downloadAndValidateItem(
+                                            context = this@DownloadService,
+                                            jobId = preparing.id,
+                                            item = item,
+                                            saveMode = saveMode,
+                                            isCancelled = isStopped,
+                                        ) { itemPct ->
+                                            val overall = (((idx * 100) + itemPct) / itemsToFetch.size).coerceIn(1, 99)
+                                            val cur = app.getJob(jobId) ?: preparing
+                                            app.updateJob(
+                                                cur.copy(
+                                                    status = JobStatus.DOWNLOADING,
+                                                    progressPercent = overall,
+                                                    updatedAt = System.currentTimeMillis(),
+                                                ),
+                                            )
+                                            val kindLabel = if (item.kind == SocialMediaKind.IMAGE) "Image" else "Item"
+                                            maybeUpdateProgressNotification(app, preparing.title, "$kindLabel ${idx + 1}/${itemsToFetch.size}", overall)
+                                        }
+                                    }
+                                    lastPub ?: error("Could not save social media assets.")
+                                }
+                                else -> app.ytDlpEngine.download(
+                                    job = preparing,
+                                    saveMode = saveMode,
+                                    isCancelled = isStopped,
+                                    onResolving = {
+                                        app.updateJob(
+                                            (app.getJob(jobId) ?: preparing).copy(
+                                                status = JobStatus.RESOLVING,
+                                                updatedAt = System.currentTimeMillis(),
+                                            ),
+                                        )
+                                        updateForegroundNotification(app, preparing.title, "Resolving metadata…", -1)
+                                    },
+                                    onProgress = { pct, line ->
+                                        val converting = line.contains("[ExtractAudio]", true) ||
+                                            line.contains("[Merger]", true) ||
+                                            line.contains("[VideoConvertor]", true)
+                                        app.updateJob(
+                                            (app.getJob(jobId) ?: preparing).copy(
+                                                status = if (converting) JobStatus.CONVERTING else JobStatus.DOWNLOADING,
+                                                progressPercent = pct,
+                                                updatedAt = System.currentTimeMillis(),
+                                            ),
+                                        )
+                                        val label = if (converting) "Converting…" else "$pct%"
+                                        maybeUpdateProgressNotification(app, preparing.title, label, pct)
+                                    },
+                                )
+                            }
+                        } else {
+                            app.ytDlpEngine.download(
+                                job = preparing,
+                                saveMode = saveMode,
+                                isCancelled = isStopped,
+                                onResolving = {
+                                    app.updateJob(
+                                        (app.getJob(jobId) ?: preparing).copy(
+                                            status = JobStatus.RESOLVING,
+                                            updatedAt = System.currentTimeMillis(),
+                                        ),
+                                    )
+                                    updateForegroundNotification(app, preparing.title, "Resolving metadata…", -1)
+                                },
+                                onProgress = { pct, line ->
+                                    val converting = line.contains("[ExtractAudio]", true) ||
+                                        line.contains("[Merger]", true) ||
+                                        line.contains("[VideoConvertor]", true)
+                                    app.updateJob(
+                                        (app.getJob(jobId) ?: preparing).copy(
+                                            status = if (converting) JobStatus.CONVERTING else JobStatus.DOWNLOADING,
+                                            progressPercent = pct,
+                                            updatedAt = System.currentTimeMillis(),
+                                        ),
+                                    )
+                                    val label = if (converting) "Converting…" else "$pct%"
+                                    maybeUpdateProgressNotification(app, preparing.title, label, pct)
+                                },
+                            )
+                        }
+                    }
                     else -> app.ytDlpEngine.download(
                         job = preparing,
                         saveMode = saveMode,

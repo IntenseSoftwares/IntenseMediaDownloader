@@ -831,6 +831,9 @@ impl MediaPageAdapter for GenericMediaPageAdapter {
             pages_fetched: seen_pages.len(),
             items_discovered: total_assets,
             skipped_count: 0,
+            duplicate_count: 0,
+            posts_scanned: seen_pages.len(),
+            unique_media_count: total_assets,
             cap_reached: total_assets >= max_items && !exhausted,
             mode: Some("generic_paginated".to_string()),
             used_profile_id: None,
@@ -839,6 +842,7 @@ impl MediaPageAdapter for GenericMediaPageAdapter {
             status_reason: None,
             error_kind: None,
             progress_phase: Some(if exhausted { "complete" } else { "partial" }.to_string()),
+            diagnostics: None,
         }
     }
 }

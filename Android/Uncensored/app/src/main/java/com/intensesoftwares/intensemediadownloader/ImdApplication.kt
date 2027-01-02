@@ -72,6 +72,7 @@ class ImdApplication : Application() {
             }
         }
         _jobs.value = db.listJobs(300)
+        prefs.ensureFirstInstallThemeDefault(hasExistingDbData = _jobs.value.isNotEmpty())
         appScope.launch {
             runCatching { MediaStorageHelper.cleanupStaleTempDirs(this@ImdApplication) }
                 .onFailure { Log.w("ImdApp", "Temp cleanup failed: ${it.javaClass.simpleName}") }

@@ -37,7 +37,13 @@ import com.intensesoftwares.intensemediadownloader.ui.theme.imdDialogContainerCo
 import com.intensesoftwares.intensemediadownloader.ui.theme.imdNavBarContainerColor
 import com.intensesoftwares.intensemediadownloader.ui.theme.isDarkThemeMode
 import com.intensesoftwares.intensemediadownloader.ui.theme.isLiquidGlassTheme
+import com.intensesoftwares.intensemediadownloader.updater.AppUpdateCheckResult
+import com.intensesoftwares.intensemediadownloader.updater.AppUpdateInfo
+import com.intensesoftwares.intensemediadownloader.updater.GitHubAppUpdater
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private var sharedTextState = mutableStateOf<String?>(null)
@@ -60,6 +66,15 @@ class MainActivity : ComponentActivity() {
             var sendLabel by remember { mutableStateOf("") }
             var reviewTransferId by remember { mutableStateOf<String?>(null) }
             var sendStatus by remember { mutableStateOf<String?>(null) }
+
+            // GitHub Releases app updater (Uncensored edition only; checks once per foreground session)
+            var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+            var updateDismissedForTag by remember { mutableStateOf<String?>(null) }
+            var updateDownloading by remember { mutableStateOf(false) }
+            var updateProgressPct by remember { mutableIntStateOf(0) }
+            var updateError by remember { mutableStateOf<String?>(null) }
+            var downloadedUpdateApk by remember { mutableStateOf<File?>(null) }
+            var updateCancelled by remember { mutableStateOf(false) }
 
             var hasNotifPermission by remember { mutableStateOf(app.notifications.hasNotificationPermission()) }
             var notifPermanentlyDenied by remember {
@@ -92,6 +107,15 @@ class MainActivity : ComponentActivity() {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
                         refreshNotifState()
+                    }
+                    if (event == Lifecycle.Event.ON_START) {
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) { GitHubAppUpdater.checkForUpdate(force = false) }
+                            if (res is AppUpdateCheckResult.UpdateAvailable && res.info.tagName != updateDismissedForTag) {
+                                availableUpdate = res.info
+                                updateError = null
+                            }
+                        }
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
@@ -163,6 +187,8 @@ class MainActivity : ComponentActivity() {
                                     sendLabel = label
                                     sendStatus = null
                                 },
+                                availableAppUpdate = availableUpdate?.takeIf { it.tagName != updateDismissedForTag },
+                                onOpenAppUpdate = { updateDismissedForTag = null },
                             )
                             1 -> QueueScreen(app, jobs) { items, label ->
                                 sendItems = items
@@ -304,6 +330,111 @@ class MainActivity : ComponentActivity() {
                                 app.deviceConnect.markIncomingDecision(awaitingTx.transferId, TransferStatus.REJECTED, "Rejected by user.", 0)
                                 reviewTransferId = null
                             }) { Text("Reject") }
+                        },
+                    )
+                }
+
+                // GitHub Releases Update Dialog (Uncensored edition only; never silent install)
+                val upd = availableUpdate?.takeIf { it.tagName != updateDismissedForTag }
+                if (upd != null && incomingPair == null && outgoingPair == null && !showStartupNotifRationale && awaitingTx == null) {
+                    AlertDialog(
+                        containerColor = imdDialogContainerColor(),
+                        onDismissRequest = {
+                            if (!updateDownloading) updateDismissedForTag = upd.tagName
+                        },
+                        title = { Text("Update available: v${upd.versionName}") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "Current: v${BuildConfig.VERSION_NAME} → Available: v${upd.versionName}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    "Package: ${upd.apkAsset.name} (${"%.1f".format(upd.apkAsset.sizeBytes / 1048576.0)} MB)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (upd.releaseNotes.isNotBlank()) {
+                                    Text(
+                                        upd.releaseNotes.take(400),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 8,
+                                    )
+                                }
+                                if (updateDownloading) {
+                                    if (updateProgressPct >= 0) {
+                                        LinearProgressIndicator(
+                                            progress = { updateProgressPct / 100f },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Text("Downloading & verifying… $updateProgressPct%", style = MaterialTheme.typography.labelSmall)
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        Text("Downloading & verifying…", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                updateError?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                }
+                                if (downloadedUpdateApk != null && !updateDownloading) {
+                                    Text(
+                                        "Verified package integrity, version code, and signing certificate. Ready to open Android Package Installer.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            val readyApk = downloadedUpdateApk
+                            when {
+                                updateDownloading -> {
+                                    TextButton(onClick = {
+                                        updateCancelled = true
+                                        GitHubAppUpdater.cancelActiveDownload()
+                                    }) { Text("Cancel") }
+                                }
+                                readyApk != null && readyApk.isFile -> {
+                                    Button(onClick = {
+                                        if (!GitHubAppUpdater.canRequestPackageInstalls(this@MainActivity)) {
+                                            GitHubAppUpdater.openInstallUnknownAppsSettings(this@MainActivity)
+                                            updateError = "Enable 'Install unknown apps' for Intense Media Downloader +, then tap Install again."
+                                        } else {
+                                            GitHubAppUpdater.launchPackageInstaller(this@MainActivity, readyApk)
+                                                .onFailure { updateError = it.message ?: "Could not launch Package Installer." }
+                                        }
+                                    }) { Text("Install") }
+                                }
+                                else -> {
+                                    Button(onClick = {
+                                        updateCancelled = false
+                                        updateError = null
+                                        updateProgressPct = 0
+                                        updateDownloading = true
+                                        scope.launch {
+                                            val res = withContext(Dispatchers.IO) {
+                                                GitHubAppUpdater.downloadAndVerifyApk(
+                                                    context = this@MainActivity,
+                                                    info = upd,
+                                                    isCancelled = { updateCancelled },
+                                                    onProgress = { pct, _, _ -> updateProgressPct = pct },
+                                                )
+                                            }
+                                            updateDownloading = false
+                                            res.onSuccess { apk ->
+                                                downloadedUpdateApk = apk
+                                            }.onFailure { err ->
+                                                updateError = err.message ?: "Update download failed."
+                                            }
+                                        }
+                                    }) { Text(if (updateError != null) "Retry" else "Download update") }
+                                }
+                            }
+                        },
+                        dismissButton = {
+                            if (!updateDownloading) {
+                                TextButton(onClick = { updateDismissedForTag = upd.tagName }) { Text("Later") }
+                            }
                         },
                     )
                 }

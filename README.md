@@ -18,7 +18,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 </p>
 
 <p>
-  <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v7.0.1)</strong></a>
+  <a href="https://github.com/IntenseSoftwares/IntenseMediaDownloader/releases/latest"><strong>Latest Release (v7.0.2)</strong></a>
   &nbsp;·&nbsp;
   <a href="https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/">Product Website</a>
   &nbsp;·&nbsp;
@@ -40,7 +40,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 
 <br>
 
-<img src="docs/assets/imd-readme-hero.svg" alt="Intense Media Downloader v7.0.1 — Abstract Liquid Glass ecosystem illustration" width="100%">
+<img src="docs/assets/imd-readme-hero.svg" alt="Intense Media Downloader v7.0.2 — Abstract Liquid Glass ecosystem illustration" width="100%">
 
 </div>
 
@@ -83,7 +83,7 @@ No ads · No telemetry · No accounts · Built by **Parijat Das, Intense Softwar
 3. Completed files save to **`Internal Storage/Download/IMD/`** (`YouTube`, `YouTube Music`, `Spotify`, `Instagram`, `Threads`, `Facebook`, `Universal`, `M3U8`, `Converted`).
 
 > **APK shows "App not installed" when updating?**  
-> Uncensored CI APKs are currently debug-signed with an ephemeral key when signing secrets are absent. Uninstall the previous Uncensored build first if signatures differ, or install the matching `arm64-v8a` / universal APK. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#android-uncensored-apk-installation-issues) for details.  
+> Uncensored v7.0.2+ enforces fail-closed persistent publisher signing in CI (`ANDROID_KEYSTORE_*` secrets) and includes an in-app GitHub Releases updater that verifies SHA-256 and signing certificate match before offering installation. If upgrading from an older debug-signed pre-v7.0.2 APK whose key differs, uninstall that earlier build once before installing the production-signed release. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#android-uncensored-apk-installation-issues) for details.  
 > Because v5.1.0+ gives Uncensored its own ID (`.uncensored`), it installs side by side with the Play Store edition.
 
 ### Android Play Store (`Intense Media Downloader`)

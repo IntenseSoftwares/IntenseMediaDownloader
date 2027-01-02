@@ -91,10 +91,43 @@
   let xMediaFilter = $state<'all' | 'images' | 'videos' | 'gifs'>('all');
   let xIncludeReplies = $state(false);
   let xIncludeQuotes = $state(true);
+  let xMaxItemsOverride = $state<number>(200);
+  let xShowDiagnostics = $state(false);
   let xProgress = $state<XDiscoveryProgress | null>(null);
   let xLastEnumResult = $state<EnumerationPageResult | null>(null);
   let xActiveHandle = $state('');
   let xSeenAssetIds = $state<Set<string>>(new Set());
+
+  // Full-size Lightbox Preview state (opening preview never starts a download)
+  let lightboxIndex = $state<number | null>(null);
+  let lightboxZoom = $state(false);
+
+  function openLightbox(key: string) {
+    const idx = allDownloadableAssets.findIndex((e) => e.key === key);
+    if (idx >= 0) {
+      lightboxZoom = false;
+      lightboxIndex = idx;
+    }
+  }
+
+  function closeLightbox() {
+    lightboxIndex = null;
+    lightboxZoom = false;
+  }
+
+  function stepLightbox(delta: number) {
+    if (lightboxIndex === null || allDownloadableAssets.length === 0) return;
+    lightboxZoom = false;
+    const len = allDownloadableAssets.length;
+    lightboxIndex = (lightboxIndex + delta + len) % len;
+  }
+
+  function handleLightboxKeydown(e: KeyboardEvent) {
+    if (lightboxIndex === null) return;
+    if (e.key === 'Escape') closeLightbox();
+    else if (e.key === 'ArrowLeft') stepLightbox(-1);
+    else if (e.key === 'ArrowRight') stepLightbox(1);
+  }
 
   onMount(() => {
     let unlisten: (() => void) | null = null;
@@ -166,6 +199,7 @@
     if (!initialized) {
       destDir = settings.social_output_dir || settings.output_dir;
       saveSidecar = settings.social_save_metadata_sidecar;
+      xMaxItemsOverride = settings.x_max_profile_items || 200;
       initialized = true;
     }
   });
@@ -252,6 +286,12 @@
     }
     return list;
   });
+
+  let lightboxItem = $derived(
+    lightboxIndex !== null && allDownloadableAssets[lightboxIndex]
+      ? allDownloadableAssets[lightboxIndex]
+      : null,
+  );
 
   let selectedItems = $derived(
     allDownloadableAssets.filter((entry) => assetStates[entry.key]?.selected),
@@ -597,10 +637,17 @@
     };
   }
 
-  async function enqueueSelection(singleEntry?: { post: SocialPostPreview; asset: SocialMediaAsset; key: string }) {
+  async function enqueueSelection(
+    singleEntry?: { post: SocialPostPreview; asset: SocialMediaAsset; key: string },
+    allDiscovered = false,
+  ) {
     errorMsg = '';
     feedback = '';
-    const entries = singleEntry ? [singleEntry] : selectedItems;
+    const entries = singleEntry
+      ? [singleEntry]
+      : allDiscovered
+        ? allDownloadableAssets
+        : selectedItems;
     if (entries.length === 0) {
       errorMsg = 'Select at least one media item to download.';
       return;
@@ -669,13 +716,14 @@
       ? `Continuing X discovery for @${handle}…`
       : `Discovering X media (${xDiscoveryMode === 'media_tab_only' ? 'Media Tab Only' : 'All Posts & Reposts'})…`;
     try {
+      const effectiveCap = Math.max(1, Math.min(5000, Number(xMaxItemsOverride) || settings.x_max_profile_items || 200));
       const res = await api.socialEnumerateXProfile({
         url: targetUrl,
         mode: xDiscoveryMode,
         mediaFilter: xMediaFilter,
         includeReplies: xIncludeReplies,
         includeQuotes: xIncludeQuotes,
-        maxItems: settings.x_max_profile_items ?? 200,
+        maxItems: effectiveCap,
         resumeFromSaved: continueDiscovery,
         cursorOverride: continueDiscovery ? (xLastEnumResult?.next_cursor ?? null) : null,
       });
@@ -716,9 +764,11 @@
         feedback = '';
       } else {
         const pageNote = `${res.pages_fetched ?? 0} page(s)`;
-        const capNote = res.cap_reached ? ` · limit ${settings.x_max_profile_items ?? 200} reached (more may exist)` : '';
+        const capUsed = Math.max(1, Math.min(5000, Number(xMaxItemsOverride) || settings.x_max_profile_items || 200));
+        const capNote = res.cap_reached ? ` · limit ${capUsed} reached (more may exist)` : '';
+        const dupNote = (res.duplicate_count ?? 0) > 0 ? ` · ${res.duplicate_count} duplicate(s) skipped` : '';
         const skipNote = (res.skipped_count ?? 0) > 0 ? ` · ${res.skipped_count} unavailable skipped` : '';
-        feedback = `${continueDiscovery ? 'Added' : 'Discovered'} ${addedItems} media item(s) across ${pageNote}${capNote}${skipNote}.`;
+        feedback = `${continueDiscovery ? 'Added' : 'Discovered'} ${addedItems} unique media item(s) across ${pageNote}${dupNote}${capNote}${skipNote}.`;
       }
     } catch (e) {
       errorMsg = String(e);
@@ -998,7 +1048,6 @@
         <div class="row" style="justify-content: space-between; flex-wrap: wrap; gap: 8px;">
           <div style="font-weight: 600; font-size: 12.5px;">
             X Account Mode for <span class="mono">@{primaryXProfile.username || primaryXProfile.post_id}</span>
-            <span class="muted" style="font-weight: 400;"> · cap {settings.x_max_profile_items ?? 200} items/run</span>
           </div>
           <div class="segmented" role="tablist" aria-label="X discovery mode">
             <button type="button" role="tab" aria-selected={xDiscoveryMode === 'all_posts_and_reposts'} class:active={xDiscoveryMode === 'all_posts_and_reposts'} onclick={() => { xDiscoveryMode = 'all_posts_and_reposts'; xModeUserPinned = true; }}>
@@ -1011,7 +1060,7 @@
         </div>
         <div class="muted" style="font-size: 11.5px;">
           {#if xDiscoveryMode === 'media_tab_only'}
-            Enumerates photos, videos, and GIFs from the account's dedicated <code>/media</code> tab. X's Media tab may omit certain reposts or replies. Profile avatars and banners are never included.
+            Enumerates media from the account's dedicated <code>/media</code> tab only. X's Media tab may omit certain reposts or replies. Profile avatars and banners are never included.
           {:else}
             Enumerates media from original posts, reposted posts, and quotes across the account timeline (within authorized access and your configured cap). Profile avatars and banners are never included.
           {/if}
@@ -1031,6 +1080,17 @@
               onChange={(v) => (xMediaFilter = v as 'all' | 'images' | 'videos' | 'gifs')}
             />
           </div>
+          <label class="row" style="gap: 6px; font-size: 12px;" title="Maximum unique media items to fetch in this discovery run (1–5000)">
+            <span>Max items:</span>
+            <input
+              class="input"
+              type="number"
+              min="1"
+              max="5000"
+              style="width: 78px; padding: 3px 6px;"
+              bind:value={xMaxItemsOverride}
+            />
+          </label>
           {#if xDiscoveryMode === 'all_posts_and_reposts'}
             <label class="check-row" style="font-size: 12px;">
               <input type="checkbox" bind:checked={xIncludeReplies} />
@@ -1061,6 +1121,21 @@
           <div class="muted mono" style="font-size: 11px;">
             {xProgress.message} ({xProgress.pages_fetched} pages · {xProgress.posts_scanned} posts scanned · {xProgress.items_discovered} media found)
           </div>
+        {/if}
+        {#if xLastEnumResult}
+          <div class="row-wrap" style="gap: 8px; align-items: center; font-size: 11.5px;">
+            <span class="muted">
+              Pages: {xLastEnumResult.pages_fetched ?? 0} · Posts scanned: {xLastEnumResult.posts_scanned ?? 0} · Unique media: {xLastEnumResult.unique_media_count ?? xLastEnumResult.items_discovered ?? 0} · Duplicates skipped: {xLastEnumResult.duplicate_count ?? 0} · Unavailable skipped: {xLastEnumResult.skipped_count ?? 0} · Status: {xLastEnumResult.exhausted ? 'Complete' : (xLastEnumResult.cap_reached ? 'Cap reached (partial)' : 'Partial')}
+            </span>
+            {#if xLastEnumResult.diagnostics && xLastEnumResult.diagnostics.length > 0}
+              <button type="button" class="btn btn-ghost btn-sm" style="padding: 1px 6px;" onclick={() => (xShowDiagnostics = !xShowDiagnostics)}>
+                {xShowDiagnostics ? 'Hide diagnostics' : 'Diagnostics'}
+              </button>
+            {/if}
+          </div>
+          {#if xShowDiagnostics && xLastEnumResult.diagnostics}
+            <div class="mono muted" style="font-size: 10.5px; background: var(--bg-canvas); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 8px; white-space: pre-wrap;">{xLastEnumResult.diagnostics.join('\n')}</div>
+          {/if}
         {/if}
         {#if xLastEnumResult && xLastEnumResult.profile_attempts && xLastEnumResult.profile_attempts.length > 0}
           <div class="muted" style="font-size: 11px;">
@@ -1235,6 +1310,14 @@
               <Icon name="devices" size={14} /> Send to Device
             </button>
           {/if}
+          <button
+            class="btn"
+            disabled={queueing || allDownloadableAssets.length === 0}
+            onclick={() => enqueueSelection(undefined, true)}
+          >
+            <Icon name="download" size={14} />
+            Download All ({allDownloadableAssets.length})
+          </button>
           <button
             class="btn btn-primary"
             disabled={queueing || selectedItems.length === 0}
@@ -1545,21 +1628,30 @@
             {@const caps = validOutputsCache[asset.original_format.toLowerCase()] || []}
             <div style="border: 1px solid {st.selected ? 'var(--accent-border)' : 'var(--border)'}; border-radius: var(--radius-md); background: var(--bg-subtle); overflow: hidden; display: flex; flex-direction: column;">
               <div style="position: relative; background: var(--bg-canvas); aspect-ratio: 4 / 3; overflow: hidden; display: grid; place-items: center;">
-                {#if asset.thumbnail_url}
-                  <img
-                    src={asset.thumbnail_url}
-                    alt={`${asset.media_type} #${asset.index}`}
-                    style="width: 100%; height: 100%; object-fit: cover;"
-                    loading="lazy"
-                  />
-                {:else}
-                  <Icon name={asset.media_type === 'video' ? 'video' : 'image'} size={28} />
-                {/if}
+                <button
+                  type="button"
+                  style="all: unset; cursor: zoom-in; width: 100%; height: 100%; display: grid; place-items: center;"
+                  title="Open larger preview (does not start download)"
+                  aria-label={`Preview ${asset.media_type} #${asset.index}`}
+                  onclick={() => openLightbox(key)}
+                >
+                  {#if asset.thumbnail_url}
+                    <img
+                      src={asset.thumbnail_url}
+                      alt={`${asset.media_type} #${asset.index}`}
+                      style="width: 100%; height: 100%; object-fit: cover;"
+                      loading="lazy"
+                    />
+                  {:else}
+                    <Icon name={asset.media_type === 'video' ? 'video' : 'image'} size={28} />
+                  {/if}
+                </button>
                 <div style="position: absolute; top: 6px; left: 6px; display: flex; gap: 4px; align-items: center;">
                   <input
                     type="checkbox"
                     checked={st.selected && asset.downloadable && !asset.is_poster_only}
                     disabled={!asset.downloadable || asset.is_poster_only}
+                    onclick={(e) => e.stopPropagation()}
                     onchange={(e) => updateAssetState(key, { selected: (e.currentTarget as HTMLInputElement).checked }, asset)}
                   />
                   <span class="badge" style="background: rgba(0,0,0,0.65); color: #fff;">#{asset.index}</span>
@@ -1804,7 +1896,7 @@
     {/if}
 
     {#if jobs.length === 0}
-      <div class="muted" style="padding: 12px 0;">No social downloads queued yet. Paste a public Instagram, Threads, or Facebook URL above to preview.</div>
+      <div class="muted" style="padding: 12px 0;">No social downloads queued yet. Paste a public Instagram, Threads, Facebook, or X URL above to preview.</div>
     {:else}
       <div class="table-wrap">
         <table class="data-table">
@@ -1898,6 +1990,85 @@
     }}
     onClose={() => (showBrowserImportModal = false)}
   />
+{/if}
+
+<svelte:window onkeydown={handleLightboxKeydown} />
+
+{#if lightboxItem}
+  {@const lb = lightboxItem}
+  {@const lbSrc = lb.asset.media_url || lb.asset.thumbnail_url || ''}
+  <div
+    class="modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Media preview lightbox"
+    onclick={(e) => { if (e.target === e.currentTarget) closeLightbox(); }}
+  >
+    <div class="modal" style="width: min(960px, 95vw); max-height: 92vh; display: flex; flex-direction: column;">
+      <div class="modal-header" style="gap: 10px;">
+        <div style="min-width: 0;">
+          <strong style="font-size: 14px;">
+            {lb.post.username ? `@${lb.post.username}` : platformLabel(lb.post.platform)} · {(lb.asset.media_kind || lb.asset.media_type).toUpperCase()} ({(lightboxIndex ?? 0) + 1} / {allDownloadableAssets.length})
+          </strong>
+          <div class="muted mono" style="font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+            {lb.asset.post_permalink || lb.post.permalink}
+          </div>
+        </div>
+        <div class="row" style="gap: 6px; flex-shrink: 0;">
+          {#if lb.asset.media_type === 'image'}
+            <button type="button" class="btn btn-sm" onclick={() => (lightboxZoom = !lightboxZoom)}>
+              {lightboxZoom ? 'Fit' : 'Zoom'}
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            disabled={queueing || !lb.asset.downloadable}
+            onclick={() => enqueueSelection(lb)}
+          >
+            <Icon name="download" size={13} /> Download
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" aria-label="Close preview" onclick={closeLightbox}>
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      </div>
+      <div
+        class="modal-body"
+        style="display: grid; place-items: center; overflow: auto; background: rgba(0,0,0,0.65); min-height: 320px; max-height: 70vh; padding: 12px;"
+      >
+        {#if lb.asset.media_type === 'video' && lb.asset.media_url}
+          <video
+            src={lb.asset.media_url}
+            poster={lb.asset.thumbnail_url || undefined}
+            controls
+            playsinline
+            style="max-width: 100%; max-height: 66vh; border-radius: var(--radius-sm);"
+          ></video>
+        {:else if lbSrc}
+          <img
+            src={lbSrc}
+            alt={`Preview of ${lb.asset.media_type} #${lb.asset.index}`}
+            style="max-width: {lightboxZoom ? 'none' : '100%'}; max-height: {lightboxZoom ? 'none' : '66vh'}; width: {lightboxZoom ? 'auto' : 'auto'}; object-fit: contain; cursor: {lightboxZoom ? 'zoom-out' : 'zoom-in'}; border-radius: var(--radius-sm);"
+            onclick={() => (lightboxZoom = !lightboxZoom)}
+          />
+        {:else}
+          <div class="muted">Preview image is not available for this item.</div>
+        {/if}
+      </div>
+      <div class="modal-footer" style="justify-content: space-between; align-items: center;">
+        <button type="button" class="btn btn-sm" disabled={allDownloadableAssets.length <= 1} onclick={() => stepLightbox(-1)}>
+          ← Previous
+        </button>
+        <span class="muted" style="font-size: 11.5px;">
+          {lb.asset.resolution_label || ''} {lb.asset.source_relation ? `· ${lb.asset.source_relation}` : ''}
+        </span>
+        <button type="button" class="btn btn-sm" disabled={allDownloadableAssets.length <= 1} onclick={() => stepLightbox(1)}>
+          Next →
+        </button>
+      </div>
+    </div>
+  </div>
 {/if}
 
 <XSignInModal

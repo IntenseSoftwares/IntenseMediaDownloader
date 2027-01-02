@@ -293,6 +293,9 @@ impl SocialService {
                 pages_fetched: 1,
                 items_discovered: count,
                 skipped_count: 0,
+                duplicate_count: 0,
+                posts_scanned: 1,
+                unique_media_count: count,
                 cap_reached: false,
                 mode: Some("generic_public_html".to_string()),
                 used_profile_id: None,
@@ -301,6 +304,7 @@ impl SocialService {
                 status_reason: err,
                 error_kind: None,
                 progress_phase: Some("complete".to_string()),
+                diagnostics: None,
             })
         }
     }
@@ -937,10 +941,29 @@ impl SocialService {
             }
         };
 
-        // Detect true file format via existing magic-byte detector
-        let actual_fmt = detect_file_format(&downloaded_path, None)
-            .map(|d| d.format)
-            .unwrap_or_else(|_| orig_ext.clone());
+        // Detect true file format via existing magic-byte detector and reject HTML/JSON error pages.
+        let actual_fmt = match detect_file_format(&downloaded_path, None) {
+            Ok(d) => {
+                let dfmt = d.format.to_ascii_lowercase();
+                if matches!(dfmt.as_str(), "html" | "htm" | "json" | "xml" | "txt")
+                    && (job.media_type == "image" || job.media_type == "video")
+                {
+                    let _ = std::fs::remove_file(&downloaded_path);
+                    job.status = SocialJobStatus::Failed;
+                    job.error_message = Some(format!(
+                        "Downloaded file appears to be {dfmt} instead of a valid {} file.",
+                        job.media_type
+                    ));
+                    job.speed_text.clear();
+                    job.updated_at = utc_now_iso();
+                    self.emit_job(&job);
+                    self.maybe_finalize_batch(job.batch_id.as_deref());
+                    return;
+                }
+                d.format
+            }
+            Err(_) => orig_ext.clone(),
+        };
 
         let final_path = if job.target_format != "original"
             && normalize_format_id(&job.target_format) != normalize_format_id(&actual_fmt)

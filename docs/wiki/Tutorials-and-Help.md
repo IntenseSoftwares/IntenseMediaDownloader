@@ -41,7 +41,7 @@ Completion state persists in SQLite (`tutorial_state` table, single row `id = 1`
 - `initial_tutorial_choice`
 - `full_tutorial_completed`
 - `completed_tutorials_json` (JSON list of completed page IDs)
-- `last_tutorial_version` (`7.0.1`)
+- `last_tutorial_version` (`7.0.2`)
 
 ## Related Pages
 

@@ -9,4 +9,7 @@
     <cache-path
         name="temp_work"
         path="imd_work/" />
+    <cache-path
+        name="apk_updates"
+        path="apk_updates/" />
 </paths>

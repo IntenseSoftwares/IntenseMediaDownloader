@@ -362,7 +362,7 @@ jobs:
           yes | "$SDK_MGR" --licenses >/dev/null 2>&1 || true
           "$SDK_MGR" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
-      - name: Configure optional release signing
+      - name: Configure and verify required production release signing
         id: signing
         shell: bash
         env:
@@ -371,16 +371,34 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PW" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PW" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/imd-release.jks"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-            echo "keystore_path=$RUNNER_TEMP/imd-release.jks" >> "$GITHUB_OUTPUT"
-            echo "Using configured production release signing keystore."
-          else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "keystore_path=" >> "$GITHUB_OUTPUT"
-            echo "::warning::Android signing secrets not configured; producing debug-signed development APK for Android/Uncensored."
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PW" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PW" ]; then
+            echo "::error::Missing required Android production signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Refusing to fall back to ephemeral debug signing for a production release."
+            exit 1
           fi
+          KS="$RUNNER_TEMP/imd-release.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$KS"
+          chmod 600 "$KS"
+          ENTRY_INFO=$(keytool -list -v -keystore "$KS" -storepass:env KEYSTORE_PW -alias "$KEY_ALIAS" 2>&1) || {
+            echo "::error::Failed to open keystore entry for ANDROID_KEY_ALIAS with ANDROID_KEYSTORE_PASSWORD."
+            rm -f "$KS"
+            exit 1
+          }
+          if ! printf '%s\n' "$ENTRY_INFO" | grep -qE "Entry type:\s*PrivateKeyEntry"; then
+            echo "::error::Keystore alias does not contain a PrivateKeyEntry required for APK signing."
+            rm -f "$KS"
+            exit 1
+          fi
+          EXPECTED_SHA256=$(printf '%s\n' "$ENTRY_INFO" | sed -n 's/.*SHA256:[[:space:]]*\([0-9A-Fa-f:]\{64,95\}\).*/\1/p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          if [ "${#EXPECTED_SHA256}" -ne 64 ]; then
+            echo "::error::Could not extract SHA-256 certificate fingerprint from keystore."
+            rm -f "$KS"
+            exit 1
+          fi
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "keystore_path=$KS" >> "$GITHUB_OUTPUT"
+          echo "expected_cert_sha256=$EXPECTED_SHA256" >> "$GITHUB_OUTPUT"
+          echo "Verified permanent release keystore PrivateKeyEntry (SHA-256: $EXPECTED_SHA256)."
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -388,32 +406,27 @@ jobs:
       - name: Build Android Uncensored + ONLY (PlayStore edition is never built in CI)
         working-directory: Android/Uncensored
         env:
+          IMD_REQUIRE_RELEASE_SIGNING: "true"
           IMD_ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
           IMD_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           IMD_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           IMD_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
-          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
-            ./gradlew bundleRelease --no-daemon
-          fi
+          ./gradlew assembleRelease bundleRelease --no-daemon
 
-      - name: Package Android Uncensored artifacts and checksums
+      - name: Package Android Uncensored artifacts, verify signing digest, and checksums
         id: pkg
         shell: bash
         env:
           REL_VERSION: ${{ needs.release.outputs.version }}
-          IS_SIGNED: ${{ steps.signing.outputs.signed }}
+          EXPECTED_SHA256: ${{ steps.signing.outputs.expected_cert_sha256 }}
         run: |
+          set -euo pipefail
           OUT="$RUNNER_TEMP/imd-android-assets"
           rm -rf "$OUT"
           mkdir -p "$OUT"
           APK_DIR="Android/Uncensored/app/build/outputs/apk/release"
-          SUFFIX=""
-          if [ "$IS_SIGNED" != "true" ]; then
-            SUFFIX="-dev"
-          fi
 
           UNIV=$(find "$APK_DIR" -maxdepth 1 -name "*universal*.apk" | head -n 1)
           if [ -z "$UNIV" ]; then
@@ -422,23 +435,35 @@ jobs:
             exit 1
           fi
 
-          # Verify APK archive alignment and signature before publishing.
           BT_DIR=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
-          "$BT_DIR/zipalign" -c 4 "$UNIV"
-          "$BT_DIR/apksigner" verify --verbose "$UNIV"
+          verify_apk() {
+            local apk="$1"
+            "$BT_DIR/zipalign" -c 4 "$apk"
+            "$BT_DIR/zipalign" -c -P 16 4 "$apk"
+            local out
+            out=$("$BT_DIR/apksigner" verify --verbose --print-certs "$apk")
+            printf '%s\n' "$out"
+            local digest
+            digest=$(printf '%s\n' "$out" | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*\([0-9a-fA-F]\{64\}\).*/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')
+            if [ "$digest" != "$EXPECTED_SHA256" ]; then
+              echo "::error::APK certificate digest mismatch for $apk (expected $EXPECTED_SHA256, got ${digest:-missing})."
+              exit 1
+            fi
+          }
 
-          cp "$UNIV" "$OUT/Intense-Media-Downloader-Plus-${REL_VERSION}-Android-Uncensored${SUFFIX}.apk"
+          verify_apk "$UNIV"
+
+          cp "$UNIV" "$OUT/Intense-Media-Downloader-Plus-${REL_VERSION}-Android-Uncensored.apk"
           cp "$UNIV" "$OUT/Intense-Media-Downloader-Plus-Android-Uncensored.apk"
 
           ARM64=$(find "$APK_DIR" -maxdepth 1 -name "*arm64-v8a*.apk" | head -n 1)
           if [ -n "$ARM64" ]; then
-            "$BT_DIR/zipalign" -c 4 "$ARM64"
-            "$BT_DIR/apksigner" verify --verbose "$ARM64"
-            cp "$ARM64" "$OUT/Intense-Media-Downloader-Plus-${REL_VERSION}-Android-Uncensored-arm64-v8a${SUFFIX}.apk"
+            verify_apk "$ARM64"
+            cp "$ARM64" "$OUT/Intense-Media-Downloader-Plus-${REL_VERSION}-Android-Uncensored-arm64-v8a.apk"
           fi
 
           AAB_DIR="Android/Uncensored/app/build/outputs/bundle/release"
-          if [ -d "$AAB_DIR" ] && [ "$IS_SIGNED" = "true" ]; then
+          if [ -d "$AAB_DIR" ]; then
             AAB=$(find "$AAB_DIR" -maxdepth 1 -name "*.aab" | head -n 1)
             if [ -n "$AAB" ]; then
               cp "$AAB" "$OUT/Intense-Media-Downloader-Plus-${REL_VERSION}-Android-Uncensored.aab"
@@ -457,21 +482,51 @@ jobs:
         run: |
           gh release upload "$REL_TAG" "$OUT_DIR"/* --clobber --repo "${{ github.repository }}"
 
+      - name: Re-download and verify published Android Uncensored APK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ needs.release.outputs.tag }}
+          EXPECTED_SHA256: ${{ steps.signing.outputs.expected_cert_sha256 }}
+        run: |
+          set -euo pipefail
+          CHK="$RUNNER_TEMP/imd-android-readback"
+          rm -rf "$CHK"
+          mkdir -p "$CHK"
+          gh release download "$REL_TAG" \
+            -p "Intense-Media-Downloader-Plus-Android-Uncensored.apk" \
+            -p "SHA256SUMS-Android-Uncensored-Plus.txt" \
+            -D "$CHK" --repo "${{ github.repository }}"
+          (cd "$CHK" && grep "  Intense-Media-Downloader-Plus-Android-Uncensored.apk$" SHA256SUMS-Android-Uncensored-Plus.txt | sha256sum -c -)
+          BT_DIR=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          "$BT_DIR/zipalign" -c 4 "$CHK/Intense-Media-Downloader-Plus-Android-Uncensored.apk"
+          RB_DIGEST=$("$BT_DIR/apksigner" verify --print-certs "$CHK/Intense-Media-Downloader-Plus-Android-Uncensored.apk" | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*\([0-9a-fA-F]\{64\}\).*/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')
+          if [ "$RB_DIGEST" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Published APK certificate mismatch on readback (expected $EXPECTED_SHA256, got ${RB_DIGEST:-missing})."
+            exit 1
+          fi
+          rm -rf "$CHK"
+
+      - name: Remove temporary signing keystore
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/imd-release.jks" ]; then
+            shred -u "$RUNNER_TEMP/imd-release.jks" 2>/dev/null || rm -f "$RUNNER_TEMP/imd-release.jks"
+          fi
+
       - name: Write Android build summary
         shell: bash
         env:
           REL_TAG: ${{ needs.release.outputs.tag }}
-          IS_SIGNED: ${{ steps.signing.outputs.signed }}
+          EXPECTED_SHA256: ${{ steps.signing.outputs.expected_cert_sha256 }}
           OUT_DIR: ${{ steps.pkg.outputs.out_dir }}
         run: |
           {
             echo "### Android Uncensored + (${REL_TAG})"
             echo ""
-            if [ "$IS_SIGNED" = "true" ]; then
-              echo "- **Signing:** Production release keystore"
-            else
-              echo "- **Signing:** Development debug-signed APK (signing secrets not configured)"
-            fi
+            echo "- **Signing:** Permanent production release keystore (SHA-256: \`${EXPECTED_SHA256}\`)"
+            echo "- **Readback verification:** Checksum, zipalign (4B & 16KB), and signing digest verified after upload."
             echo "- **Play Store edition:** Intentionally excluded from CI (manual Android Studio build only)"
             echo ""
             echo "#### Uploaded Android Assets"

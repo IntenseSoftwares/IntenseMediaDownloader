@@ -225,6 +225,52 @@ class DownloadForegroundService : Service() {
                         maybeUpdateProgress(app, notifMgr, activeJob.title, "HLS $pct%", pct)
                     }
                     RouteKind.UNSUPPORTED -> error("Unsupported URL scheme.")
+                    RouteKind.INSTAGRAM, RouteKind.THREADS, RouteKind.FACEBOOK -> {
+                        if (activeJob.mode == com.intensesoftwares.intensemediadownloader.model.MediaMode.AUTO) {
+                            val resolved = SocialMediaExtractor.resolvePublic(activeJob.url)
+                            val imagesOnly = activeJob.outputFormat.equals("images_only", ignoreCase = true)
+                            val images = resolved.items.filter { it.kind == SocialMediaKind.IMAGE }
+                            val itemsToFetch = if (imagesOnly) images else resolved.items
+                            when {
+                                resolved.state == SocialExtractState.RATE_LIMITED ->
+                                    error(resolved.errorMessage ?: "Platform rate-limited requests (HTTP 429).")
+                                resolved.state == SocialExtractState.LOGIN_REQUIRED && resolved.items.isEmpty() ->
+                                    error(resolved.errorMessage ?: "Sign-in required to access this post.")
+                                resolved.state == SocialExtractState.CHALLENGE && resolved.items.isEmpty() ->
+                                    error(resolved.errorMessage ?: "Verification challenge returned by platform.")
+                                imagesOnly && images.isEmpty() ->
+                                    error(resolved.errorMessage ?: "No downloadable images found in this post.")
+                                itemsToFetch.isNotEmpty() -> {
+                                    // Preserve ALL original images/carousels (and mixed carousel items) directly!
+                                    var lastPub: PublishedMedia? = null
+                                    itemsToFetch.forEachIndexed { idx, item ->
+                                        if (isCancelled()) throw CancellationException("Download cancelled.")
+                                        lastPub = SocialMediaExtractor.downloadAndValidateItem(
+                                            context = this@DownloadForegroundService,
+                                            jobId = activeJob.id,
+                                            item = item,
+                                            isCancelled = isCancelled,
+                                        ) { itemPct ->
+                                            val overall = (((idx * 100) + itemPct) / itemsToFetch.size).coerceIn(1, 99)
+                                            app.updateJob(activeJob.copy(status = JobStatus.DOWNLOADING, progressPercent = overall, updatedAt = System.currentTimeMillis()))
+                                            val kindLabel = if (item.kind == SocialMediaKind.IMAGE) "Image" else "Item"
+                                            maybeUpdateProgress(app, notifMgr, activeJob.title, "$kindLabel ${idx + 1}/${itemsToFetch.size}", overall)
+                                        }
+                                    }
+                                    lastPub ?: error("Could not save social media assets.")
+                                }
+                                else -> app.ytDlpEngine.download(activeJob, isCancelled) { pct, _ ->
+                                    app.updateJob(activeJob.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
+                                    maybeUpdateProgress(app, notifMgr, activeJob.title, "$pct%", pct)
+                                }
+                            }
+                        } else {
+                            app.ytDlpEngine.download(activeJob, isCancelled) { pct, _ ->
+                                app.updateJob(activeJob.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
+                                maybeUpdateProgress(app, notifMgr, activeJob.title, "$pct%", pct)
+                            }
+                        }
+                    }
                     else -> app.ytDlpEngine.download(activeJob, isCancelled) { pct, _ ->
                         app.updateJob(activeJob.copy(status = JobStatus.DOWNLOADING, progressPercent = pct, updatedAt = System.currentTimeMillis()))
                         maybeUpdateProgress(app, notifMgr, activeJob.title, "$pct%", pct)

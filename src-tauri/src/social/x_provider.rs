@@ -35,43 +35,363 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use reqwest::header::{AUTHORIZATION, COOKIE, RETRY_AFTER};
 use reqwest::redirect::Policy;
+use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::process::Command;
+use tokio::sync::RwLock;
 use url::Url;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const MAX_JS_BUNDLE_BYTES: usize = 12 * 1024 * 1024;
-const MAX_HTML_BYTES: usize = 6 * 1024 * 1024;
+const MAX_HTML_BYTES: usize = 12 * 1024 * 1024;
 const MAX_ENUM_PAGES_HARD_CAP: usize = 200;
+const PUBLIC_META_CACHE_TTL: Duration = Duration::from_secs(600);
 
 static X_STATUS_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^/(?:i/web|[A-Za-z0-9_]{1,20})/status(?:es)?/(\d{5,25})").unwrap());
 
 static X_PROFILE_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"^/([A-Za-z0-9_]{1,20})(?:/(media|videos|with_replies|likes|photo))?/?$").unwrap()
+    Regex::new(r"^/([A-Za-z0-9_]{1,20})(?:/(media|videos|with_replies|reposts|likes|photo))?/?$")
+        .unwrap()
 });
 
 static MAIN_JS_URL_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"https://abs\.twimg\.com/responsive-web/client-web(?:-[A-Za-z0-9]+)?/main\.[A-Za-z0-9]+\.js"#).unwrap()
+    Regex::new(
+        r#"https://abs\.twimg\.com/responsive-web/client-web(?:-[A-Za-z0-9_-]+)?/main\.[A-Za-z0-9_-]+\.js(?:\?[^"'\s<>)]*)?"#,
+    )
+    .unwrap()
+});
+
+static X_WEB_JS_URL_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r#"https://abs\.twimg\.com/x-web/x-web/(?:assets/)?[A-Za-z0-9._-]+\.js(?:\?[^"'\s<>)]*)?"#,
+    )
+    .unwrap()
 });
 
 static GQL_OP_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r#"queryId:"([A-Za-z0-9_-]{10,48})",operationName:"(UserByScreenName|UserMedia|UserTweets|UserTweetsAndReplies)""#,
+        r#"queryId:[`"']([A-Za-z0-9_-]{10,48})[`"'],operationName:[`"'](UserByScreenName|UserMedia|UserTweets|UserTweetsAndReplies|UserOriginalsTimeline|UserRepostsTimeline|UserPhotoTimeline|UserRepliesTimeline)[`"']"#,
     )
     .unwrap()
 });
 
 static WEB_CLIENT_TOKEN_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"AAAAAAAAAAAAAAAAAAAAA[A-Za-z0-9%+/=_-]{40,140}"#).unwrap());
+
+static QID_PREFIX_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"^([A-Za-z0-9_-]{16,32})(\{[\s\S]*\})$"#).unwrap());
+
+#[derive(Debug, Clone)]
+struct CachedPublicBearer {
+    auth_header: String,
+    cached_at: Instant,
+}
+
+static CACHED_PUBLIC_BEARER: OnceLock<RwLock<Option<CachedPublicBearer>>> = OnceLock::new();
+
+fn public_bearer_cache() -> &'static RwLock<Option<CachedPublicBearer>> {
+    CACHED_PUBLIC_BEARER.get_or_init(|| RwLock::new(None))
+}
+
+async fn get_cached_public_bearer() -> Option<String> {
+    let g = public_bearer_cache().read().await;
+    let c = g.as_ref()?;
+    (c.cached_at.elapsed() < PUBLIC_META_CACHE_TTL).then(|| c.auth_header.clone())
+}
+
+async fn set_cached_public_bearer(auth_header: String) {
+    let mut g = public_bearer_cache().write().await;
+    *g = Some(CachedPublicBearer {
+        auth_header,
+        cached_at: Instant::now(),
+    });
+}
+
+/// Validates that a static X JS bundle URL is HTTPS and hosted strictly on `abs.twimg.com`
+/// under `/x-web/` or `/responsive-web/client-web`. Never allows arbitrary hosts.
+pub fn is_allowed_x_script_url(raw: &str) -> bool {
+    let Ok(u) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+    if host != "abs.twimg.com" {
+        return false;
+    }
+    let path = u.path();
+    (path.starts_with("/x-web/") || path.starts_with("/responsive-web/client-web"))
+        && path.ends_with(".js")
+}
+
+/// Validates that an endpoint may receive first-party X session cookies/CSRF/auth headers.
+/// Strictly refuses `pbs.twimg.com`, `video.twimg.com`, and arbitrary third-party hosts.
+pub fn is_first_party_x_api_url(raw: &str) -> bool {
+    let Ok(u) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    if u.scheme() != "https" && !cfg!(test) {
+        return false;
+    }
+    let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+    if matches!(
+        host.as_str(),
+        "x.com" | "www.x.com" | "api.x.com" | "twitter.com" | "api.twitter.com"
+    ) {
+        return true;
+    }
+    // Unit tests bind mock servers exclusively on 127.0.0.1.
+    cfg!(test) && host == "127.0.0.1"
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DiscoveredXHtmlAssets {
+    pub x_web_entry_urls: Vec<String>,
+    pub x_web_asset_urls: Vec<String>,
+    pub legacy_main_urls: Vec<String>,
+    pub inline_public_bearer: Option<String>,
+    pub ssr_requests: Vec<SsrGraphqlStreamEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SsrGraphqlStreamEntry {
+    pub query_id: String,
+    pub variables: Value,
+    pub value: Value,
+}
+
+fn unescape_html_js_url(raw: &str) -> String {
+    raw.replace("\\/", "/")
+        .replace("&amp;", "&")
+        .trim()
+        .to_string()
+}
+
+fn normalize_asset_candidate(raw: &str) -> Option<String> {
+    let cleaned = unescape_html_js_url(raw)
+        .trim_matches(['"', '\'', '`', ',', ';', ')', ']', '}'])
+        .to_string();
+    let full = if cleaned.starts_with("//abs.twimg.com/") {
+        format!("https:{cleaned}")
+    } else if cleaned.starts_with("/x-web/") || cleaned.starts_with("/responsive-web/client-web") {
+        format!("https://abs.twimg.com{cleaned}")
+    } else {
+        cleaned
+    };
+    is_allowed_x_script_url(&full).then_some(full)
+}
+
+/// Structurally parses an X HTML document (importmap, script src, preload/modulepreload links,
+/// inline scripts, escaped JSON URLs, and SSR `data-graphql-request-stream` payloads).
+pub fn parse_x_html_assets(html: &str) -> DiscoveredXHtmlAssets {
+    let mut out = DiscoveredXHtmlAssets::default();
+    let mut seen_entry = HashSet::new();
+    let mut seen_assets = HashSet::new();
+    let mut seen_legacy = HashSet::new();
+
+    let push_url = |u: String,
+                    seen_entry: &mut HashSet<String>,
+                    seen_assets: &mut HashSet<String>,
+                    seen_legacy: &mut HashSet<String>,
+                    out: &mut DiscoveredXHtmlAssets| {
+        if u.contains("/responsive-web/client-web") {
+            if seen_legacy.insert(u.clone()) {
+                out.legacy_main_urls.push(u);
+            }
+        } else if u.contains("entry-client") || u.contains("/startup-") {
+            if seen_entry.insert(u.clone()) {
+                out.x_web_entry_urls.push(u);
+            }
+        } else if seen_assets.insert(u.clone()) {
+            out.x_web_asset_urls.push(u);
+        }
+    };
+
+    let doc = Html::parse_document(html);
+
+    // 1. `<script src="...">` and inline script analysis (`importmap`, `data-graphql-request-stream`, public bearer)
+    if let Ok(sel) = Selector::parse("script") {
+        for el in doc.select(&sel) {
+            if let Some(src) = el.value().attr("src") {
+                if let Some(norm) = normalize_asset_candidate(src) {
+                    push_url(
+                        norm,
+                        &mut seen_entry,
+                        &mut seen_assets,
+                        &mut seen_legacy,
+                        &mut out,
+                    );
+                }
+            }
+            let stype = el.value().attr("type").unwrap_or("").to_ascii_lowercase();
+            let text = el.text().collect::<String>();
+            if text.is_empty() {
+                continue;
+            }
+            if stype == "importmap" {
+                if let Ok(val) = serde_json::from_str::<Value>(text.trim()) {
+                    if let Some(imports) = val.get("imports").and_then(|v| v.as_object()) {
+                        for target in imports.values().filter_map(|v| v.as_str()) {
+                            if let Some(norm) = normalize_asset_candidate(target) {
+                                push_url(
+                                    norm,
+                                    &mut seen_entry,
+                                    &mut seen_assets,
+                                    &mut seen_legacy,
+                                    &mut out,
+                                );
+                            }
+                        }
+                    }
+                }
+            } else if el.value().attr("data-graphql-request-stream").is_some()
+                && stype == "application/json"
+            {
+                if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(text.trim()) {
+                    for item in items {
+                        if item.get("kind").and_then(|v| v.as_u64()) != Some(1) {
+                            continue;
+                        }
+                        let Some(key_str) = item.get("key").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let Some(caps) = QID_PREFIX_RE.captures(key_str) else {
+                            continue;
+                        };
+                        let qid = caps[1].to_string();
+                        let Ok(vars) = serde_json::from_str::<Value>(&caps[2]) else {
+                            continue;
+                        };
+                        let val = item
+                            .get("result")
+                            .and_then(|r| r.get("value"))
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        if !val.is_null() {
+                            out.ssr_requests.push(SsrGraphqlStreamEntry {
+                                query_id: qid,
+                                variables: vars,
+                                value: val,
+                            });
+                        }
+                    }
+                }
+            } else if out.inline_public_bearer.is_none() {
+                if let Some(m) = WEB_CLIENT_TOKEN_RE.find(&text) {
+                    out.inline_public_bearer = Some(m.as_str().to_string());
+                }
+            }
+        }
+    }
+
+    // 2. `<link rel="preload|modulepreload|prefetch" href="...">`
+    if let Ok(sel) = Selector::parse("link[href]") {
+        for el in doc.select(&sel) {
+            let rel = el.value().attr("rel").unwrap_or("").to_ascii_lowercase();
+            if rel.contains("preload") || rel.contains("prefetch") {
+                if let Some(href) = el.value().attr("href") {
+                    if let Some(norm) = normalize_asset_candidate(href) {
+                        push_url(
+                            norm,
+                            &mut seen_entry,
+                            &mut seen_assets,
+                            &mut seen_legacy,
+                            &mut out,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Fallback escaped/raw URL scan for any client-web main or x-web entry URLs in inline bootstraps.
+    let unescaped = html.replace("\\/", "/");
+    for m in MAIN_JS_URL_RE.find_iter(&unescaped) {
+        if let Some(norm) = normalize_asset_candidate(m.as_str()) {
+            push_url(
+                norm,
+                &mut seen_entry,
+                &mut seen_assets,
+                &mut seen_legacy,
+                &mut out,
+            );
+        }
+    }
+    for m in X_WEB_JS_URL_RE.find_iter(&unescaped) {
+        if let Some(norm) = normalize_asset_candidate(m.as_str()) {
+            push_url(
+                norm,
+                &mut seen_entry,
+                &mut seen_assets,
+                &mut seen_legacy,
+                &mut out,
+            );
+        }
+    }
+    if out.inline_public_bearer.is_none() {
+        if let Some(m) = WEB_CLIENT_TOKEN_RE.find(&unescaped) {
+            out.inline_public_bearer = Some(m.as_str().to_string());
+        }
+    }
+
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XWebTimelineKind {
+    Originals,
+    Reposts,
+    Photo,
+    Replies,
+}
+
+impl XWebTimelineKind {
+    fn json_key(self) -> &'static str {
+        match self {
+            Self::Originals => "profile_user_originals_timeline",
+            Self::Reposts => "profile_user_reposts_timeline",
+            Self::Photo => "profile_user_photo_timeline",
+            Self::Replies => "profile_user_replies_timeline",
+        }
+    }
+
+    fn op_name(self) -> &'static str {
+        match self {
+            Self::Originals => "UserOriginalsTimeline",
+            Self::Reposts => "UserRepostsTimeline",
+            Self::Photo => "UserPhotoTimeline",
+            Self::Replies => "UserRepliesTimeline",
+        }
+    }
+
+    fn page_path(self, handle: &str) -> String {
+        match self {
+            Self::Originals => format!("https://x.com/{handle}"),
+            Self::Reposts => format!("https://x.com/{handle}/reposts"),
+            Self::Photo => format!("https://x.com/{handle}/media"),
+            Self::Replies => format!("https://x.com/{handle}/with_replies"),
+        }
+    }
+
+    fn default_relation(self) -> Option<&'static str> {
+        match self {
+            Self::Originals => None,
+            Self::Reposts => Some("repost"),
+            Self::Photo => None,
+            Self::Replies => Some("reply"),
+        }
+    }
+}
 
 const RESERVED_X_PATHS: &[&str] = &[
     "home",
@@ -484,7 +804,7 @@ fn extract_media_items_from_tweet(
     media_items: &[Value],
     ctx: &TweetMediaCtx<'_>,
     seen_identities: &mut HashSet<String>,
-) -> Vec<SocialMediaAsset> {
+) -> (Vec<SocialMediaAsset>, usize) {
     let post_id = ctx.post_id;
     let author_handle = ctx.author_handle;
     let published_at = ctx.published_at;
@@ -492,6 +812,7 @@ fn extract_media_items_from_tweet(
     let source_relation = ctx.source_relation;
     let media_filter = ctx.media_filter;
     let mut assets = Vec::new();
+    let mut duplicates = 0usize;
     let author_slug = author_handle.unwrap_or("x");
 
     for (idx, item) in media_items.iter().enumerate() {
@@ -588,6 +909,7 @@ fn extract_media_items_from_tweet(
                     let url_id = canonical_media_identity(bu);
                     if !seen_identities.insert(dedup_key.clone()) || !seen_identities.insert(url_id)
                     {
+                        duplicates += 1;
                         continue;
                     }
                     let suffix = if mtype == "animated_gif" {
@@ -648,6 +970,7 @@ fn extract_media_items_from_tweet(
             let orig_url = upgrade_x_image_to_orig(raw_img);
             let url_id = canonical_media_identity(&orig_url);
             if !seen_identities.insert(dedup_key.clone()) || !seen_identities.insert(url_id) {
+                duplicates += 1;
                 continue;
             }
             let fmt = if orig_url.to_ascii_lowercase().contains(".png")
@@ -720,7 +1043,7 @@ fn extract_media_items_from_tweet(
             });
         }
     }
-    assets
+    (assets, duplicates)
 }
 
 fn unwrap_tweet_node(mut node: &Value) -> Option<&Value> {
@@ -791,6 +1114,11 @@ fn tweet_user_info(node: &Value) -> (Option<String>, Option<String>, Option<Stri
 }
 
 fn tweet_media_array(node: &Value) -> Vec<Value> {
+    if let Some(arr) = node.get("media_entities2").and_then(|v| v.as_array()) {
+        if !arr.is_empty() {
+            return arr.clone();
+        }
+    }
     if let Some(arr) = node.get("mediaDetails").and_then(|v| v.as_array()) {
         return arr.clone();
     }
@@ -810,6 +1138,23 @@ fn tweet_media_array(node: &Value) -> Vec<Value> {
         return arr.clone();
     }
     Vec::new()
+}
+
+fn tweet_published_iso(node: &Value, legacy: &Value) -> Option<String> {
+    if let Some(s) = legacy
+        .get("created_at")
+        .or_else(|| node.get("created_at"))
+        .and_then(|v| v.as_str())
+    {
+        if !s.trim().is_empty() {
+            return Some(s.to_string());
+        }
+    }
+    node.get("details")
+        .and_then(|d| d.get("created_at_ms"))
+        .and_then(|v| v.as_i64())
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|dt| dt.to_rfc3339())
 }
 
 fn tweet_id_of(node: &Value, fallback: &str) -> String {
@@ -853,6 +1198,7 @@ fn parse_single_tweet_node(
     // Detect repost wrapper and inspect the embedded original tweet.
     if let Some(rt_raw) = legacy
         .get("retweeted_status_result")
+        .or_else(|| node.get("retweeted_tweet_results"))
         .or_else(|| node.get("retweeted_status"))
     {
         if let Some(rt_node) = unwrap_tweet_node(rt_raw) {
@@ -872,17 +1218,15 @@ fn parse_single_tweet_node(
 
     let post_id = tweet_id_of(node, fallback_post_id);
     let (author_name, username, profile_image_url) = tweet_user_info(node);
-    let caption = legacy
-        .get("full_text")
+    let caption = node
+        .get("details")
+        .and_then(|d| d.get("full_text"))
+        .or_else(|| legacy.get("full_text"))
         .or_else(|| legacy.get("text"))
         .or_else(|| node.get("text"))
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    let published_at = legacy
-        .get("created_at")
-        .or_else(|| node.get("created_at"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
+    let published_at = tweet_published_iso(node, legacy);
 
     let is_reply = legacy
         .get("in_reply_to_status_id_str")
@@ -890,6 +1234,7 @@ fn parse_single_tweet_node(
         .is_some_and(|s| !s.is_empty());
     let has_quote = node
         .get("quoted_status_result")
+        .or_else(|| node.get("quoted_tweet_results"))
         .or_else(|| node.get("quoted_tweet"))
         .is_some();
 
@@ -915,22 +1260,21 @@ fn parse_single_tweet_node(
         source_relation: relation,
         media_filter,
     };
-    let mut assets = extract_media_items_from_tweet(&own_media, &own_ctx, seen_identities);
+    let (mut assets, mut _dups) =
+        extract_media_items_from_tweet(&own_media, &own_ctx, seen_identities);
 
     // For quote posts, inspect the quoted post's attachments too without double-counting identical media.
     if include_quotes {
         if let Some(qt_raw) = node
             .get("quoted_status_result")
+            .or_else(|| node.get("quoted_tweet_results"))
             .or_else(|| node.get("quoted_tweet"))
         {
             if let Some(qt_node) = unwrap_tweet_node(qt_raw) {
                 let qt_id = tweet_id_of(qt_node, &format!("{post_id}_q"));
                 let (_, qt_user, _) = tweet_user_info(qt_node);
                 let qt_legacy = qt_node.get("legacy").unwrap_or(qt_node);
-                let qt_pub = qt_legacy
-                    .get("created_at")
-                    .or_else(|| qt_node.get("created_at"))
-                    .and_then(|v| v.as_str());
+                let qt_pub = tweet_published_iso(qt_node, qt_legacy);
                 let qt_perm = match &qt_user {
                     Some(u) => format!("https://x.com/{u}/status/{qt_id}"),
                     None => format!("https://x.com/i/status/{qt_id}"),
@@ -939,13 +1283,14 @@ fn parse_single_tweet_node(
                 let qt_ctx = TweetMediaCtx {
                     post_id: &qt_id,
                     author_handle: qt_user.as_deref(),
-                    published_at: qt_pub,
+                    published_at: qt_pub.as_deref(),
                     permalink: &qt_perm,
                     source_relation: "quote",
                     media_filter,
                 };
-                let mut qt_assets =
+                let (mut qt_assets, q_dups) =
                     extract_media_items_from_tweet(&qt_media, &qt_ctx, seen_identities);
+                _dups += q_dups;
                 let base_idx = assets.len();
                 for (i, a) in qt_assets.iter_mut().enumerate() {
                     a.index = base_idx + i + 1;
@@ -1099,14 +1444,17 @@ pub fn classify_x_graphql_errors(data: &Value) -> Option<(SocialErrorKind, Optio
 type XUserLookupResult =
     Result<(String, Option<String>, bool), (SocialErrorKind, Option<u16>, String)>;
 
-/// Parses `UserByScreenName` GraphQL response into `(rest_id, screen_name, protected)`.
+/// Parses `UserByScreenName` or `x-web` `user_result_by_screen_name` response into `(rest_id, screen_name, protected)`.
 pub fn parse_x_user_by_screen_name_json(val: &Value) -> XUserLookupResult {
+    let result_opt = val
+        .pointer("/data/user/result")
+        .or_else(|| val.pointer("/data/user_result_by_screen_name/result"));
     if let Some(err) = classify_x_graphql_errors(val) {
-        if val.pointer("/data/user/result").is_none() {
+        if result_opt.is_none() {
             return Err(err);
         }
     }
-    let Some(result) = val.pointer("/data/user/result") else {
+    let Some(result) = result_opt else {
         return Err((
             SocialErrorKind::DeletedOrNotFound,
             Some(404),
@@ -1168,10 +1516,11 @@ fn collect_tweet_items_from_entry(
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
-    // Bottom pagination cursor
+    // Bottom pagination cursor (supports both legacy `cursorType` and x-web `cursor_type`, even with empty `entryId`)
     if ctype == "TimelineTimelineCursor" || entry_id.starts_with("cursor-bottom-") {
         let cur_type = content
             .get("cursorType")
+            .or_else(|| content.get("cursor_type"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
         if cur_type.eq_ignore_ascii_case("bottom") || entry_id.starts_with("cursor-bottom-") {
@@ -1189,6 +1538,7 @@ fn collect_tweet_items_from_entry(
     // Single tweet item
     if let Some(tr) = content
         .get("itemContent")
+        .or_else(|| content.get("content"))
         .and_then(|ic| ic.get("tweet_results"))
     {
         out_tweets.push(tr.clone());
@@ -1205,6 +1555,7 @@ fn collect_tweet_items_from_entry(
             let item = sub.get("item").unwrap_or(sub);
             if let Some(tr) = item
                 .get("itemContent")
+                .or_else(|| item.get("content"))
                 .and_then(|ic| ic.get("tweet_results"))
             {
                 out_tweets.push(tr.clone());
@@ -1222,13 +1573,39 @@ pub struct XTimelineParseOpts<'a> {
     pub used_auth: bool,
 }
 
-/// Parses an X GraphQL timeline page (`UserMedia`, `UserTweets`, or `UserTweetsAndReplies`).
-/// Preserves chronological page order, filters out avatars/banners/UI chrome, skips deleted/protected
-/// entries cleanly, deduplicates by canonical media identity, and extracts the `Bottom` cursor.
+fn find_timeline_instructions(val: &Value) -> Option<&Vec<Value>> {
+    for ptr in [
+        "/data/user/result/timeline/timeline/instructions",
+        "/data/user/result/timeline_v2/timeline/instructions",
+        "/data/user_result_by_screen_name/result/profile_user_originals_timeline/timeline/instructions",
+        "/data/user_result_by_screen_name/result/profile_user_reposts_timeline/timeline/instructions",
+        "/data/user_result_by_screen_name/result/profile_user_photo_timeline/timeline/instructions",
+        "/data/user_result_by_screen_name/result/profile_user_replies_timeline/timeline/instructions",
+        "/data/user_result_by_screen_name/result/timeline_v2/timeline/instructions",
+        "/data/user_result_by_screen_name/result/timeline/timeline/instructions",
+    ] {
+        if let Some(arr) = val.pointer(ptr).and_then(|v| v.as_array()) {
+            return Some(arr);
+        }
+    }
+    None
+}
+
+/// Parses an X GraphQL timeline page (legacy `UserMedia`/`UserTweets`/`UserTweetsAndReplies`
+/// and modern `x-web` `UserOriginalsTimeline`/`UserRepostsTimeline`/`UserPhotoTimeline`/`UserRepliesTimeline`).
 pub fn parse_x_timeline_page_json(
     val: &Value,
     opts: &XTimelineParseOpts<'_>,
     seen_identities: &mut HashSet<String>,
+) -> ParsedXTimelinePage {
+    parse_x_timeline_page_json_with_relation(val, opts, seen_identities, None)
+}
+
+fn parse_x_timeline_page_json_with_relation(
+    val: &Value,
+    opts: &XTimelineParseOpts<'_>,
+    seen_identities: &mut HashSet<String>,
+    force_relation: Option<&str>,
 ) -> ParsedXTimelinePage {
     let mode = opts.mode;
     let include_replies = opts.include_replies;
@@ -1237,10 +1614,7 @@ pub fn parse_x_timeline_page_json(
     let resolution_method = opts.resolution_method;
     let used_auth = opts.used_auth;
     let api_err = classify_x_graphql_errors(val);
-    let instructions = val
-        .pointer("/data/user/result/timeline/timeline/instructions")
-        .or_else(|| val.pointer("/data/user/result/timeline_v2/timeline/instructions"))
-        .and_then(|v| v.as_array());
+    let instructions = find_timeline_instructions(val);
 
     let Some(instructions) = instructions else {
         let err = api_err.unwrap_or_else(|| {
@@ -1265,20 +1639,33 @@ pub fn parse_x_timeline_page_json(
     let mut next_cursor = None;
 
     for inst in instructions {
-        let itype = inst.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let itype = inst
+            .get("type")
+            .or_else(|| inst.get("__typename"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if let Some(entries) = inst.get("entries").and_then(|v| v.as_array()) {
             for e in entries {
                 collect_tweet_items_from_entry(e, &mut raw_tweets, &mut next_cursor);
             }
+        } else if itype == "TimelinePinEntry" {
+            if let Some(entry) = inst.get("entry") {
+                collect_tweet_items_from_entry(entry, &mut raw_tweets, &mut next_cursor);
+            }
         } else if itype == "TimelineAddToModule" {
-            if let Some(items) = inst.get("moduleItems").and_then(|v| v.as_array()) {
+            let mod_arr = inst
+                .get("module_items")
+                .or_else(|| inst.get("moduleItems"))
+                .and_then(|v| v.as_array());
+            if let Some(items) = mod_arr {
                 for sub in items {
                     let item = sub.get("item").unwrap_or(sub);
                     if let Some(tr) = item
                         .get("itemContent")
+                        .or_else(|| item.get("content"))
                         .and_then(|ic| ic.get("tweet_results"))
                     {
-                        raw_tweets.push(tr.clone());
+                        out_push_tweet(&mut raw_tweets, tr);
                     }
                 }
             }
@@ -1300,7 +1687,11 @@ pub fn parse_x_timeline_page_json(
             .get("in_reply_to_status_id_str")
             .and_then(|v| v.as_str())
             .is_some_and(|s| !s.is_empty());
-        if mode == XDiscoveryMode::AllPostsAndReposts && is_reply && !include_replies {
+        if mode == XDiscoveryMode::AllPostsAndReposts
+            && is_reply
+            && !include_replies
+            && force_relation != Some("reply")
+        {
             continue;
         }
         let pid = tweet_id_of(node, "unknown");
@@ -1315,7 +1706,7 @@ pub fn parse_x_timeline_page_json(
             media_filter,
             resolution_method,
             used_auth,
-            force_relation: None,
+            force_relation,
         };
         if let Some(prev) = parse_single_tweet_node(node, &tctx, seen_identities) {
             if prev.media_downloadable && !prev.assets.is_empty() {
@@ -1341,6 +1732,10 @@ pub fn parse_x_timeline_page_json(
         warnings,
         error,
     }
+}
+
+fn out_push_tweet(out: &mut Vec<Value>, tr: &Value) {
+    out.push(tr.clone());
 }
 
 fn default_user_features_json() -> String {
@@ -1513,39 +1908,76 @@ impl XMediaAdapter {
         })
     }
 
-    /// Discovers X's active web client public authorization header & GraphQL operation IDs
-    /// dynamically in memory at runtime (zero hardcoded tokens or query IDs in source control).
-    async fn discover_runtime_client_meta(
+    /// Fetches an X HTML page safely (first-party host only, bounded size, explicit truncation flag,
+    /// clear classification of login redirect, challenge, 429, 401, 403, and network failure).
+    async fn fetch_x_html_page(
         &self,
         client: &reqwest::Client,
-        profile_url: &str,
-        cookie_hdr: &str,
-        settings: &AppSettings,
-    ) -> Result<RuntimeXClientMeta, (SocialErrorKind, Option<u16>, String)> {
-        let resp = client
-            .get(profile_url)
-            .header(COOKIE, cookie_hdr)
+        page_url: &str,
+        cookie_hdr: Option<&str>,
+        diagnostics: &mut Vec<String>,
+    ) -> Result<(String, bool), (SocialErrorKind, Option<u16>, String)> {
+        if let Some(wait) = self.limiter.remaining_cooldown("x.com").await {
+            diagnostics.push(format!("page_fetch:cooldown_{}s", wait.as_secs().max(1)));
+            return Err((
+                SocialErrorKind::RateLimited,
+                Some(429),
+                format!(
+                    "X rate-limit cooldown active — retry in {}s.",
+                    wait.as_secs().max(1)
+                ),
+            ));
+        }
+        if !is_first_party_x_api_url(page_url) {
+            diagnostics.push("page_fetch:rejected_non_x_host".to_string());
+            return Err((
+                SocialErrorKind::UnsupportedContent,
+                None,
+                "Refused to send X request to a non-X host.".to_string(),
+            ));
+        }
+        let mut req = client
+            .get(page_url)
             .header(
                 "Accept",
                 "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             )
-            .send()
-            .await
-            .map_err(|e| {
-                (
-                    SocialErrorKind::NetworkError,
-                    None,
-                    format!("Network error loading X profile page: {e}"),
-                )
-            })?;
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Sec-Fetch-Dest", "document")
+            .header("Sec-Fetch-Mode", "navigate")
+            .header("Sec-Fetch-Site", "none")
+            .header("Upgrade-Insecure-Requests", "1");
+        if let Some(ch) = cookie_hdr.filter(|s| !s.is_empty()) {
+            req = req.header(COOKIE, ch);
+        }
+
+        let resp = req.send().await.map_err(|e| {
+            diagnostics.push("page_fetch:network_error".to_string());
+            (
+                SocialErrorKind::NetworkError,
+                None,
+                format!("Network error loading X page: {e}"),
+            )
+        })?;
         let status = resp.status().as_u16();
         let final_url = resp.url().to_string();
+        diagnostics.push(format!("page_fetch:http_{status}"));
         if status == 429 {
             let secs = resp
                 .headers()
-                .get(RETRY_AFTER)
+                .get("x-rate-limit-reset")
                 .and_then(|v| v.to_str().ok())
-                .and_then(parse_retry_after_secs)
+                .and_then(|s| s.parse::<i64>().ok())
+                .map(|reset_ts| {
+                    let now = chrono::Utc::now().timestamp();
+                    (reset_ts - now).clamp(15, 300) as u64
+                })
+                .or_else(|| {
+                    resp.headers()
+                        .get(RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(parse_retry_after_secs)
+                })
                 .unwrap_or(60);
             self.limiter
                 .set_cooldown("x.com", Duration::from_secs(secs))
@@ -1553,18 +1985,20 @@ impl XMediaAdapter {
             return Err((
                 SocialErrorKind::RateLimited,
                 Some(429),
-                format!("X rate-limited profile access (HTTP 429). Retry after {secs}s."),
+                format!("X rate-limited page access (HTTP 429). Retry after {secs}s."),
             ));
         }
         if final_url.contains("/account/access") || final_url.contains("/account/locked") {
+            diagnostics.push("auth_verification:locked_or_challenge_redirect".to_string());
             return Err((
                 SocialErrorKind::ChallengeOrAntiBot,
                 Some(status),
-                "X requires account verification in your browser before accessing this profile."
+                "X requires account verification in your browser before accessing this page."
                     .to_string(),
             ));
         }
         if final_url.contains("/i/flow/login") || final_url.contains("/login") || status == 401 {
+            diagnostics.push("auth_verification:login_redirect_or_401".to_string());
             return Err((
                 SocialErrorKind::LoginRequired,
                 Some(401),
@@ -1572,32 +2006,136 @@ impl XMediaAdapter {
             ));
         }
         if status == 403 {
+            diagnostics.push("auth_verification:http_403".to_string());
             return Err((
                 SocialErrorKind::PrivateContent,
                 Some(403),
-                "X returned HTTP 403 loading the profile page (access restricted).".to_string(),
+                "X returned HTTP 403 loading the page (access restricted).".to_string(),
             ));
         }
         if !resp.status().is_success() {
             return Err((
                 SocialErrorKind::ParserFailure,
                 Some(status),
-                format!("X returned HTTP {status} loading the profile page."),
+                format!("X returned HTTP {status} loading the page."),
             ));
         }
         let html_bytes = resp.bytes().await.map_err(|e| {
+            diagnostics.push("page_fetch:read_error".to_string());
             (
                 SocialErrorKind::NetworkError,
                 None,
                 format!("Failed reading X page: {e}"),
             )
         })?;
-        let html = String::from_utf8_lossy(&html_bytes[..html_bytes.len().min(MAX_HTML_BYTES)]);
-        let Some(js_url) = MAIN_JS_URL_RE.find(&html).map(|m| m.as_str().to_string()) else {
+        let truncated = html_bytes.len() > MAX_HTML_BYTES;
+        let html = String::from_utf8_lossy(&html_bytes[..html_bytes.len().min(MAX_HTML_BYTES)])
+            .to_string();
+        diagnostics.push(format!(
+            "page_fetch:bytes={}{}",
+            html_bytes.len(),
+            if truncated { ":truncated" } else { "" }
+        ));
+        Ok((html, truncated))
+    }
+
+    async fn resolve_public_bearer_from_html_or_assets(
+        &self,
+        client: &reqwest::Client,
+        assets: &DiscoveredXHtmlAssets,
+        settings: &AppSettings,
+        diagnostics: &mut Vec<String>,
+    ) -> Result<String, (SocialErrorKind, Option<u16>, String)> {
+        if let Some(ref tok) = assets.inline_public_bearer {
+            let hdr = format!("Bearer {tok}");
+            set_cached_public_bearer(hdr.clone()).await;
+            diagnostics.push("operation_discovery:bearer_inline_html".to_string());
+            return Ok(hdr);
+        }
+        if let Some(cached) = get_cached_public_bearer().await {
+            diagnostics.push("operation_discovery:bearer_memory_cache".to_string());
+            return Ok(cached);
+        }
+
+        // Priority: x-web entry/startup chunks, then legacy main bundle, then up to 8 importmap chunks.
+        let mut candidates: Vec<String> = Vec::new();
+        candidates.extend(assets.x_web_entry_urls.iter().cloned());
+        candidates.extend(assets.legacy_main_urls.iter().cloned());
+        for u in &assets.x_web_asset_urls {
+            if u.contains("startup") || u.contains("entry") || candidates.len() < 12 {
+                candidates.push(u.clone());
+            }
+        }
+        candidates.truncate(16);
+        diagnostics.push(format!(
+            "script_discovery:entry={} assets={} legacy={} probing={}",
+            assets.x_web_entry_urls.len(),
+            assets.x_web_asset_urls.len(),
+            assets.legacy_main_urls.len(),
+            candidates.len()
+        ));
+
+        for js_url in candidates {
+            if !is_allowed_x_script_url(&js_url) {
+                continue;
+            }
+            let _ = self
+                .limiter
+                .acquire(
+                    "abs.twimg.com",
+                    settings.social_min_request_interval_ms.min(300),
+                    2,
+                )
+                .await;
+            let Ok(js_resp) = client.get(&js_url).send().await else {
+                continue;
+            };
+            if !js_resp.status().is_success() {
+                continue;
+            }
+            let Ok(js_bytes) = js_resp.bytes().await else {
+                continue;
+            };
+            let js = String::from_utf8_lossy(&js_bytes[..js_bytes.len().min(MAX_JS_BUNDLE_BYTES)]);
+            if let Some(tok) = WEB_CLIENT_TOKEN_RE
+                .find(&js)
+                .map(|m| m.as_str().to_string())
+            {
+                let hdr = format!("Bearer {tok}");
+                set_cached_public_bearer(hdr.clone()).await;
+                diagnostics.push("js_fetch:bearer_discovered".to_string());
+                return Ok(hdr);
+            }
+        }
+        diagnostics.push("js_fetch:bearer_not_found".to_string());
+        Err((
+            SocialErrorKind::ParserFailure,
+            None,
+            "Could not discover X public web client authorization header from X HTML or static bundles."
+                .to_string(),
+        ))
+    }
+
+    /// Discovers X's active web client public authorization header & GraphQL operation IDs
+    /// dynamically in memory at runtime (legacy `responsive-web/client-web` fallback).
+    async fn discover_legacy_client_meta(
+        &self,
+        client: &reqwest::Client,
+        assets: &DiscoveredXHtmlAssets,
+        settings: &AppSettings,
+        diagnostics: &mut Vec<String>,
+    ) -> Result<RuntimeXClientMeta, (SocialErrorKind, Option<u16>, String)> {
+        let Some(js_url) = assets
+            .legacy_main_urls
+            .iter()
+            .find(|u| is_allowed_x_script_url(u))
+            .cloned()
+        else {
+            diagnostics.push("script_discovery:no_legacy_main_or_xweb_stream".to_string());
             return Err((
                 SocialErrorKind::ParserFailure,
                 None,
-                "Could not locate X web client script metadata for dynamic GraphQL discovery."
+                "X page did not expose either an x-web GraphQL stream or a responsive-web main bundle (page layout or session state may have changed)."
                     .to_string(),
             ));
         };
@@ -1610,6 +2148,7 @@ impl XMediaAdapter {
             )
             .await;
         let js_resp = client.get(&js_url).send().await.map_err(|e| {
+            diagnostics.push("js_fetch:legacy_network_error".to_string());
             (
                 SocialErrorKind::NetworkError,
                 None,
@@ -1617,6 +2156,7 @@ impl XMediaAdapter {
             )
         })?;
         if !js_resp.status().is_success() {
+            diagnostics.push(format!("js_fetch:http_{}", js_resp.status().as_u16()));
             return Err((
                 SocialErrorKind::ParserFailure,
                 Some(js_resp.status().as_u16()),
@@ -1639,6 +2179,7 @@ impl XMediaAdapter {
             .find(&js)
             .map(|m| m.as_str().to_string())
         else {
+            diagnostics.push("operation_discovery:legacy_bearer_missing".to_string());
             return Err((
                 SocialErrorKind::ParserFailure,
                 None,
@@ -1650,14 +2191,23 @@ impl XMediaAdapter {
             ops.insert(caps[2].to_string(), caps[1].to_string());
         }
         let Some(op_user) = ops.remove("UserByScreenName") else {
+            diagnostics.push("operation_discovery:legacy_user_op_missing".to_string());
             return Err((
                 SocialErrorKind::ParserFailure,
                 None,
                 "X web bundle did not expose the UserByScreenName operation ID.".to_string(),
             ));
         };
+        let hdr = format!("Bearer {tok}");
+        set_cached_public_bearer(hdr.clone()).await;
+        diagnostics.push(format!(
+            "operation_discovery:legacy_ops={}",
+            1 + usize::from(ops.contains_key("UserMedia"))
+                + usize::from(ops.contains_key("UserTweets"))
+                + usize::from(ops.contains_key("UserTweetsAndReplies"))
+        ));
         Ok(RuntimeXClientMeta {
-            client_auth_header: format!("Bearer {tok}"),
+            client_auth_header: hdr,
             op_user_by_screen_name: op_user,
             op_user_media: ops.remove("UserMedia"),
             op_user_tweets: ops.remove("UserTweets"),
@@ -1674,6 +2224,13 @@ impl XMediaAdapter {
         url: &str,
         settings: &AppSettings,
     ) -> Result<Value, (SocialErrorKind, Option<u16>, String)> {
+        if !is_first_party_x_api_url(url) {
+            return Err((
+                SocialErrorKind::UnsupportedContent,
+                None,
+                "Refused to send X session credentials to a non-X API host.".to_string(),
+            ));
+        }
         if let Some(wait) = self.limiter.remaining_cooldown("x.com").await {
             return Err((
                 SocialErrorKind::RateLimited,
@@ -1701,6 +2258,7 @@ impl XMediaAdapter {
             .header("x-twitter-auth-type", "OAuth2Session")
             .header("x-twitter-client-language", "en")
             .header("Referer", "https://x.com/")
+            .header("Origin", "https://x.com")
             .header("Accept", "application/json");
         if !ct0.is_empty() {
             req = req.header("x-csrf-token", ct0);
@@ -1792,6 +2350,538 @@ impl XMediaAdapter {
         })
     }
 
+    /// Modern `x-web` multi-tab SSR + Relay GraphQL enumerator (live-verified 2027).
+    /// - `MediaTabOnly`: fetches `/<handle>/media` (`profile_user_photo_timeline` / `UserPhotoTimeline`).
+    /// - `AllPostsAndReposts`: fetches `/<handle>` (`UserOriginalsTimeline`), `/<handle>/reposts`
+    ///   (`UserRepostsTimeline`), and optionally `/<handle>/with_replies` (`UserRepliesTimeline`).
+    #[allow(clippy::too_many_arguments)]
+    async fn enumerate_x_web_tabs(
+        &self,
+        client: &reqwest::Client,
+        handle: &str,
+        detected: &SocialDetectedUrl,
+        profile: &CookieProfile,
+        bearer: &str,
+        cookie_hdr: &str,
+        ct0: &str,
+        initial_assets: DiscoveredXHtmlAssets,
+        opts: &XEnumerateOptions,
+        settings: &AppSettings,
+        mut diagnostics: Vec<String>,
+    ) -> EnumerationPageResult {
+        let emit_prog =
+            |phase: &str, pages: usize, scanned: usize, disc: usize, skip: usize, msg: String| {
+                if let Some(ref cb) = opts.progress_cb {
+                    cb(XDiscoveryProgress {
+                        handle: handle.to_string(),
+                        mode: opts.mode.as_str().to_string(),
+                        phase: phase.to_string(),
+                        pages_fetched: pages,
+                        posts_scanned: scanned,
+                        items_discovered: disc,
+                        skipped_count: skip,
+                        message: msg,
+                    });
+                }
+            };
+
+        let meta = RuntimeXClientMeta {
+            client_auth_header: bearer.to_string(),
+            op_user_by_screen_name: String::new(),
+            op_user_media: None,
+            op_user_tweets: None,
+            op_user_tweets_and_replies: None,
+        };
+
+        let tabs: Vec<XWebTimelineKind> = match opts.mode {
+            XDiscoveryMode::MediaTabOnly => vec![XWebTimelineKind::Photo],
+            XDiscoveryMode::AllPostsAndReposts => {
+                let mut v = vec![XWebTimelineKind::Originals, XWebTimelineKind::Reposts];
+                if opts.include_replies {
+                    v.push(XWebTimelineKind::Replies);
+                }
+                v
+            }
+            XDiscoveryMode::SinglePost => Vec::new(),
+        };
+
+        let cursor_key = build_x_cursor_key(
+            handle,
+            opts.mode,
+            opts.include_replies,
+            opts.media_filter,
+            Some(&profile.profile_id),
+        );
+        let saved_entry = opts
+            .resume_from_saved
+            .then(|| self.db.get_discovery_cursor(&cursor_key))
+            .flatten();
+        let resume_cursor_raw = opts.cursor_override.clone().or_else(|| {
+            saved_entry
+                .as_ref()
+                .and_then(|(c, _, done)| (!done).then_some(c.clone()).flatten())
+        });
+        // Encoded resume cursor format: `tab_idx|cursor_value` (or bare legacy cursor -> tab 0).
+        let (start_tab_idx, start_cursor_val) = match resume_cursor_raw.as_deref() {
+            Some(raw) => {
+                if let Some((idx_s, c_val)) = raw.split_once('|') {
+                    if let Ok(idx) = idx_s.parse::<usize>() {
+                        (
+                            idx.min(tabs.len().saturating_sub(1)),
+                            Some(c_val.to_string()),
+                        )
+                    } else {
+                        (0, Some(raw.to_string()))
+                    }
+                } else {
+                    (0, Some(raw.to_string()))
+                }
+            }
+            None => (0, None),
+        };
+
+        let mut seen_ids: HashSet<String> = saved_entry
+            .as_ref()
+            .map(|(_, ids, _)| ids.iter().cloned().collect())
+            .unwrap_or_default();
+        let mut saved_ids: Vec<String> = seen_ids.iter().cloned().collect();
+        let mut seen_post_asset_keys: HashSet<String> = seen_ids.clone();
+
+        let cap = opts.max_items.clamp(1, 5000);
+        let mut all_posts = Vec::new();
+        let mut all_warnings = Vec::new();
+        let mut total_assets = 0usize;
+        let mut total_scanned = 0usize;
+        let mut total_skipped = 0usize;
+        let mut total_duplicates = 0usize;
+        let mut pages_fetched = 0usize;
+        let mut cap_reached = false;
+        let mut exhausted = true;
+        let mut next_cursor_out: Option<String> = None;
+        let mut partial_error: Option<String> = None;
+        let mut final_err_kind: Option<SocialErrorKind> = None;
+        let mut first_assets_slot = Some(initial_assets);
+
+        // Extract canonical account protection notice from SSR user object if present.
+        if let Some(ref init) = first_assets_slot {
+            for r in &init.ssr_requests {
+                if let Ok((_, canon_name, protected)) = parse_x_user_by_screen_name_json(&r.value) {
+                    if protected {
+                        all_warnings.push(format!(
+                            "@{} is a protected account — only posts visible to your signed-in account can be returned.",
+                            canon_name.as_deref().unwrap_or(handle)
+                        ));
+                    }
+                    break;
+                }
+            }
+        }
+
+        for (tab_idx, tab_kind) in tabs.iter().enumerate() {
+            if tab_idx < start_tab_idx {
+                continue;
+            }
+            if opts
+                .cancel_flag
+                .as_ref()
+                .is_some_and(|f| f.load(Ordering::SeqCst))
+            {
+                partial_error = Some("Discovery paused/cancelled by user.".to_string());
+                exhausted = false;
+                break;
+            }
+            if total_assets >= cap {
+                cap_reached = true;
+                exhausted = false;
+                break;
+            }
+
+            let tab_url = tab_kind.page_path(handle);
+            let tab_assets = if let Some(init) = first_assets_slot.take() {
+                if init.ssr_requests.iter().any(|r| {
+                    r.value
+                        .pointer("/data/user_result_by_screen_name/result")
+                        .and_then(|u| u.get(tab_kind.json_key()))
+                        .is_some()
+                }) {
+                    init
+                } else {
+                    match self
+                        .fetch_x_html_page(client, &tab_url, Some(cookie_hdr), &mut diagnostics)
+                        .await
+                    {
+                        Ok((h, _)) => parse_x_html_assets(&h),
+                        Err((ek, _st, msg)) => {
+                            if all_posts.is_empty() {
+                                final_err_kind = Some(ek);
+                                partial_error = Some(msg);
+                                exhausted = false;
+                                break;
+                            }
+                            all_warnings.push(format!("Skipped {} tab: {msg}", tab_kind.op_name()));
+                            diagnostics
+                                .push(format!("timeline_fetch:{}:skipped_err", tab_kind.op_name()));
+                            continue;
+                        }
+                    }
+                }
+            } else {
+                match self
+                    .fetch_x_html_page(client, &tab_url, Some(cookie_hdr), &mut diagnostics)
+                    .await
+                {
+                    Ok((h, _)) => parse_x_html_assets(&h),
+                    Err((ek, _st, msg)) => {
+                        if all_posts.is_empty() {
+                            final_err_kind = Some(ek);
+                            partial_error = Some(msg);
+                            exhausted = false;
+                            break;
+                        }
+                        all_warnings.push(format!("Skipped {} tab: {msg}", tab_kind.op_name()));
+                        diagnostics
+                            .push(format!("timeline_fetch:{}:skipped_err", tab_kind.op_name()));
+                        continue;
+                    }
+                }
+            };
+
+            let Some(ssr_entry) = tab_assets.ssr_requests.iter().find(|r| {
+                r.value
+                    .pointer("/data/user_result_by_screen_name/result")
+                    .and_then(|u| u.get(tab_kind.json_key()))
+                    .is_some()
+            }) else {
+                diagnostics.push(format!(
+                    "operation_discovery:{}:missing_in_ssr",
+                    tab_kind.op_name()
+                ));
+                if tab_idx == 0 && all_posts.is_empty() {
+                    final_err_kind = Some(SocialErrorKind::ParserFailure);
+                    partial_error = Some(format!(
+                        "X page did not expose the {} SSR timeline.",
+                        tab_kind.op_name()
+                    ));
+                    exhausted = false;
+                    break;
+                }
+                continue;
+            };
+
+            diagnostics.push(format!(
+                "operation_discovery:{}:ssr_ready",
+                tab_kind.op_name()
+            ));
+
+            let qid = ssr_entry.query_id.clone();
+            let base_vars = ssr_entry.variables.clone();
+            let mut cursor: Option<String> = if tab_idx == start_tab_idx {
+                start_cursor_val.clone()
+            } else {
+                None
+            };
+            let mut seen_cursors = HashSet::new();
+            let mut stale_pages = 0usize;
+            let mut use_ssr_page1 = cursor.is_none();
+
+            for _ in 0..MAX_ENUM_PAGES_HARD_CAP {
+                if opts
+                    .cancel_flag
+                    .as_ref()
+                    .is_some_and(|f| f.load(Ordering::SeqCst))
+                {
+                    partial_error = Some("Discovery paused/cancelled by user.".to_string());
+                    exhausted = false;
+                    if let Some(ref c) = cursor {
+                        next_cursor_out = Some(format!("{tab_idx}|{c}"));
+                    }
+                    break;
+                }
+                if total_assets >= cap {
+                    cap_reached = true;
+                    exhausted = false;
+                    if let Some(ref c) = cursor {
+                        next_cursor_out = Some(format!("{tab_idx}|{c}"));
+                    }
+                    break;
+                }
+
+                let page_json = if use_ssr_page1 {
+                    use_ssr_page1 = false;
+                    ssr_entry.value.clone()
+                } else {
+                    let Some(ref cur_val) = cursor else {
+                        break;
+                    };
+                    if !seen_cursors.insert(cur_val.clone()) {
+                        break;
+                    }
+                    let mut req_vars = base_vars.clone();
+                    if let Some(obj) = req_vars.as_object_mut() {
+                        obj.insert("cursor".to_string(), Value::String(cur_val.clone()));
+                    }
+                    let Ok(mut gql_url) = Url::parse(&format!(
+                        "https://api.x.com/graphql/{qid}/{}",
+                        tab_kind.op_name()
+                    )) else {
+                        break;
+                    };
+                    gql_url
+                        .query_pairs_mut()
+                        .append_pair("variables", &req_vars.to_string());
+                    emit_prog(
+                        "fetching_posts",
+                        pages_fetched,
+                        total_scanned,
+                        total_assets,
+                        total_skipped,
+                        format!(
+                            "Fetching {} page {} for @{handle} ({total_assets} media found)…",
+                            tab_kind.op_name(),
+                            pages_fetched + 1
+                        ),
+                    );
+                    match self
+                        .fetch_graphql_get(
+                            client,
+                            &meta,
+                            cookie_hdr,
+                            ct0,
+                            gql_url.as_str(),
+                            settings,
+                        )
+                        .await
+                    {
+                        Ok(v) => v,
+                        Err((ek, _st, msg)) => {
+                            final_err_kind = Some(ek);
+                            partial_error = Some(msg);
+                            exhausted = false;
+                            next_cursor_out = Some(format!("{tab_idx}|{cur_val}"));
+                            diagnostics.push(format!(
+                                "cursor_continuation:{}:stopped",
+                                tab_kind.op_name()
+                            ));
+                            break;
+                        }
+                    }
+                };
+                pages_fetched += 1;
+
+                let parse_opts = XTimelineParseOpts {
+                    mode: opts.mode,
+                    include_replies: opts.include_replies,
+                    include_quotes: opts.include_quotes,
+                    media_filter: opts.media_filter,
+                    resolution_method: if opts.mode == XDiscoveryMode::MediaTabOnly {
+                        "x_graphql_media_tab"
+                    } else {
+                        "x_graphql_timeline"
+                    },
+                    used_auth: true,
+                };
+                let parsed = parse_x_timeline_page_json_with_relation(
+                    &page_json,
+                    &parse_opts,
+                    &mut seen_ids,
+                    tab_kind.default_relation(),
+                );
+                total_scanned += parsed.posts_scanned;
+                total_skipped += parsed.skipped_count;
+                all_warnings.extend(parsed.warnings);
+
+                if let Some((ek, _st, msg)) = parsed.error {
+                    final_err_kind = Some(ek);
+                    partial_error = Some(msg);
+                    exhausted = false;
+                    break;
+                }
+
+                let mut page_new_assets = 0usize;
+                for mut p in parsed.posts {
+                    let remaining = cap.saturating_sub(total_assets);
+                    if remaining == 0 {
+                        cap_reached = true;
+                        exhausted = false;
+                        break;
+                    }
+                    let mut kept = Vec::new();
+                    for a in p.assets {
+                        let key = format!("{}:{}", p.post_id, a.asset_id);
+                        if !seen_post_asset_keys.insert(key.clone()) {
+                            total_duplicates += 1;
+                            continue;
+                        }
+                        if kept.len() >= remaining {
+                            cap_reached = true;
+                            exhausted = false;
+                            break;
+                        }
+                        saved_ids.push(key);
+                        kept.push(a);
+                    }
+                    if kept.is_empty() {
+                        continue;
+                    }
+                    page_new_assets += kept.len();
+                    total_assets += kept.len();
+                    p.assets = kept;
+                    p.reported_media_count = Some(p.assets.len());
+                    all_posts.push(p);
+                }
+
+                if page_new_assets == 0 {
+                    stale_pages += 1;
+                } else {
+                    stale_pages = 0;
+                }
+
+                let next_c = parsed.next_cursor;
+                if cap_reached {
+                    if let Some(ref c) = next_c {
+                        next_cursor_out = Some(format!("{tab_idx}|{c}"));
+                    }
+                    break;
+                }
+                if next_c.is_none()
+                    || (parsed.posts_scanned == 0 && stale_pages >= 2)
+                    || stale_pages >= 4
+                {
+                    cursor = None;
+                    break;
+                }
+                cursor = next_c;
+                if saved_ids.len() > 2000 {
+                    let drain = saved_ids.len() - 2000;
+                    saved_ids.drain(0..drain);
+                }
+                let enc_cur = cursor.as_deref().map(|c| format!("{tab_idx}|{c}"));
+                let _ = self.db.save_discovery_cursor(
+                    &cursor_key,
+                    "x_profile",
+                    &detected.normalized_url,
+                    enc_cur.as_deref(),
+                    &saved_ids,
+                    false,
+                );
+            }
+
+            if partial_error.is_some() || cap_reached {
+                break;
+            }
+        }
+
+        if exhausted && partial_error.is_none() {
+            let _ = self.db.save_discovery_cursor(
+                &cursor_key,
+                "x_profile",
+                &detected.normalized_url,
+                None,
+                &saved_ids,
+                true,
+            );
+        }
+        if cap_reached {
+            all_warnings.push(format!(
+                "Reached configured limit of {cap} media item(s). More items may exist — click Continue discovery to fetch the next page."
+            ));
+        }
+
+        diagnostics.push(format!(
+            "asset_normalization:pages={pages_fetched} scanned={total_scanned} media={total_assets} dups={total_duplicates} skipped={total_skipped}"
+        ));
+
+        let status_reason = if let Some(ref e) = partial_error {
+            Some(e.clone())
+        } else if total_assets == 0 {
+            Some(match opts.mode {
+                XDiscoveryMode::MediaTabOnly => {
+                    format!("No accessible media items were found in @{handle}'s Media tab.")
+                }
+                _ => format!("No accessible media items were found on @{handle}'s timeline."),
+            })
+        } else if cap_reached {
+            Some(format!(
+                "Fetched {total_assets} media item(s) across {pages_fetched} page(s) (limit {cap} reached; more may exist)."
+            ))
+        } else {
+            Some(format!(
+                "Discovered {total_assets} unique media item(s) across {pages_fetched} page(s)."
+            ))
+        };
+
+        EnumerationPageResult {
+            items: all_posts,
+            next_cursor: (!exhausted).then_some(next_cursor_out).flatten(),
+            exhausted,
+            known_total: exhausted.then_some(total_assets),
+            partial_error,
+            warnings: all_warnings,
+            pages_fetched,
+            items_discovered: total_assets,
+            skipped_count: total_skipped,
+            duplicate_count: total_duplicates,
+            posts_scanned: total_scanned,
+            unique_media_count: total_assets,
+            cap_reached,
+            mode: Some(opts.mode.as_str().to_string()),
+            used_profile_id: Some(profile.profile_id.clone()),
+            used_profile_label: Some(profile.label.clone()),
+            profile_attempts: Vec::new(),
+            status_reason,
+            error_kind: final_err_kind,
+            progress_phase: Some(if exhausted { "complete" } else { "partial" }.to_string()),
+            diagnostics: Some(diagnostics),
+        }
+    }
+
+    async fn fetch_x_status_ssr(
+        &self,
+        target: &SocialDetectedUrl,
+        cookie_hdr: Option<&str>,
+        used_auth: bool,
+        settings: &AppSettings,
+    ) -> Result<SocialPostPreview, (SocialErrorKind, Option<u16>, String)> {
+        let client = self.build_client(settings.network_timeout_seconds);
+        let mut diag = Vec::new();
+        let (html, _trunc) = self
+            .fetch_x_html_page(&client, &target.normalized_url, cookie_hdr, &mut diag)
+            .await?;
+        let assets = parse_x_html_assets(&html);
+        for req in &assets.ssr_requests {
+            if let Some(tr) = req
+                .value
+                .pointer("/data/tweet_result_by_rest_id/result")
+                .or_else(|| req.value.pointer("/data/tweet_result_by_rest_id"))
+            {
+                let mut seen = HashSet::new();
+                let ctx = TweetParseCtx {
+                    original_url: &target.raw_url,
+                    fallback_post_id: &target.post_id,
+                    include_quotes: true,
+                    media_filter: XMediaFilter::All,
+                    resolution_method: if used_auth {
+                        "x_web_ssr_authorized"
+                    } else {
+                        "x_web_ssr_public"
+                    },
+                    used_auth,
+                    force_relation: None,
+                };
+                if let Some(prev) = parse_single_tweet_node(tr, &ctx, &mut seen) {
+                    if prev.media_downloadable {
+                        return Ok(prev);
+                    }
+                }
+            }
+        }
+        Err((
+            SocialErrorKind::MediaUnavailable,
+            None,
+            "X post page did not expose downloadable media in SSR stream.".to_string(),
+        ))
+    }
+
     async fn enumerate_with_profile_graphql(
         &self,
         handle: &str,
@@ -1816,10 +2906,12 @@ impl XMediaAdapter {
                 }
             };
 
+        let mut diagnostics = vec![format!("profile_selected:{}", profile.label)];
         let Some(cookie_hdr) = self
             .cookies
             .build_cookie_header_for_host(Some(&profile.profile_id), "x.com")
         else {
+            diagnostics.push("auth_verification:no_valid_x_cookies".to_string());
             return EnumerationPageResult {
                 items: Vec::new(),
                 next_cursor: None,
@@ -1833,6 +2925,9 @@ impl XMediaAdapter {
                 pages_fetched: 0,
                 items_discovered: 0,
                 skipped_count: 0,
+                duplicate_count: 0,
+                posts_scanned: 0,
+                unique_media_count: 0,
                 cap_reached: false,
                 mode: Some(opts.mode.as_str().to_string()),
                 used_profile_id: Some(profile.profile_id.clone()),
@@ -1841,12 +2936,14 @@ impl XMediaAdapter {
                 status_reason: Some("No valid non-expired x.com cookies in profile.".to_string()),
                 error_kind: Some(SocialErrorKind::LoginRequired),
                 progress_phase: Some("stopped".to_string()),
+                diagnostics: Some(diagnostics),
             };
         };
         let ct0 = self
             .cookies
             .read_cookie_value_for_host(&profile.profile_id, "x.com", "ct0")
             .unwrap_or_default();
+        diagnostics.push(format!("auth_verification:has_ct0={}", !ct0.is_empty()));
 
         emit_prog(
             "resolving_account",
@@ -1858,13 +2955,121 @@ impl XMediaAdapter {
         );
 
         let client = self.build_client(settings.network_timeout_seconds);
-        let page_url = if opts.mode == XDiscoveryMode::MediaTabOnly {
+        let initial_url = if opts.mode == XDiscoveryMode::MediaTabOnly {
             format!("https://x.com/{handle}/media")
         } else {
             format!("https://x.com/{handle}")
         };
+        let (initial_html, _truncated) = match self
+            .fetch_x_html_page(&client, &initial_url, Some(&cookie_hdr), &mut diagnostics)
+            .await
+        {
+            Ok(h) => h,
+            Err((ek, _st, msg)) => {
+                return EnumerationPageResult {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    exhausted: true,
+                    known_total: Some(0),
+                    status_reason: Some(msg.clone()),
+                    partial_error: Some(msg),
+                    warnings: Vec::new(),
+                    pages_fetched: 0,
+                    items_discovered: 0,
+                    skipped_count: 0,
+                    duplicate_count: 0,
+                    posts_scanned: 0,
+                    unique_media_count: 0,
+                    cap_reached: false,
+                    mode: Some(opts.mode.as_str().to_string()),
+                    used_profile_id: Some(profile.profile_id.clone()),
+                    used_profile_label: Some(profile.label.clone()),
+                    profile_attempts: Vec::new(),
+                    error_kind: Some(ek),
+                    progress_phase: Some("stopped".to_string()),
+                    diagnostics: Some(diagnostics),
+                };
+            }
+        };
+
+        let initial_assets = parse_x_html_assets(&initial_html);
+        diagnostics.push(format!(
+            "script_discovery:x_web_entries={} x_web_assets={} legacy={} ssr_entries={}",
+            initial_assets.x_web_entry_urls.len(),
+            initial_assets.x_web_asset_urls.len(),
+            initial_assets.legacy_main_urls.len(),
+            initial_assets.ssr_requests.len()
+        ));
+
+        // ── Primary path: Modern `x-web` SSR + Relay GraphQL (`api.x.com/graphql/<qid>/<op>`) ──
+        let has_xweb_timeline = initial_assets.ssr_requests.iter().any(|r| {
+            r.value
+                .pointer("/data/user_result_by_screen_name/result")
+                .is_some_and(|u| {
+                    u.get("profile_user_originals_timeline").is_some()
+                        || u.get("profile_user_photo_timeline").is_some()
+                        || u.get("profile_user_reposts_timeline").is_some()
+                        || u.get("profile_user_replies_timeline").is_some()
+                })
+        });
+
+        if has_xweb_timeline {
+            let bearer = match self
+                .resolve_public_bearer_from_html_or_assets(
+                    &client,
+                    &initial_assets,
+                    settings,
+                    &mut diagnostics,
+                )
+                .await
+            {
+                Ok(b) => b,
+                Err((ek, _st, msg)) => {
+                    return EnumerationPageResult {
+                        items: Vec::new(),
+                        next_cursor: None,
+                        exhausted: true,
+                        known_total: Some(0),
+                        status_reason: Some(msg.clone()),
+                        partial_error: Some(msg),
+                        warnings: Vec::new(),
+                        pages_fetched: 0,
+                        items_discovered: 0,
+                        skipped_count: 0,
+                        duplicate_count: 0,
+                        posts_scanned: 0,
+                        unique_media_count: 0,
+                        cap_reached: false,
+                        mode: Some(opts.mode.as_str().to_string()),
+                        used_profile_id: Some(profile.profile_id.clone()),
+                        used_profile_label: Some(profile.label.clone()),
+                        profile_attempts: Vec::new(),
+                        error_kind: Some(ek),
+                        progress_phase: Some("stopped".to_string()),
+                        diagnostics: Some(diagnostics),
+                    };
+                }
+            };
+            return self
+                .enumerate_x_web_tabs(
+                    &client,
+                    handle,
+                    detected,
+                    profile,
+                    &bearer,
+                    &cookie_hdr,
+                    &ct0,
+                    initial_assets,
+                    opts,
+                    settings,
+                    diagnostics,
+                )
+                .await;
+        }
+
+        // ── Secondary fallback: Legacy `responsive-web/client-web/main.*.js` GraphQL ──
         let meta = match self
-            .discover_runtime_client_meta(&client, &page_url, &cookie_hdr, settings)
+            .discover_legacy_client_meta(&client, &initial_assets, settings, &mut diagnostics)
             .await
         {
             Ok(m) => m,
@@ -1880,6 +3085,9 @@ impl XMediaAdapter {
                     pages_fetched: 0,
                     items_discovered: 0,
                     skipped_count: 0,
+                    duplicate_count: 0,
+                    posts_scanned: 0,
+                    unique_media_count: 0,
                     cap_reached: false,
                     mode: Some(opts.mode.as_str().to_string()),
                     used_profile_id: Some(profile.profile_id.clone()),
@@ -1887,6 +3095,7 @@ impl XMediaAdapter {
                     profile_attempts: Vec::new(),
                     error_kind: Some(ek),
                     progress_phase: Some("stopped".to_string()),
+                    diagnostics: Some(diagnostics),
                 };
             }
         };
@@ -1922,6 +3131,9 @@ impl XMediaAdapter {
                 pages_fetched: 0,
                 items_discovered: 0,
                 skipped_count: 0,
+                duplicate_count: 0,
+                posts_scanned: 0,
+                unique_media_count: 0,
                 cap_reached: false,
                 mode: Some(opts.mode.as_str().to_string()),
                 used_profile_id: Some(profile.profile_id.clone()),
@@ -1929,6 +3141,7 @@ impl XMediaAdapter {
                 profile_attempts: Vec::new(),
                 error_kind: Some(SocialErrorKind::ParserFailure),
                 progress_phase: Some("stopped".to_string()),
+                diagnostics: Some(diagnostics),
             };
         };
 
@@ -1973,6 +3186,9 @@ impl XMediaAdapter {
                     pages_fetched: 0,
                     items_discovered: 0,
                     skipped_count: 0,
+                    duplicate_count: 0,
+                    posts_scanned: 0,
+                    unique_media_count: 0,
                     cap_reached: false,
                     mode: Some(opts.mode.as_str().to_string()),
                     used_profile_id: Some(profile.profile_id.clone()),
@@ -1980,6 +3196,7 @@ impl XMediaAdapter {
                     profile_attempts: Vec::new(),
                     error_kind: Some(ek),
                     progress_phase: Some("stopped".to_string()),
+                    diagnostics: Some(diagnostics),
                 };
             }
         };
@@ -1999,6 +3216,9 @@ impl XMediaAdapter {
                         pages_fetched: 0,
                         items_discovered: 0,
                         skipped_count: 0,
+                        duplicate_count: 0,
+                        posts_scanned: 0,
+                        unique_media_count: 0,
                         cap_reached: false,
                         mode: Some(opts.mode.as_str().to_string()),
                         used_profile_id: Some(profile.profile_id.clone()),
@@ -2006,6 +3226,7 @@ impl XMediaAdapter {
                         profile_attempts: Vec::new(),
                         error_kind: Some(ek),
                         progress_phase: Some("stopped".to_string()),
+                        diagnostics: Some(diagnostics),
                     };
                 }
             };
@@ -2256,6 +3477,9 @@ impl XMediaAdapter {
             pages_fetched,
             items_discovered: total_assets,
             skipped_count: total_skipped,
+            duplicate_count: 0,
+            posts_scanned: total_scanned,
+            unique_media_count: total_assets,
             cap_reached,
             mode: Some(opts.mode.as_str().to_string()),
             used_profile_id: Some(profile.profile_id.clone()),
@@ -2264,6 +3488,7 @@ impl XMediaAdapter {
             status_reason,
             error_kind: final_err_kind,
             progress_phase: Some(if exhausted { "complete" } else { "partial" }.to_string()),
+            diagnostics: Some(diagnostics),
         }
     }
 
@@ -2477,6 +3702,9 @@ impl XMediaAdapter {
                 pages_fetched: 1,
                 items_discovered: count,
                 skipped_count: 0,
+                duplicate_count: 0,
+                posts_scanned: 1,
+                unique_media_count: count,
                 cap_reached: false,
                 mode: Some(XDiscoveryMode::SinglePost.as_str().to_string()),
                 used_profile_id: None,
@@ -2486,6 +3714,7 @@ impl XMediaAdapter {
                     .or_else(|| Some(format!("Resolved {count} media item(s) from post."))),
                 error_kind: ek,
                 progress_phase: Some("complete".to_string()),
+                diagnostics: None,
             };
         }
 
@@ -2506,6 +3735,9 @@ impl XMediaAdapter {
                 pages_fetched: 0,
                 items_discovered: 0,
                 skipped_count: 0,
+                duplicate_count: 0,
+                posts_scanned: 0,
+                unique_media_count: 0,
                 cap_reached: false,
                 mode: Some(opts.mode.as_str().to_string()),
                 used_profile_id: None,
@@ -2514,6 +3746,7 @@ impl XMediaAdapter {
                 status_reason: Some("X public-only mode blocks profile enumeration.".to_string()),
                 error_kind: Some(SocialErrorKind::LoginRequired),
                 progress_phase: Some("stopped".to_string()),
+                diagnostics: None,
             };
         }
 
@@ -2538,6 +3771,9 @@ impl XMediaAdapter {
                 pages_fetched: 0,
                 items_discovered: 0,
                 skipped_count: 0,
+                duplicate_count: 0,
+                posts_scanned: 0,
+                unique_media_count: 0,
                 cap_reached: false,
                 mode: Some(opts.mode.as_str().to_string()),
                 used_profile_id: None,
@@ -2546,6 +3782,7 @@ impl XMediaAdapter {
                 status_reason: Some("No enabled X cookie profile available.".to_string()),
                 error_kind: Some(SocialErrorKind::LoginRequired),
                 progress_phase: Some("stopped".to_string()),
+                diagnostics: None,
             };
         }
 
@@ -2739,6 +3976,49 @@ impl MediaPageAdapter for XMediaAdapter {
                 return Self::failed_preview(&target, SocialErrorKind::DeletedOrNotFound, msg);
             }
             Err(_) => {}
+        }
+
+        // Try x-web SSR (`tweet_result_by_rest_id`) anonymously, then with enabled X cookie profile if permitted.
+        if let Ok(prev) = self
+            .fetch_x_status_ssr(&target, None, false, settings)
+            .await
+        {
+            return prev;
+        }
+        if use_auth && !settings.x_public_only {
+            let candidates = self.cookies.list_candidate_profiles_for_platform(
+                SocialPlatform::X,
+                settings.active_x_cookie_profile_id.as_deref(),
+            );
+            for prof in candidates {
+                let Some(cookie_hdr) = self
+                    .cookies
+                    .build_cookie_header_for_host(Some(&prof.profile_id), "x.com")
+                else {
+                    continue;
+                };
+                match self
+                    .fetch_x_status_ssr(&target, Some(&cookie_hdr), true, settings)
+                    .await
+                {
+                    Ok(prev) => {
+                        self.cookies
+                            .mark_profile_outcome(&prof.profile_id, "working", true, None);
+                        return prev;
+                    }
+                    Err((ak, st, am)) => {
+                        let should_rot = should_rotate_cookie_profile(ak, st, &am);
+                        if !should_rot {
+                            if ak == SocialErrorKind::RateLimited
+                                || ak == SocialErrorKind::ChallengeOrAntiBot
+                            {
+                                return Self::failed_preview(&target, ak, am);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
         }
 
         // Try yt-dlp anonymously first.
@@ -3433,5 +4713,506 @@ mod tests {
         assert_eq!(st429, Some(429));
         assert!(m429.contains("45"));
         assert!(!should_rotate_cookie_profile(k429, st429, &m429));
+
+        // Refuse forwarding X session credentials to non-X hosts
+        assert!(!is_first_party_x_api_url(
+            "https://pbs.twimg.com/media/Abc.jpg"
+        ));
+        assert!(!is_first_party_x_api_url(
+            "https://video.twimg.com/tweet_video/Abc.mp4"
+        ));
+        assert!(!is_first_party_x_api_url(
+            "https://evil.example.com/graphql"
+        ));
+        assert!(is_first_party_x_api_url(
+            "https://api.x.com/graphql/abc/UserOriginalsTimeline"
+        ));
+        assert!(is_first_party_x_api_url("https://x.com/sample_user"));
+    }
+
+    #[test]
+    fn parses_x_web_html_importmap_ssr_stream_and_allowlists_hosts() {
+        assert!(is_allowed_x_script_url(
+            "https://abs.twimg.com/x-web/x-web/assets/startup-abc123.js"
+        ));
+        assert!(is_allowed_x_script_url(
+            "https://abs.twimg.com/responsive-web/client-web/main.abc123.js"
+        ));
+        assert!(!is_allowed_x_script_url(
+            "http://abs.twimg.com/x-web/x-web/assets/a.js"
+        ));
+        assert!(!is_allowed_x_script_url(
+            "https://evil.example.com/x-web/x-web/assets/a.js"
+        ));
+        assert!(!is_allowed_x_script_url(
+            "https://abs.twimg.com/other/app.js"
+        ));
+
+        let fake_bearer = format!("AAAAAAAAAAAAAAAAAAAAA{}", "B".repeat(52));
+        let tweet_node = serde_json::json!({
+            "rest_id": "9001",
+            "core": {
+                "user_results": {
+                    "result": {
+                        "core": {
+                            "name": "Sample",
+                            "screen_name": "sample"
+                        }
+                    }
+                }
+            },
+            "details": {
+                "full_text": "Art post",
+                "created_at_ms": 1774944544000_i64
+            },
+            "media_entities2": [{
+                "id_str": "m1",
+                "type": "photo",
+                "media_url_https": "https://pbs.twimg.com/media/XWebPhoto1.jpg",
+                "original_info": {
+                    "width": 1920,
+                    "height": 1080
+                }
+            }]
+        });
+        let entries = serde_json::json!([
+            {
+                "content": {
+                    "__typename": "TimelineTimelineModule",
+                    "items": [{
+                        "item": {
+                            "itemContent": {
+                                "tweet_results": { "result": tweet_node }
+                            }
+                        }
+                    }]
+                }
+            },
+            {
+                "content": {
+                    "__typename": "TimelineTimelineCursor",
+                    "cursor_type": "Bottom",
+                    "value": "CUR_XWEB_2"
+                }
+            }
+        ]);
+        let ssr_payload = serde_json::json!([
+            {
+                "kind": 1,
+                "requestId": 4,
+                "key": r#"KjXTGdfWEiYMrBI1iu3y1w{"count":20,"cursor":null,"screenName":"sample"}"#,
+                "result": {
+                    "kind": 0,
+                    "value": {
+                        "data": {
+                            "user_result_by_screen_name": {
+                                "result": {
+                                    "__typename": "User",
+                                    "rest_id": "42",
+                                    "profile_user_photo_timeline": {
+                                        "timeline": {
+                                            "instructions": [{
+                                                "__typename": "TimelineAddEntries",
+                                                "entries": entries
+                                            }]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        ]);
+        let html = format!(
+            r#"<!doctype html><html><head>
+            <script type="importmap">{{"imports":{{"https://abs.twimg.com/x-web/x-web/assets/a.js":"https://abs.twimg.com/x-web/x-web/assets/startup-999.js","https://evil.example.com/x.js":"https://evil.example.com/x.js"}}}}</script>
+            <link rel="modulepreload" href="https://abs.twimg.com/x-web/x-web/entry-client-123.js">
+            <script>var h = {{"Authorization":"Bearer {fake_bearer}"}};</script>
+            <script type="application/json" data-graphql-request-stream="">{ssr_payload}</script>
+            </head><body></body></html>"#
+        );
+
+        let parsed_assets = parse_x_html_assets(&html);
+        assert_eq!(parsed_assets.x_web_entry_urls.len(), 2);
+        assert!(parsed_assets
+            .x_web_entry_urls
+            .iter()
+            .any(|u| u.contains("startup-999.js")));
+        assert!(parsed_assets
+            .x_web_entry_urls
+            .iter()
+            .any(|u| u.contains("entry-client-123.js")));
+        assert!(parsed_assets
+            .x_web_asset_urls
+            .iter()
+            .all(|u| !u.contains("evil.example.com")));
+        assert!(parsed_assets
+            .x_web_entry_urls
+            .iter()
+            .all(|u| !u.contains("evil.example.com")));
+        assert_eq!(
+            parsed_assets.inline_public_bearer.as_deref(),
+            Some(fake_bearer.as_str())
+        );
+        assert_eq!(parsed_assets.ssr_requests.len(), 1);
+        assert_eq!(
+            parsed_assets.ssr_requests[0].query_id,
+            "KjXTGdfWEiYMrBI1iu3y1w"
+        );
+
+        let mut seen = HashSet::new();
+        let opts = XTimelineParseOpts {
+            mode: XDiscoveryMode::MediaTabOnly,
+            include_replies: false,
+            include_quotes: true,
+            media_filter: XMediaFilter::All,
+            resolution_method: "x_graphql_media_tab",
+            used_auth: true,
+        };
+        let p1 = parse_x_timeline_page_json_with_relation(
+            &parsed_assets.ssr_requests[0].value,
+            &opts,
+            &mut seen,
+            None,
+        );
+        assert_eq!(p1.posts.len(), 1);
+        assert_eq!(p1.posts[0].caption.as_deref(), Some("Art post"));
+        assert!(p1.posts[0].published_at.is_some());
+        assert_eq!(
+            p1.posts[0].assets[0].media_url.as_deref(),
+            Some("https://pbs.twimg.com/media/XWebPhoto1.jpg?name=orig")
+        );
+        assert_eq!(p1.next_cursor.as_deref(), Some("CUR_XWEB_2"));
+
+        // Page 2 with snake_case `module_items` and duplicate check
+        let page2 = serde_json::json!({
+            "data": {
+                "user_result_by_screen_name": {
+                    "result": {
+                        "profile_user_photo_timeline": {
+                            "timeline": {
+                                "instructions": [{
+                                    "__typename": "TimelineAddToModule",
+                                    "module_items": [
+                                        {
+                                            "item": {
+                                                "itemContent": {
+                                                    "tweet_results": {
+                                                        "result": {
+                                                            "rest_id": "9001",
+                                                            "media_entities2": [{
+                                                                "id_str": "m1",
+                                                                "type": "photo",
+                                                                "media_url_https": "https://pbs.twimg.com/media/XWebPhoto1.jpg"
+                                                            }]
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        {
+                                            "item": {
+                                                "itemContent": {
+                                                    "tweet_results": {
+                                                        "result": {
+                                                            "rest_id": "9002",
+                                                            "media_entities2": [{
+                                                                "id_str": "m2",
+                                                                "type": "animated_gif",
+                                                                "media_url_https": "https://pbs.twimg.com/tweet_video_thumb/G2.jpg",
+                                                                "video_info": {
+                                                                    "variants": [{
+                                                                        "content_type": "video/mp4",
+                                                                        "url": "https://video.twimg.com/tweet_video/G2.mp4"
+                                                                    }]
+                                                                }
+                                                            }]
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }]
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let p2 = parse_x_timeline_page_json_with_relation(&page2, &opts, &mut seen, None);
+        assert_eq!(p2.posts.len(), 1);
+        assert_eq!(p2.posts[0].post_id, "9002");
+        assert_eq!(p2.posts[0].assets[0].media_kind.as_deref(), Some("gif"));
+    }
+
+    #[test]
+    fn parses_x_web_user_lookup_and_pin_entry_repost_relation() {
+        let user_val = serde_json::json!({
+            "data": {
+                "user_result_by_screen_name": {
+                    "result": {
+                        "__typename": "User",
+                        "rest_id": "1143097578721910784",
+                        "core": { "screen_name": "sample_user" },
+                        "privacy": { "protected": true }
+                    }
+                }
+            }
+        });
+        let (id, sn, prot) = parse_x_user_by_screen_name_json(&user_val).unwrap();
+        assert_eq!(id, "1143097578721910784");
+        assert_eq!(sn.as_deref(), Some("sample_user"));
+        assert!(prot);
+
+        let pin_page = serde_json::json!({
+            "data": {
+                "user_result_by_screen_name": {
+                    "result": {
+                        "profile_user_reposts_timeline": {
+                            "timeline": {
+                                "instructions": [{
+                                    "__typename": "TimelinePinEntry",
+                                    "entry": {
+                                        "content": {
+                                            "itemContent": {
+                                                "tweet_results": {
+                                                    "result": {
+                                                        "rest_id": "5555",
+                                                        "core": { "user_results": { "result": { "core": { "name": "Other", "screen_name": "other" } } } },
+                                                        "media_entities2": [{
+                                                            "id_str": "mpin",
+                                                            "type": "photo",
+                                                            "media_url_https": "https://pbs.twimg.com/media/Pinned.png"
+                                                        }]
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let mut seen = HashSet::new();
+        let opts = XTimelineParseOpts {
+            mode: XDiscoveryMode::AllPostsAndReposts,
+            include_replies: false,
+            include_quotes: true,
+            media_filter: XMediaFilter::All,
+            resolution_method: "x_graphql_timeline",
+            used_auth: true,
+        };
+        let res =
+            parse_x_timeline_page_json_with_relation(&pin_page, &opts, &mut seen, Some("repost"));
+        assert_eq!(res.posts.len(), 1);
+        assert_eq!(
+            res.posts[0].assets[0].source_relation.as_deref(),
+            Some("repost")
+        );
+        assert_eq!(res.posts[0].assets[0].original_format, "png");
+    }
+
+    #[tokio::test]
+    #[ignore = "Live authorized X check; set IMD_LIVE_X_COOKIE_FILE and IMD_LIVE_X_PROFILE_URL"]
+    async fn live_x_profile_and_media_acceptance() {
+        let cookie_path = std::env::var("IMD_LIVE_X_COOKIE_FILE")
+            .expect("IMD_LIVE_X_COOKIE_FILE env var required");
+        let profile_url = std::env::var("IMD_LIVE_X_PROFILE_URL")
+            .expect("IMD_LIVE_X_PROFILE_URL env var required");
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(Some(dir.path().join("live_x.db"))).unwrap();
+        let deps = DependencyManager::new(db.clone());
+        let cookies = CookieManager::new(db.clone(), Some(dir.path().join("cookies")));
+        let prof = cookies
+            .import_social_netscape_file(
+                std::path::Path::new(&cookie_path),
+                "Authorized Test Profile",
+                &[crate::browser_cookies::SocialScope::X],
+            )
+            .expect("import netscape cookies");
+        let logs = ActivityBus::new();
+        let adapter = XMediaAdapter::new(
+            db,
+            deps,
+            cookies.clone(),
+            logs,
+            SocialHostLimiter::default(),
+        );
+        let det = parse_x_url(&profile_url).expect("valid profile url");
+        let settings = AppSettings {
+            x_public_only: false,
+            x_max_profile_items: 40,
+            ..Default::default()
+        };
+
+        // 1. All Posts & Reposts mode
+        let all_res = adapter
+            .enumerate_profile(
+                &det,
+                XEnumerateOptions {
+                    mode: XDiscoveryMode::AllPostsAndReposts,
+                    media_filter: XMediaFilter::All,
+                    include_replies: false,
+                    include_quotes: true,
+                    max_items: 40,
+                    ..Default::default()
+                },
+                &settings,
+            )
+            .await;
+        println!(
+            "LIVE_ALL: pages={} scanned={} unique={} dups={} skipped={} err={:?} diag={:?}",
+            all_res.pages_fetched,
+            all_res.posts_scanned,
+            all_res.unique_media_count,
+            all_res.duplicate_count,
+            all_res.skipped_count,
+            all_res.partial_error,
+            all_res.diagnostics
+        );
+        assert!(
+            all_res.items_discovered > 0,
+            "expected real media items in All Posts & Reposts"
+        );
+        let all_assets: Vec<_> = all_res.items.iter().flat_map(|p| p.assets.iter()).collect();
+        assert!(
+            all_assets
+                .iter()
+                .all(|a| !is_x_avatar_or_chrome_url(a.media_url.as_deref().unwrap_or(""))),
+            "avatar/chrome must never appear as post media"
+        );
+
+        // 2. Media Tab Only mode
+        let media_det = parse_x_url(&format!(
+            "{}/media",
+            det.normalized_url.trim_end_matches("/media")
+        ))
+        .unwrap();
+        let media_res = adapter
+            .enumerate_profile(
+                &media_det,
+                XEnumerateOptions {
+                    mode: XDiscoveryMode::MediaTabOnly,
+                    media_filter: XMediaFilter::All,
+                    max_items: 25,
+                    ..Default::default()
+                },
+                &settings,
+            )
+            .await;
+        println!(
+            "LIVE_MEDIA: pages={} scanned={} unique={} dups={} skipped={} err={:?} diag={:?}",
+            media_res.pages_fetched,
+            media_res.posts_scanned,
+            media_res.unique_media_count,
+            media_res.duplicate_count,
+            media_res.skipped_count,
+            media_res.partial_error,
+            media_res.diagnostics
+        );
+        assert!(
+            media_res.items_discovered > 0,
+            "expected real media items in Media Tab Only"
+        );
+
+        // 3. Single post resolution
+        let sample_post_url = media_res
+            .items
+            .first()
+            .and_then(|p| p.assets.first())
+            .and_then(|a| a.post_permalink.clone())
+            .expect("sample post permalink");
+        let post_det = parse_x_url(&sample_post_url).unwrap();
+        let post_prev = adapter.resolve(&post_det, &settings, true).await;
+        println!(
+            "LIVE_SINGLE: method={} downloadable={} assets={} err={:?}",
+            post_prev.resolution_method,
+            post_prev.media_downloadable,
+            post_prev.assets.len(),
+            post_prev.error_message
+        );
+        assert!(post_prev.media_downloadable && !post_prev.assets.is_empty());
+
+        // 4. Download & verify real image and real GIF/video magic bytes (NO cookies sent to CDN!)
+        let dl_client = reqwest::Client::new();
+        if let Some(img_url) = all_assets
+            .iter()
+            .copied()
+            .chain(media_res.items.iter().flat_map(|p| p.assets.iter()))
+            .find(|a| a.media_type == "image")
+            .and_then(|a| a.media_url.as_deref())
+        {
+            let r = dl_client.get(img_url).send().await.unwrap();
+            assert!(r.status().is_success());
+            let ct = r
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let bytes = r.bytes().await.unwrap();
+            println!(
+                "LIVE_IMG_VERIFY: http=200 ct={ct} bytes={} sig={:02x?}",
+                bytes.len(),
+                &bytes[..bytes.len().min(4)]
+            );
+            assert!(ct.starts_with("image/") && bytes.len() > 1000);
+        }
+        if let Some(vid_url) = all_assets
+            .iter()
+            .find(|a| a.media_type == "video")
+            .and_then(|a| a.media_url.as_deref())
+        {
+            let r = dl_client.get(vid_url).send().await.unwrap();
+            assert!(r.status().is_success());
+            let ct = r
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let bytes = r.bytes().await.unwrap();
+            println!(
+                "LIVE_VID_VERIFY: http=200 ct={ct} bytes={} ftyp={:?}",
+                bytes.len(),
+                &bytes[4..bytes.len().min(8)]
+            );
+            assert!(ct.starts_with("video/") && bytes.len() > 1000);
+        }
+
+        // 5. Invalid cookie handling test (does NOT call X with fake secrets)
+        cookies.remove_profile(&prof.profile_id);
+        let bad_file = dir.path().join("bad.cookies.txt");
+        std::fs::write(&bad_file, "# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t2147483647\tauth_token\tinvalid_token_test\n").unwrap();
+        let bad_prof = cookies
+            .import_social_netscape_file(
+                &bad_file,
+                "Invalid Test Profile",
+                &[crate::browser_cookies::SocialScope::X],
+            )
+            .unwrap();
+        let bad_res = adapter
+            .enumerate_profile(
+                &det,
+                XEnumerateOptions {
+                    mode: XDiscoveryMode::MediaTabOnly,
+                    max_items: 5,
+                    ..Default::default()
+                },
+                &settings,
+            )
+            .await;
+        println!(
+            "LIVE_BAD_COOKIE: err_kind={:?} items={} reason={:?}",
+            bad_res.error_kind, bad_res.items_discovered, bad_res.status_reason
+        );
+        assert_eq!(bad_res.items_discovered, 0);
+        assert!(bad_res.partial_error.is_some());
+        cookies.remove_profile(&bad_prof.profile_id);
     }
 }

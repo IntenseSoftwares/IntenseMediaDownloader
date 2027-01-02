@@ -115,8 +115,8 @@ Every published release (`draft: false`, `prerelease: false`) is staged privatel
 - `Intense-Media-Downloader-<version>-Release-Notes.md` — release notes matching the GitHub Release page
 - `SHA256SUMS.txt` — SHA-256 checksums for Windows distributed files
 - **Android Uncensored + (`Intense Media Downloader +`):** attached by the `android_uncensored` job after the Windows release publishes:
-  - `Intense-Media-Downloader-Plus-Android-Uncensored.apk` (stable alias)
-  - `Intense-Media-Downloader-Plus-<version>-Android-Uncensored*.apk` (universal + `arm64-v8a` split; labeled `-dev` if debug-signed when `ANDROID_KEYSTORE_*` secrets are not configured)
+  - `Intense-Media-Downloader-Plus-Android-Uncensored.apk` (stable universal alias)
+  - `Intense-Media-Downloader-Plus-<version>-Android-Uncensored*.apk` (universal + `arm64-v8a` split; CI fails closed unless `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` secrets are configured and verified with `zipalign`, `apksigner`, exact cert SHA-256 fingerprint match, and post-upload re-download check — no silent debug-signing fallback)
   - `Intense-Media-Downloader-Plus-<version>-Android-Uncensored.aab` (only when production Android signing secrets are configured)
   - `SHA256SUMS-Android-Uncensored-Plus.txt`
 - **Android Play Store (`Intense Media Downloader`):** never built or uploaded by GitHub Actions; open `Android/PlayStore/` in Android Studio for manual signed builds.

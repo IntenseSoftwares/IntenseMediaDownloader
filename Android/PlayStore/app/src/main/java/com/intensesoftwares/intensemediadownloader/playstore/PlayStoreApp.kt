@@ -74,6 +74,7 @@ class PlayStoreApp : Application() {
             }
         }
         _jobs.value = db.listJobs(500)
+        prefs.ensureFirstInstallThemeDefault(hasExistingDbData = _jobs.value.isNotEmpty())
         appScope.launch {
             runCatching {
                 PlayStoreStorage.cleanupStaleTempDirs(this@PlayStoreApp, db.activeOrPausedPartPaths())

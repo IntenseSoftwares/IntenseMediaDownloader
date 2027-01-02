@@ -527,7 +527,7 @@
       ...tutorialState,
       first_run_completed: true,
       initial_tutorial_choice: 'started',
-      last_tutorial_version: appInfo?.version ?? '7.0.1',
+      last_tutorial_version: appInfo?.version ?? '7.0.2',
     });
     startFullTour();
   }
@@ -538,7 +538,7 @@
       ...tutorialState,
       first_run_completed: true,
       initial_tutorial_choice: 'skipped',
-      last_tutorial_version: appInfo?.version ?? '7.0.1',
+      last_tutorial_version: appInfo?.version ?? '7.0.2',
     });
   }
 
@@ -586,7 +586,7 @@
         ...tutorialState,
         first_run_completed: true,
         full_tutorial_completed: true,
-        last_tutorial_version: appInfo?.version ?? '7.0.1',
+        last_tutorial_version: appInfo?.version ?? '7.0.2',
       });
       pushToast('Tour complete', 'You can replay the tour or any page tutorial from Settings → Tutorials & Help.', 'ok');
     } else if (tut.page) {
@@ -594,7 +594,7 @@
       await persistTutorial({
         ...tutorialState,
         completed_tutorials: done,
-        last_tutorial_version: appInfo?.version ?? '7.0.1',
+        last_tutorial_version: appInfo?.version ?? '7.0.2',
       });
     }
   }
@@ -1202,7 +1202,7 @@
           {depSidebarLabel}
         </span>
       </button>
-      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '7.0.1'}</div>
+      <div class="muted" style="font-size: 11px; padding: 0 8px;">v{appInfo?.version || '7.0.2'}</div>
     </div>
   </aside>
 

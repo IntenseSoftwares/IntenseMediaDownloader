@@ -42,8 +42,8 @@ android {
         applicationId = "com.intensesoftwares.intensemediadownloader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 70001
-        versionName = "7.0.1"
+        versionCode = 70002
+        versionName = "7.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -145,4 +145,5 @@ dependencies {
     implementation("com.google.android.play:review-ktx:2.0.2")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

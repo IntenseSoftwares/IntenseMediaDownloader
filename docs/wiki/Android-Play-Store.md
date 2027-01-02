@@ -3,7 +3,7 @@
 **Display Name:** `Intense Media Downloader`  
 **Package ID:** `com.intensesoftwares.intensemediadownloader`  
 **Namespace:** `com.intensesoftwares.intensemediadownloader.playstore`  
-**Version:** `7.0.1` (`versionCode 70001`)  
+**Version:** `7.0.2` (`versionCode 70002`)  
 **Minimum Android:** Android 8.0 (API 26) · **Target SDK:** Android 16 (API 36)  
 **Source Directory:** `Android/PlayStore/`  
 **Privacy Policy (all editions):** https://intensesoftwares.github.io/IntenseSoftwares/intense-media-downloader/privacy/  
@@ -38,6 +38,8 @@ This edition is strictly separated from `Android/Uncensored/` (own Gradle root, 
 - **Notifications & sounds:** Versioned Android 8+ Notification Channels (`channelEpoch`), built-in chimes, custom SAF audio import, preview volume slider, and channel settings shortcut.
 - **In-app legal links:** Settings links directly to the canonical **Privacy Policy** and **Terms of Use** pages.
 - **Device Connect (`IMD-DC-v1`):** Optional background-capable local Wi-Fi pairing and encrypted queue transfer (off by default). Receivers always re-classify URLs locally.
+- **Public social image/carousel extraction & preview:** Preserves original JPEG/PNG/WebP/GIF images and multi-image carousels in `Auto` mode for Instagram, Threads, and Facebook (no login/DRM bypass), with `Preview Media`, lazy thumbnail carousel, `All / Images only / Videos only` filter, and full-screen zoom/pan + video `MediaPreviewDialog` (tapping preview never starts a download).
+- **First-launch defaults:** Fresh installs default to **Liquid Glass** (existing user theme choices are preserved on upgrade) and check `yt-dlp` once on Home with an inline **Update yt-dlp now** prompt. No GitHub APK updater is included in this edition (updates come from Google Play).
 - **Google Play policy note:** Bundling `yt-dlp`/self-updating executables, platform extractors (YouTube/Instagram/etc.), `READ_MEDIA_AUDIO`, `extractNativeLibs=true`, and background `DeviceConnectHostService` carries Google Play review risk and may require policy adjustments or Play Console declarations over time.
 
 ## Building & Signing Manually in Android Studio

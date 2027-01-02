@@ -8,4 +8,4 @@ One job: provide the complete Intense Media Downloader + experience on Android (
 
 ## Build & Check
 - Windows PowerShell (with JDK 21 & Android SDK): `.\gradlew.bat assembleDebug`
-- Release APK (GitHub Actions): `./gradlew assembleRelease` (unsigned/debug fallback clearly documented if signing secrets are absent)
+- Release APK (GitHub Actions): `./gradlew assembleRelease` with `IMD_REQUIRE_RELEASE_SIGNING=true` and `ANDROID_KEYSTORE_*` secrets configured (fails closed; never falls back silently to an ephemeral debug keystore in CI)

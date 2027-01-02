@@ -42,6 +42,12 @@ pub struct EnumerationPageResult {
     #[serde(default)]
     pub skipped_count: usize,
     #[serde(default)]
+    pub duplicate_count: usize,
+    #[serde(default)]
+    pub posts_scanned: usize,
+    #[serde(default)]
+    pub unique_media_count: usize,
+    #[serde(default)]
     pub cap_reached: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
@@ -57,6 +63,8 @@ pub struct EnumerationPageResult {
     pub error_kind: Option<SocialErrorKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress_phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<Vec<String>>,
 }
 
 impl EnumerationPageResult {
@@ -76,6 +84,9 @@ impl EnumerationPageResult {
             pages_fetched: 0,
             items_discovered: 0,
             skipped_count: 0,
+            duplicate_count: 0,
+            posts_scanned: 0,
+            unique_media_count: 0,
             cap_reached: false,
             mode: None,
             used_profile_id: None,
@@ -83,6 +94,7 @@ impl EnumerationPageResult {
             profile_attempts: Vec::new(),
             error_kind,
             progress_phase: Some("stopped".to_string()),
+            diagnostics: None,
         }
     }
 }

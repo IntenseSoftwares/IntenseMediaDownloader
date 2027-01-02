@@ -38,8 +38,37 @@ class PlayStorePrefs(context: Context) {
     }
 
     var themeMode: String
-        get() = prefs.getString("theme_mode", "system") ?: "system"
+        get() = prefs.getString("theme_mode", "liquid_glass") ?: "liquid_glass"
         set(value) = prefs.edit().putString("theme_mode", value).apply()
+
+    fun ensureFirstInstallThemeDefault(hasExistingDbData: Boolean): String {
+        if (prefs.contains("theme_mode")) {
+            return prefs.getString("theme_mode", "system") ?: "system"
+        }
+        val initial = if (prefs.all.isEmpty() && !hasExistingDbData) "liquid_glass" else "system"
+        prefs.edit().putString("theme_mode", initial).apply()
+        return initial
+    }
+
+    var ytDlpCheckedAppVersion: String?
+        get() = prefs.getString("ytdlp_checked_app_ver", null)
+        set(value) = prefs.edit().putString("ytdlp_checked_app_ver", value).apply()
+
+    var ytDlpLastCheckAtMs: Long
+        get() = prefs.getLong("ytdlp_last_check_at_ms", 0L)
+        set(value) = prefs.edit().putLong("ytdlp_last_check_at_ms", value).apply()
+
+    var ytDlpInstalledVersion: String?
+        get() = prefs.getString("ytdlp_installed_ver", null)
+        set(value) = prefs.edit().putString("ytdlp_installed_ver", value).apply()
+
+    var ytDlpLatestVersion: String?
+        get() = prefs.getString("ytdlp_latest_ver", null)
+        set(value) = prefs.edit().putString("ytdlp_latest_ver", value).apply()
+
+    var ytDlpDismissedVersion: String?
+        get() = prefs.getString("ytdlp_dismissed_ver", null)
+        set(value) = prefs.edit().putString("ytdlp_dismissed_ver", value).apply()
 
     var defaultAudioFormat: String
         get() = prefs.getString("audio_format", "mp3") ?: "mp3"

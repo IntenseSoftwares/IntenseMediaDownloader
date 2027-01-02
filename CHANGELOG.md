@@ -2,6 +2,42 @@
 
 All notable changes to **Intense Media Downloader** are documented here.
 
+## [7.0.2] — X `x-web` Discovery, Social Preview Lightbox, Mobile Image Extraction, Uncensored Updater & Persistent Signing
+
+### Added
+- **Dual-engine X web-client discovery (`src-tauri/src/social/x_provider.rs`):**
+  - Supports modern X **`x-web`** pages (`<script type="importmap">`, `entry-client-*.js` / `startup-*.js`, inline public bearer extraction, and SSR `<script type="application/json" data-graphql-request-stream>` payloads) alongside fallback support for legacy `responsive-web/client-web` bundles.
+  - Structurally parses HTML with `scraper::Html` (handling `script src`, `link[rel=preload|modulepreload|prefetch]`, escaped JSON URLs, and 12 MB bounded fetch with truncation detection). Strictly allowlists HTTPS `abs.twimg.com` bundle URLs and first-party X API hosts; never sends X cookies to `pbs.twimg.com` or `video.twimg.com`.
+  - Adds multi-tab `x-web` GraphQL enumeration (`UserOriginalsTimeline`, `UserRepostsTimeline`, optional `UserRepliesTimeline` for **All Posts & Reposts**; `UserPhotoTimeline` for **Media Tab Only**) with encoded resume cursors (`tab_idx|cursor`) and SSR single-post resolution (`tweet_result_by_rest_id`).
+  - Handles observed `x-web` JSON fields (`user_result_by_screen_name`, `TimelinePinEntry`, snake_case `module_items` and `cursor_type`, `media_entities2`, `details.full_text`, `details.created_at_ms`).
+  - Adds sanitized stage diagnostics (`profile_selected`, `auth_verification`, `page_fetch`, `script_discovery`, `operation_discovery`, `cursor_continuation`, `asset_normalization`) with zero secret persistence.
+- **Social Media Lightbox Preview, editable cap & safe diagnostics (`src/views/SocialView.svelte`, `src-tauri/src/social/adapter.rs`, `src-tauri/src/social/generic_adapter.rs`, `src-tauri/src/social/service.rs`, `src/lib/types.ts`):**
+  - Adds full-size Lightbox Preview Modal (zoom toggle, prev/next carousel navigation, `ArrowLeft` / `ArrowRight` / `Escape` keys, `<video controls>`) completely separate from selection/download controls.
+  - Exposes editable **Max items** input in the X Account Mode bar, collapsible sanitized **Diagnostics** panel, `duplicate_count` / `posts_scanned` / `unique_media_count` reporting, and **Download All** action into the shared queue.
+  - Rejects HTML/JSON/XML/text magic-byte responses when expecting downloaded images or videos.
+- **Mobile Instagram / Threads / Facebook image & carousel extraction and preview (both `Android/Uncensored/` and `Android/PlayStore/`):**
+  - Clean-room public-first `SocialMediaExtractor` preserving original JPEG/PNG/WebP/GIF images and full carousels/albums in `Auto` mode instead of forcing them through video extraction flags.
+  - Magic-byte and `BitmapFactory` dimension verification (rejecting HTML/JSON error pages, avatars, tracking pixels, and broken thumbnails) with expiring signed CDN URL refresh from the original permalink.
+  - Adds `Preview Media` button, lazy bounded-resolution thumbnail carousel, `All / Images only / Videos only` filter, and full-screen zoom/pan + `VideoView` `MediaPreviewDialog` (opening a preview never starts a download).
+  - Fixes Play Store `HomeScreen` single-link auto-default for Instagram, Threads, and Facebook from `MediaMode.VIDEO` to `MediaMode.AUTO`.
+  - Adds JVM unit tests (`SocialMediaExtractorTest.kt` in both editions, `GitHubAppUpdaterTest.kt` in Uncensored) with `testImplementation("org.json:json:20240303")` (test scope only).
+- **Android Uncensored GitHub Releases updater (`Android/Uncensored/.../updater/GitHubAppUpdater.kt`):**
+  - Checks latest stable GitHub release once per foreground session (ignoring drafts, prereleases, and `-dev` artifacts) with HTTPS, SHA-256 checksum check, package ID match, `versionCode` check, and installed signing certificate verification before launching Android's Package Installer flow.
+  - Never included in `Android/PlayStore/`.
+- **First-launch Liquid Glass default & `yt-dlp` update banner (both Android editions):**
+  - Migrates genuinely fresh installs (no saved theme preference and no existing DB jobs) to **Liquid Glass**, preserving explicit theme selections across upgrades.
+  - Checks installed vs. latest `yt-dlp` version on first launch/upgrade via `YtDlpUpdateChecker` and displays an inline Home banner with **Update yt-dlp now**, progress, retry, and **Continue with current**.
+
+### Fixed
+- **X web-client metadata discovery failure:** Eliminated `"Could not locate X web client script metadata for dynamic GraphQL discovery."` on modern `x-web` HTML responses (verified live against an authorized session across All Posts & Reposts, Media Tab Only, single-post SSR, real JPEG/MP4 CDN magic bytes, and invalid-cookie rejection).
+- **Android Uncensored fail-closed release signing (`.github/workflows/release.yml`, `Android/Uncensored/app/build.gradle.kts`):**
+  - Replaced silent ephemeral debug-key CI signing with fail-closed `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` verification (`IMD_REQUIRE_RELEASE_SIGNING=true`), `PrivateKeyEntry` check, `zipalign` (4-byte & 16 KB page-aligned), `apksigner` cert digest verification against the configured keystore fingerprint, post-upload re-download verification, and `shred -u` temp keystore cleanup.
+  - Play Store edition remains strictly isolated and is never built in GitHub Actions.
+- **Bounded image preview loading (`MediaPreviewDialog.kt`):** Streams image previews with a hard 20 MB cap before decoding.
+
+### Changed
+- **Version synchronized to `7.0.2`** across Windows and both Android editions (`versionCode 70002`).
+
 ## [7.0.1] — X / Social Media Reliability, Cookie Profile Fallback, Exact YouTube Retry, Dropdown Consistency & Whole-App Metrics
 
 ### Added

@@ -5,8 +5,14 @@ import android.content.Context
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -14,6 +20,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -22,9 +32,19 @@ import com.intensesoftwares.intensemediadownloader.ImdApplication
 import com.intensesoftwares.intensemediadownloader.R
 import com.intensesoftwares.intensemediadownloader.deviceconnect.TransferQueueItem
 import com.intensesoftwares.intensemediadownloader.engine.BulkImportParser
+import com.intensesoftwares.intensemediadownloader.engine.SocialExtractState
+import com.intensesoftwares.intensemediadownloader.engine.SocialMediaExtractor
+import com.intensesoftwares.intensemediadownloader.engine.SocialMediaKind
+import com.intensesoftwares.intensemediadownloader.engine.SocialPostResult
 import com.intensesoftwares.intensemediadownloader.engine.UrlClassifier
+import com.intensesoftwares.intensemediadownloader.engine.YtDlpUpdateChecker
+import com.intensesoftwares.intensemediadownloader.engine.YtDlpUpdateState
 import com.intensesoftwares.intensemediadownloader.model.MediaMode
 import com.intensesoftwares.intensemediadownloader.model.RouteKind
+import com.intensesoftwares.intensemediadownloader.ui.components.MediaPreviewDialog
+import com.intensesoftwares.intensemediadownloader.ui.components.loadBoundedImageBitmap
+import com.intensesoftwares.intensemediadownloader.ui.theme.ImdCard
+import com.intensesoftwares.intensemediadownloader.updater.AppUpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,18 +57,37 @@ fun HomeScreen(
     onSharedUrlConsumed: () -> Unit,
     onQueued: () -> Unit,
     onSendToDevice: (List<TransferQueueItem>, String) -> Unit,
+    availableAppUpdate: AppUpdateInfo? = null,
+    onOpenAppUpdate: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var inputText by remember { mutableStateOf("") }
-    var mode by remember { mutableStateOf(MediaMode.AUDIO) }
+    var mode by remember { mutableStateOf(MediaMode.AUTO) }
     var audioFormat by remember { mutableStateOf(app.prefs.defaultAudioFormat) }
     var videoFormat by remember { mutableStateOf(app.prefs.defaultVideoFormat) }
     var videoQuality by remember { mutableStateOf(app.prefs.defaultVideoQuality) }
+    var socialFilter by remember { mutableStateOf("all") } // all | images | videos
     var extractedUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
     var directQueueing by remember { mutableStateOf(false) }
+
+    // Social image/carousel preview state (tapping preview NEVER starts a download)
+    var socialPreview by remember { mutableStateOf<SocialPostResult?>(null) }
+    var previewBusy by remember { mutableStateOf(false) }
+    var viewerOpenIndex by remember { mutableStateOf<Int?>(null) }
+
+    // First-launch / upgrade yt-dlp update prompt
+    var ytDlpState by remember { mutableStateOf<YtDlpUpdateState?>(null) }
+    var updatingYtDlp by remember { mutableStateOf(false) }
+    var ytDlpMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        ytDlpState = withContext(Dispatchers.IO) {
+            YtDlpUpdateChecker.checkIfNeeded(context, app.prefs, app.ytDlpEngine, force = false)
+        }
+    }
 
     LaunchedEffect(sharedUrl) {
         if (!sharedUrl.isNullOrBlank()) {
@@ -77,7 +116,33 @@ fun HomeScreen(
     }
 
     val detectedLinks = remember(inputText) { UrlClassifier.extractUrls(inputText) }
-    val fmt = if (mode == MediaMode.AUDIO) audioFormat else videoFormat
+    val singleSocialUrl = remember(detectedLinks) {
+        detectedLinks.singleOrNull()?.takeIf { SocialMediaExtractor.isSocialImageCapableRoute(UrlClassifier.classify(it)) }
+    }
+    val fmt = when (mode) {
+        MediaMode.AUDIO -> audioFormat
+        MediaMode.VIDEO -> videoFormat
+        MediaMode.AUTO -> "original"
+    }
+
+    // Clear stale preview whenever input changes
+    LaunchedEffect(singleSocialUrl) {
+        if (socialPreview?.permalink != singleSocialUrl) {
+            socialPreview = null
+            socialFilter = "all"
+        }
+    }
+
+    // In-app full-screen viewer (never triggers download)
+    val openIdx = viewerOpenIndex
+    val curPreview = socialPreview
+    if (openIdx != null && curPreview != null && curPreview.items.isNotEmpty()) {
+        MediaPreviewDialog(
+            items = curPreview.items,
+            initialIndex = openIdx,
+            onDismiss = { viewerOpenIndex = null },
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -93,11 +158,85 @@ fun HomeScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        // App update banner (Uncensored GitHub Releases)
+        if (availableAppUpdate != null) {
+            ImdCard(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.padding(12.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("App update v${availableAppUpdate.versionName} available", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("Tap to review release notes and install.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Button(onClick = onOpenAppUpdate) { Text("View") }
+                }
+            }
+        }
+
+        // First-launch / outdated yt-dlp update banner directly on Home
+        val yState = ytDlpState
+        if (yState != null && (yState.updateAvailable || updatingYtDlp || ytDlpMsg != null)) {
+            ImdCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        when {
+                            yState.isMissing -> "yt-dlp setup required"
+                            !yState.latestVersion.isNullOrBlank() -> "yt-dlp update available (${yState.latestVersion})"
+                            else -> "yt-dlp media engine"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        ytDlpMsg ?: if (yState.isMissing) {
+                            "Install/update yt-dlp to enable video & audio extraction across supported platforms."
+                        } else {
+                            "Installed: ${yState.installedVersion ?: "bundled"} · Latest: ${yState.latestVersion ?: "unknown"}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (updatingYtDlp) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !updatingYtDlp,
+                            onClick = {
+                                scope.launch {
+                                    updatingYtDlp = true
+                                    ytDlpMsg = "Updating yt-dlp from official release…"
+                                    val res = withContext(Dispatchers.IO) { app.ytDlpEngine.updateYtDlp() }
+                                    updatingYtDlp = false
+                                    res.onSuccess { status ->
+                                        YtDlpUpdateChecker.markUpdateCompleted(context, app.prefs)
+                                        ytDlpMsg = "yt-dlp ready ($status)."
+                                        ytDlpState = yState.copy(updateAvailable = false, isMissing = false)
+                                    }.onFailure { err ->
+                                        ytDlpMsg = "Update failed: ${err.message ?: "offline"}. You can retry or continue."
+                                    }
+                                }
+                            },
+                        ) { Text(if (updatingYtDlp) "Updating…" else if (ytDlpMsg?.startsWith("Update failed") == true) "Retry update" else "Update yt-dlp now") }
+                        if (!updatingYtDlp && !yState.isMissing) {
+                            TextButton(onClick = {
+                                app.prefs.ytDlpDismissedVersion = yState.latestVersion
+                                ytDlpState = yState.copy(updateAvailable = false, dismissed = true)
+                                ytDlpMsg = null
+                            }) { Text("Continue with current") }
+                        }
+                    }
+                }
+            }
+        }
+
         OutlinedTextField(
             value = inputText,
             onValueChange = { inputText = it },
             label = { Text("Paste link(s) or text") },
-            placeholder = { Text("https://open.spotify.com/... or https://youtube.com/...") },
+            placeholder = { Text("https://open.spotify.com/... or https://www.instagram.com/...") },
             minLines = 3,
             maxLines = 6,
             modifier = Modifier.fillMaxWidth(),
@@ -131,8 +270,14 @@ fun HomeScreen(
             }
         }
 
-        // Mode & Format controls
+        // Mode & Format controls (default Auto preserves images on IG/FB/Threads!)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = mode == MediaMode.AUTO,
+                onClick = { mode = MediaMode.AUTO },
+                label = { Text("Auto") },
+                leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp)) },
+            )
             FilterChip(
                 selected = mode == MediaMode.AUDIO,
                 onClick = { mode = MediaMode.AUDIO },
@@ -144,11 +289,6 @@ fun HomeScreen(
                 onClick = { mode = MediaMode.VIDEO },
                 label = { Text("Video") },
                 leadingIcon = { Icon(Icons.Outlined.Videocam, null, Modifier.size(16.dp)) },
-            )
-            FilterChip(
-                selected = mode == MediaMode.AUTO,
-                onClick = { mode = MediaMode.AUTO },
-                label = { Text("Auto") },
             )
         }
 
@@ -169,6 +309,101 @@ fun HomeScreen(
             }
         }
 
+        // Social media preview button & carousel viewer (tapping a tile opens preview; never downloads!)
+        if (singleSocialUrl != null) {
+            OutlinedButton(
+                enabled = !previewBusy,
+                onClick = {
+                    scope.launch {
+                        previewBusy = true
+                        statusMessage = null
+                        val res = withContext(Dispatchers.IO) { SocialMediaExtractor.resolvePublic(singleSocialUrl) }
+                        previewBusy = false
+                        socialPreview = res
+                        if (res.items.isEmpty() && !res.errorMessage.isNullOrBlank()) {
+                            isError = res.state != SocialExtractState.READY
+                            statusMessage = res.errorMessage
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (previewBusy) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Loading preview…")
+                } else {
+                    Icon(Icons.Outlined.Image, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Preview Media (Images / Carousel / Video)")
+                }
+            }
+        }
+
+        if (curPreview != null && curPreview.items.isNotEmpty()) {
+            ImdCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${curPreview.route.label} · ${curPreview.items.size} item(s) — tap a tile to preview",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    curPreview.caption?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("all" to "All", "images" to "Images only", "videos" to "Videos only").forEach { (k, lbl) ->
+                            FilterChip(selected = socialFilter == k, onClick = { socialFilter = k }, label = { Text(lbl) })
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(curPreview.items) { idx, item ->
+                            val thumbUrl = item.thumbnailUrl ?: if (item.kind == SocialMediaKind.IMAGE) item.mediaUrl else null
+                            var bmp by remember(thumbUrl) { mutableStateOf<ImageBitmap?>(null) }
+                            LaunchedEffect(thumbUrl) {
+                                bmp = thumbUrl?.let { loadBoundedImageBitmap(it, maxDim = 480) }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(96.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { viewerOpenIndex = idx },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val loaded = bmp
+                                if (loaded != null) {
+                                    Image(
+                                        bitmap = loaded,
+                                        contentDescription = "Preview ${item.kind.name.lowercase()} ${idx + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Icon(
+                                        if (item.kind == SocialMediaKind.VIDEO) Icons.Outlined.Videocam else Icons.Outlined.Image,
+                                        contentDescription = null,
+                                    )
+                                }
+                                Surface(
+                                    color = Color(0x99000000),
+                                    shape = RoundedCornerShape(4.dp),
+                                    modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
+                                ) {
+                                    Text(
+                                        if (item.kind == SocialMediaKind.VIDEO) "VID" else item.extension.uppercase(),
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (detectedLinks.isNotEmpty()) {
             val grouped = detectedLinks.groupingBy { UrlClassifier.classify(it).label }.eachCount()
             Text(
@@ -183,8 +418,17 @@ fun HomeScreen(
                 enabled = detectedLinks.isNotEmpty() && !directQueueing,
                 onClick = {
                     val valid = detectedLinks.filter { UrlClassifier.classify(it) != RouteKind.UNSUPPORTED }
+                    val effectiveMode = when {
+                        socialPreview != null && socialFilter == "videos" -> MediaMode.VIDEO
+                        socialPreview != null && socialFilter == "images" -> MediaMode.AUTO
+                        else -> mode
+                    }
+                    val effectiveFmt = when {
+                        socialPreview != null && socialFilter == "images" -> "images_only"
+                        else -> fmt
+                    }
                     valid.forEach { url ->
-                        app.enqueueUrl(url, mode, fmt, if (mode == MediaMode.VIDEO && videoQuality != "best") videoQuality else "320")
+                        app.enqueueUrl(url, effectiveMode, effectiveFmt, if (effectiveMode == MediaMode.VIDEO && videoQuality != "best") videoQuality else "320")
                     }
                     isError = false
                     statusMessage = "Queued ${valid.size} item(s)."

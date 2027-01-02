@@ -63,7 +63,7 @@ Intense Media Downloader uses native Windows clipboard commands rather than WebV
 
 ## Android Uncensored APK Installation Issues
 
-- **App not installed / signature conflict (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`):** When GitHub Actions builds `Android/Uncensored/` without persistent `ANDROID_KEYSTORE_*` signing secrets, each CI run signs with an ephemeral debug keystore. Upgrading directly over an earlier build with a different key fails on Android. Uninstall the previous **Intense Media Downloader +** APK first, then install the new APK (or configure persistent release signing secrets in CI).
+- **App not installed / signature conflict (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`):** Pre-v7.0.2 GitHub Actions builds of `Android/Uncensored/` signed with ephemeral debug keystores. Starting with v7.0.2, CI requires persistent publisher signing secrets (`ANDROID_KEYSTORE_*`) and fails closed if missing so future releases upgrade in place smoothly. If updating from an older debug-signed APK whose certificate differs, uninstall that old APK once before installing the production-signed release.
 - **ABI / split mismatch (`INSTALL_FAILED_NO_MATCHING_ABIS`):** Always prefer the universal APK (`Intense-Media-Downloader-Plus-Android-Uncensored.apk`, covering `arm64-v8a`, `armeabi-v7a`, and `x86_64`) or match your device architecture (almost all modern phones are `arm64-v8a`).
 - **Side-by-side install with Play Store edition:** v5.1.0+ gives Uncensored the `.uncensored` package ID, so both Android editions install independently without conflict.
 

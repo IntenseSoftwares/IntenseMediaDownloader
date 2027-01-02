@@ -264,8 +264,9 @@ fun QueueScreen(
 @Composable
 private fun DirectAudioThumbnail(jobId: String, thumbnailUrl: String?) {
     val context = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, jobId, thumbnailUrl) {
-        value = withContext(Dispatchers.IO) {
+    var bitmap by remember(jobId, thumbnailUrl) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(jobId, thumbnailUrl) {
+        bitmap = withContext(Dispatchers.IO) {
             val cached = YtDlpEngine.cachedThumbnailFile(context, jobId)
             if (cached.isFile && cached.length() > 128L) {
                 val bmp = runCatching { BitmapFactory.decodeFile(cached.absolutePath) }.getOrNull()

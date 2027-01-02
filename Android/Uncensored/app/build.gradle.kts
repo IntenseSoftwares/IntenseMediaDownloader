@@ -19,11 +19,18 @@ val signingKeyAlias: String? = System.getenv("IMD_ANDROID_KEY_ALIAS")
     ?: localProps.getProperty("keyAlias")
 val signingKeyPassword: String? = System.getenv("IMD_ANDROID_KEY_PASSWORD")
     ?: localProps.getProperty("keyPassword")
+val requireReleaseSigning = System.getenv("IMD_REQUIRE_RELEASE_SIGNING")
+    ?.equals("true", ignoreCase = true) == true
 val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
     !keystorePassword.isNullOrBlank() &&
     !signingKeyAlias.isNullOrBlank() &&
     !signingKeyPassword.isNullOrBlank() &&
     file(keystorePath).isFile
+if (requireReleaseSigning && !hasReleaseSigning) {
+    throw GradleException(
+        "IMD_REQUIRE_RELEASE_SIGNING=true but release keystore environment variables are missing or invalid. Refusing to fall back to debug signing.",
+    )
+}
 
 android {
     namespace = "com.intensesoftwares.intensemediadownloader"
@@ -33,8 +40,8 @@ android {
         applicationId = "com.intensesoftwares.intensemediadownloader.uncensored"
         minSdk = 26
         targetSdk = 35
-        versionCode = 70001
-        versionName = "7.0.1"
+        versionCode = 70002
+        versionName = "7.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -154,4 +161,5 @@ dependencies {
 
     // Unit testing
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

@@ -223,7 +223,9 @@ class ConverterEngine(private val context: Context) {
                     info.offset = 0
                     info.size = size
                     info.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0L)
-                    info.flags = extractor.sampleFlags
+                    val sf = extractor.sampleFlags
+                    info.flags = (if ((sf and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0) or
+                        (if ((sf and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) MediaCodec.BUFFER_FLAG_PARTIAL_FRAME else 0)
                     muxer.writeSampleData(dstTrack, buf, info)
                 }
                 extractor.advance()
@@ -424,7 +426,9 @@ class ConverterEngine(private val context: Context) {
             info.offset = 0
             info.size = sz
             info.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0L)
-            info.flags = extractor.sampleFlags
+            val sf = extractor.sampleFlags
+            info.flags = (if ((sf and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0) or
+                (if ((sf and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) MediaCodec.BUFFER_FLAG_PARTIAL_FRAME else 0)
             muxer.writeSampleData(trackIndex, buf, info)
             extractor.advance()
         }

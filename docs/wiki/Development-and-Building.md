@@ -29,7 +29,7 @@
   cd Android\Uncensored
   .\gradlew.bat assembleDebug
   ```
-  Automatically compiled on push to `main` by `.github/workflows/release.yml`. Configure optional secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` for production-signed APK/AAB outputs.
+  Automatically compiled on push to `main` by `.github/workflows/release.yml`. Secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` are **required** (fail-closed, no silent debug fallback in CI) so production APKs upgrade in place reliably.
 - **Android Play Store (`Android/PlayStore/`):** Open directly in Android Studio to build and sign manually. Never compiled by GitHub Actions.
 
 ## Version Synchronization
@@ -37,8 +37,8 @@
 Use the bundled release script so every version reference stays aligned without altering dependency versions or `MIN_DENO_VERSION`:
 
 ```powershell
-node scripts/release/cli.mjs sync-version --version 7.0.1
-node scripts/release/cli.mjs verify-version --version 7.0.1
+node scripts/release/cli.mjs sync-version --version 7.0.2
+node scripts/release/cli.mjs verify-version --version 7.0.2
 ```
 
 Files kept in sync include `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `src-tauri/src/constants.rs`, `src/App.svelte`, `src/components/UpdaterPanel.svelte`, `src/views/SettingsView.svelte`, `Android/Uncensored/app/build.gradle.kts`, and `Android/PlayStore/app/build.gradle.kts`.

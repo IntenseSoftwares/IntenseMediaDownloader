@@ -1615,6 +1615,9 @@ export interface EnumerationPageResult {
   pages_fetched?: number;
   items_discovered?: number;
   skipped_count?: number;
+  duplicate_count?: number;
+  posts_scanned?: number;
+  unique_media_count?: number;
   cap_reached?: boolean;
   mode?: string | null;
   used_profile_id?: string | null;
@@ -1623,6 +1626,7 @@ export interface EnumerationPageResult {
   status_reason?: string | null;
   error_kind?: SocialErrorKind | null;
   progress_phase?: string | null;
+  diagnostics?: string[] | null;
 }
 
 // ── Device Connect (Local-Network Pairing & Queue Transfer) ─────────────────
